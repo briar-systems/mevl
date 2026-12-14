@@ -287,6 +287,15 @@ fun inside(h: *Header, s: Span, width: u64) bool {
     ret s.at::u64 + s.count::u64 * width <= h.size::u64 && s.at % 8 == 0;
 }
 
+# whether bytes begin as an image does. this says nothing of what follows
+# ---
+# bytes: the first byte
+# len:   how many bytes are there
+# ret:   1 when they open with MAGIC
+pub fun marked(bytes: *u8, len: u64) bool {
+    ret len >= 4 && @(bytes::*u32) == MAGIC;
+}
+
 # locate the sections of an image in memory, once it is seen to be whole and
 # of this version
 # ---
@@ -298,9 +307,9 @@ fun inside(h: *Header, s: Span, width: u64) bool {
 #        BAD_VERSION
 pub fun open(bytes: *u8, len: u64, out: *Image) u8 {
     if (bytes::u64 % 8 != 0)    { ret BAD_ALIGN; }
+    if (!marked(bytes, len))    { ret BAD_MAGIC; }
     if (len < $size_of(Header)) { ret BAD_SIZE; }
     val h: *Header = bytes::*Header;
-    if (h.magic != MAGIC)     { ret BAD_MAGIC; }
     if (h.version != VERSION) { ret BAD_VERSION; }
     if (h.size::u64 > len)    { ret BAD_SIZE; }
     val fits: bool = inside(h, h.nums, 8) && inside(h, h.strs, 4) && inside(h, h.text, 1) && inside(h, h.types, $size_of(TypeRec)) && inside(h, h.links, 4) && inside(h, h.funs, $size_of(FunRec)) && inside(h, h.code, 4) && inside(h, h.lines, $size_of(LineRec)) && inside(h, h.inlines, $size_of(InlineRec)) && inside(h, h.natives, $size_of(NativeRec)) && inside(h, h.modules, $size_of(ModuleRec)) && inside(h, h.values, $size_of(Fn));

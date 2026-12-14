@@ -158,7 +158,7 @@ fun image(asked: *Asked, out: *View) bool {
     var from: Source;
     var said: View;
     if (!source(asked, ?from)) { ret 0; }
-    if (from.text.len >= 4 && @(from.text.data::*u32) == F.MAGIC) {
+    if (F.marked(from.text.data, from.text.len)) {
         # an image sits on an 8-byte boundary
         val words: *u64 = mem.make[u64](asked.a, (from.text.len + 7) / 8);
         memory.raw_copy(words::*u8, from.text.data, from.text.len);

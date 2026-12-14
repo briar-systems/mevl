@@ -258,7 +258,13 @@ pub fun load(vm: *Vm, bytes: *u8, len: u64) bool {
     if (code == F.BAD_VERSION) { ret refuse(vm, "this image was made by another version of mevl"); }
     if (code == F.BAD_ALIGN)   { ret refuse(vm, "an image must sit on an 8-byte boundary"); }
     if (code != F.OK)          { ret refuse(vm, "this image is cut short"); }
-    if (!join(vm))             { ret 0; }
+    if (!join(vm)) {
+        # a refused image leaves the vm as it was before
+        mem.free[S.Bound](vm.a, vm.bound, vm.image.head.natives.count::u64 + 1);
+        vm.bound = nil;
+        vm.image = F.Image{};
+        ret 0;
+    }
     vm.globals = mem.make[Value](vm.a, vm.image.head.globals::u64 + 1);
     vm.protos  = mem.make[S.Proto](vm.a, vm.image.head.funs.count::u64 + 1);
     vm.texts   = mem.make[Value](vm.a, vm.image.head.strs.count::u64 + 1);

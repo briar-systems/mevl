@@ -59,7 +59,7 @@ use mevl.vm;
 var script: vm.Vm;
 vm.init(?script, ?allocator, vm.Options{});
 vm.native(?script, "game.spawn", spawn);
-if (!vm.load_file(?script, "script/game.mevl")) { complain(vm.failure(?script)); }
+if (!vm.load_source(?script, "script/game.mevl")) { complain(vm.failure(?script)); }
 vm.call(?script, vm.get(?script, "game", "update"), nil, 0.016);
 vm.dnit(?script);
 ```

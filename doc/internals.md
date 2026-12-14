@@ -34,7 +34,7 @@ Compiling always produces an image, and the vm only ever loads an image. Running
 | `src/test` | the test harnesses |
 | `src/build.mach` | source to image: the one place the pipeline is put together |
 
-Nothing in `front`, `opt` or `back` knows about the vm, and nothing under `src/vm` knows about source text. They meet only at `image`. `src/vm.mach` is the one place that reaches both, for `load_file`, and a host that never calls it carries no compiler: mach leaves out what is not reached.
+Nothing in `front`, `opt` or `back` knows about the vm, and nothing under `src/vm` knows about source text. They meet only at `image`. `src/vm.mach` is the one place that reaches both, for `load_source`, and a host that never calls it carries no compiler: mach leaves out what is not reached.
 
 `src/bin` holds the entries of what is built: `main.mach` for the command and `lib.mach` for the static library.
 

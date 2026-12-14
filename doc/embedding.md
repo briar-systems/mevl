@@ -10,7 +10,7 @@ use mevl.vm;
 var script: vm.Vm;
 vm.init(?script, ?allocator, vm.Options{});
 vm.native(?script, "game.spawn", spawn);
-if (!vm.load_file(?script, "script/game.mevl")) { complain(vm.failure(?script)); }
+if (!vm.load_source(?script, "script/game.mevl")) { complain(vm.failure(?script)); }
 vm.call(?script, vm.get(?script, "game", "update"), nil, 0.016);
 vm.dnit(?script);
 ```
@@ -32,7 +32,8 @@ version = "^0.1.0"
 | `native(vm, name, f)` | supplies the function behind a native, before `load` |
 | `forbid(vm, prefix)` | takes away every native whose name starts with the prefix |
 | `load(vm, image)` | takes in a compiled image and runs the top-level code of its files |
-| `load_file(vm, name)` | the same from a file, which is source or a compiled image |
+| `load_image(vm, name)` | the same from a compiled file. Source is refused |
+| `load_source(vm, name)` | compiles a source file and loads the result. A compiled file is refused |
 | `failure(vm)` | why the last `load`, `call` or `set` did not go through, as text |
 | `thrown(vm)` | the `err` record a failed call threw, or `nil` |
 
@@ -88,6 +89,8 @@ vm.forbid(?script, "std.console.read");
 ```
 
 A program that declares a native the host has not supplied does not load, and `failure` names the first one that is missing. Nothing of it runs.
+
+That holds for a program loaded from source. A compiled image is trusted, so load a file the host did not write with `load_source` and never with `load_image`. [Shipping a compiled program](#shipping-a-compiled-program) has the rest.
 
 ## Natives
 
@@ -193,7 +196,7 @@ A failed task nothing waits on is written to `err` when the call that ran it ret
 
 ## Shipping a compiled program
 
-`mevl build game.mevl` writes `game.mevlc`, one file that holds the whole program: every file it uses, and no source. `load_file` takes it as it is.
+`mevl build game.mevl` writes `game.mevlc`, one file that holds the whole program: every file it uses, and no source. `load_image` takes it as it is.
 
 To carry it inside the host, embed it:
 
@@ -207,4 +210,6 @@ vm.load(?script, View{data: ?GAME[0], len: $length_of(GAME)});
 
 An image is read where it lies. Nothing is copied or patched, so it can sit in read-only memory. `demo/embedding/mach.toml` has a build step that compiles the script whenever it changes, before the host is built.
 
-An image names its natives, and a host that lacks one refuses it. It is otherwise trusted: `load` checks that it is an image of this version, not that its instructions are sound. Load only images you built.
+An image names its natives, and a host that lacks one refuses it. It is otherwise trusted: `load` and `load_image` check that it is an image of this version, not that its instructions are sound. Load only images you built.
+
+Source is the other way round. `load_source` puts a file through the compiler, which lets a program do only what the language allows, so it is the one to use for files the host did not write, such as mods. No function looks at a file to decide which it is: `load_source` refuses a compiled file without running any of it, and `load_image` refuses source.

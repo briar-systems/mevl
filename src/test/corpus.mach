@@ -146,7 +146,7 @@ fun run(a: *A.Allocator, name: View, how: u8) bool {
         }
         or { script.message = said; }
     }
-    or          { loaded = vm.load_file(?script, file.items); }
+    or          { loaded = vm.load_source(?script, file.items); }
     if (loaded) { vm.drain(?script); }
     var why:  View = vm.failure(?script);
     var good: bool = buf.view_of(?wants).len == got.len && contains(buf.view_of(?got), buf.view_of(?wants));

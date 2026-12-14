@@ -3,7 +3,7 @@
 #     var script: vm.Vm;
 #     vm.init(?script, ?allocator, vm.Options{});
 #     vm.native(?script, "game.audio.play", play);
-#     if (!vm.load_file(?script, "game/main.mevl")) { complain(vm.failure(?script)); }
+#     if (!vm.load_source(?script, "game/main.mevl")) { complain(vm.failure(?script)); }
 #     vm.call(?script, vm.get(?script, "main", "update"), nil, 0.016);
 #     vm.dnit(?script);
 #
@@ -15,7 +15,6 @@ use mevl.core.buf.Buf;
 use mevl.core.mem;
 use mevl.core.view;
 use checker: mevl.front.check;
-use P:       mevl.front.program;
 use F:       mevl.image.format;
 use mevl.opt.passes;
 use mevl.std.install;
@@ -28,10 +27,13 @@ use S: mevl.vm.state;
 use V: mevl.vm.value;
 use A: std.allocator;
 use std.allocator.arena;
+use std.collections.vector;
+use std.collections.vector.Vector;
 use fs: std.filesystem;
 use std.io.writer;
 use std.memory;
 use std.types.error.err;
+use std.types.result.res;
 use std.types.string;
 use std.types.view.View;
 
@@ -134,31 +136,68 @@ pub fun load(vm: *Vm, image: View) u1 {
     ret machine.load(vm, image.data, image.len);
 }
 
-# load the program that starts at a file: source is compiled first, and a
-# compiled image is taken as it is
+# load a copy of an image, which the vm keeps until it ends. a refused image
+# leaves no copy behind
+fun keep(vm: *Vm, image: View) u1 {
+    val words: u64  = (image.len + 7) / 8;
+    val copy:  *u64 = mem.make[u64](vm.a, words);
+    val held:  u1   = vm.globals != nil;
+    memory.raw_copy(copy::*u8, image.data, image.len);
+    val ok: u1 = machine.load(vm, copy::*u8, image.len);
+    # the vm took the image when it holds a program now and did not before
+    if (held || vm.globals == nil) {
+        mem.free[u64](vm.a, copy, words);
+        ret ok;
+    }
+    vm.owned = copy;
+    vm.words = words;
+    ret ok;
+}
+
+# say why a file was not loaded. gives 0
+fun refuse(vm: *Vm, why: string.str, name: string.str) u1 {
+    val b: *Buf = ops.scratch(?vm.workers[0]);
+    buf.text(b, why);
+    buf.text(b, name);
+    vm.failure = V.NIL;
+    vm.message = buf.view_of(b);
+    ret 0;
+}
+
+# load a compiled image from a file. the file is never compiled, so source is
+# refused
 # ---
 # vm:   the vm to load. it holds one program, so a second load is refused
-# name: the path of the file, which is mevl source or a compiled image
+# name: the path of the file, as mevl build wrote it
+# ret:  1 when the program is loaded. 0 when the file could not be read, or
+#       wherever load gives 0, and failure says why
+pub fun load_image(vm: *Vm, name: string.str) u1 {
+    val got: res[Vector[u8], fs.FsError] = fs.read_bytes(vm.a, name);
+    if (sel got.err) { ret refuse(vm, "cannot read ", name); }
+    var bytes: Vector[u8] = got.ok;
+    val ok:    u1         = keep(vm, View{data: bytes.data, len: bytes.len});
+    vector.dnit[u8](?bytes);
+    ret ok;
+}
+
+# compile the program that starts at a source file and load it. this is the
+# one that takes files the host did not write: the compiler lets a program do
+# only what the language allows, and a compiled image is refused unread
+# ---
+# vm:   the vm to load. it holds one program, so a second load is refused
+# name: the path of the first source file. the files it uses are found from
+#       its folder
 # ret:  1 when the program is loaded. 0 when the file could not be read or
-#       compiled, or wherever load gives 0, and failure says why
-pub fun load_file(vm: *Vm, name: string.str) u1 {
-    var ar:     arena.Arena;
-    var inner:  A.Allocator;
-    var image:  View;
-    var said:   View;
-    var source: P.Source;
+#       has problems, or wherever load gives 0, and failure says why
+pub fun load_source(vm: *Vm, name: string.str) u1 {
+    var ar:    arena.Arena;
+    var inner: A.Allocator;
+    var image: View;
+    var said:  View;
     arena.init(?ar, vm.a, 1048576);
     arena.allocator(?inner, ?ar);
-    var ok: u1 = build.read(?inner, view.of(name), ?source);
-    if (ok && source.text.len >= 4 && @(source.text.data::*u32) == F.MAGIC) { image = source.text; }
-    or                                                                      { ok = build.file(?inner, view.of(name), passes.FULL, ?image, ?said); }
-    if (ok) {
-        # the vm keeps its own copy, which goes when it does
-        vm.words = (image.len + 7) / 8;
-        vm.owned = mem.make[u64](vm.a, vm.words);
-        memory.raw_copy(vm.owned::*u8, image.data, image.len);
-        ok = machine.load(vm, vm.owned::*u8, image.len);
-    }
+    var ok: u1 = build.file(?inner, view.of(name), passes.FULL, ?image, ?said);
+    if (ok) { ok = keep(vm, image); }
     or {
         val b: *Buf = ops.scratch(?vm.workers[0]);
         buf.add(b, said);
