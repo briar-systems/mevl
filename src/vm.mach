@@ -238,14 +238,14 @@ fun compiled(vm: *Vm, name: View, text: View, held: u1) u1 {
     var inner: A.Allocator;
     var image: View;
     var said:  View;
-    var host:  P.Resolver;
     var ok:    u1 = 0;
-    if (vm.find != nil) { host = P.Resolver{ctx: vm::ptr, find: served}; }
     arena.init(?ar, vm.a, 1048576);
     arena.allocator(?inner, ?ar);
-    if (held) { ok = build.text(?inner, name, text, host, passes.FULL, ?image, ?said); }
-    or        { ok = build.file(?inner, name, host, passes.FULL, ?image, ?said); }
-    if (ok)   { ok = keep(vm, image); }
+    var files: build.Files = build.Files{a: ?inner};
+    if (vm.find != nil) { files.host = P.Resolver{ctx: vm::ptr, find: served}; }
+    if (held)           { ok = build.text(?files, name, text, passes.FULL, ?image, ?said); }
+    or                  { ok = build.file(?files, name, passes.FULL, ?image, ?said); }
+    if (ok)             { ok = keep(vm, image); }
     or {
         val b: *Buf = ops.scratch(?vm.workers[0]);
         buf.add(b, said);

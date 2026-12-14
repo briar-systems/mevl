@@ -32,12 +32,15 @@ use std.types.view.View;
 # open:   asked for a file by name before the disk is, when set: an editor's unsaved text
 # host:   asked for a file by its use path, after std and before all else, when set.
 #         it fills the text, and the file's name is made from the path
+# shared: folders a use path is looked up in before root, in order. they stand
+#         in for a host's own files where there is no host: in the tools
 # sealed: 1 when the disk is never read, so a file comes from std or host or not at all
 pub rec Files {
     a:      *A.Allocator;
     root:   View;
     open:   Resolver;
     host:   Resolver;
+    shared: List[View];
     sealed: bool;
 }
 
@@ -69,7 +72,7 @@ fun shown(a: *A.Allocator, path: View) View {
 }
 
 # find the source a use path means: std first, then the host's own, then a file
-# under root. ctx is a Files
+# under each shared folder, then one under root. ctx is a Files
 fun find(ctx: ptr, path: View, out: *Source) bool {
     val f: *Files = ctx::*Files;
     if (sources.find(path, out)) { ret 1; }
@@ -78,10 +81,18 @@ fun find(ctx: ptr, path: View, out: *Source) bool {
         ret 1;
     }
     if (f.sealed) { ret 0; }
-    var name: Buf = buf.init(f.a);
-    name_of(?name, f.root, path);
-    if (f.open.find != nil && f.open.find(f.open.ctx, buf.view_of(?name), out)) { ret 1; }
-    ret read(f.a, buf.view_of(?name), out);
+    var i: u64 = 0;
+    for (i <= f.shared.len) {
+        # root comes after every shared folder
+        var dir: View = f.root;
+        if (i < f.shared.len) { dir = f.shared.items[i]; }
+        var name: Buf = buf.init(f.a);
+        name_of(?name, dir, path);
+        if (f.open.find != nil && f.open.find(f.open.ctx, buf.view_of(?name), out)) { ret 1; }
+        if (read(f.a, buf.view_of(?name), out))                                     { ret 1; }
+        i = i + 1;
+    }
+    ret 0;
 }
 
 # read a file from disk into a source
@@ -224,56 +235,54 @@ fun whole(files: *Files, path: View, source: Source, level: u8, image: *View, pr
 }
 
 # compile the program that starts at a file on disk. everything is allocated
-# from a and stays there
+# from the allocator of files and stays there
 # ---
-# a:        what the image, the problems and all the work between are allocated from
+# files:    where the files it uses are found: its allocator, host and shared.
+#           root is set here, to the folder the first file is in
 # name:     the first file's name on disk
-# host:     asked for each file the program uses before the disk is. Resolver{} for none
 # level:    how much the optimizer does: 0 for nothing, passes.FULL for everything
 # image:    set to the image, or to an empty View when the program has problems.
 #           not written when the file cannot be read or is a compiled image
 # problems: set to the problems as text, empty when there are none
 # ret:      1 when image holds the program, 0 when problems says why not
-pub fun file(a: *A.Allocator, name: View, host: Resolver, level: u8, image: *View, problems: *View) bool {
+pub fun file(files: *Files, name: View, level: u8, image: *View, problems: *View) bool {
     var first: Source;
-    if (!read(a, name, ?first)) { ret unfit(a, "cannot read ", name, problems); }
-    ret source(a, first, host, level, image, problems);
+    if (!read(files.a, name, ?first)) { ret unfit(files.a, "cannot read ", name, problems); }
+    ret source(files, first, level, image, problems);
 }
 
-# compile a program whose first file is already read. the files it uses are
-# found from the folder its name is in, on disk. everything is allocated from a
-# and stays there
+# compile a program whose first file is already read. everything is allocated
+# from the allocator of files and stays there
 # ---
-# a:        what the image, the problems and all the work between are allocated from
+# files:    where the files it uses are found: its allocator, host and shared.
+#           root is set here, to the folder the first file's name is in
 # first:    the first file's name and text. a name with no folder is of the
 #           folder the process runs in
-# host:     asked for each file the program uses before the disk is. Resolver{} for none
 # level:    how much the optimizer does: 0 for nothing, passes.FULL for everything
 # image:    set to the image, or to an empty View when the program has problems.
 #           not written when the text is a compiled image
 # problems: set to the problems as text, empty when there are none
 # ret:      1 when image holds the program, 0 when problems says why not
-pub fun source(a: *A.Allocator, first: Source, host: Resolver, level: u8, image: *View, problems: *View) bool {
-    var files: Files = Files{a: a, host: host};
-    var stem:  View;
+pub fun source(files: *Files, first: Source, level: u8, image: *View, problems: *View) bool {
+    var stem: View;
     split(first.file, ?files.root, ?stem);
-    ret whole(?files, stem, first, level, image, problems);
+    ret whole(files, stem, first, level, image, problems);
 }
 
 # compile a program whose first file is text in memory. the disk is never
-# read: the files it uses come from std and from host. everything is allocated
-# from a and stays there
+# read: the files it uses come from std and from the host of files. everything
+# is allocated from the allocator of files and stays there
 # ---
-# a:        what the image, the problems and all the work between are allocated from
+# files:    where the files it uses are found: its allocator and host. it is
+#           sealed here
 # path:     the use path the first file goes by, such as "game" or "mods.intro"
 # source:   the first file's text
-# host:     asked for each file the program uses. Resolver{} for none
 # level:    how much the optimizer does: 0 for nothing, passes.FULL for everything
 # image:    set to the image, or to an empty View when the program has problems.
 #           not written when the text is a compiled image
 # problems: set to the problems as text, empty when there are none
 # ret:      1 when image holds the program, 0 when problems says why not
-pub fun text(a: *A.Allocator, path: View, source: View, host: Resolver, level: u8, image: *View, problems: *View) bool {
-    var files: Files = Files{a: a, host: host, sealed: 1};
-    ret whole(?files, path, Source{file: shown(a, path), text: source}, level, image, problems);
+pub fun text(files: *Files, path: View, source: View, level: u8, image: *View, problems: *View) bool {
+    files.sealed = 1;
+    ret whole(files, path, Source{file: shown(files.a, path), text: source}, level, image, problems);
 }

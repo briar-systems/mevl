@@ -1,0 +1,10 @@
+# what a host serves to its scripts: a file the tools are pointed at with --use
+
+# a place on the host's screen
+def spot as {
+    x: num
+    y: num
+}
+
+# sound the bell a number of times
+fun beep(times: num) num

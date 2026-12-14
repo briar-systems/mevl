@@ -3,6 +3,7 @@
 use A: std.allocator;
 use mevl.core.buf;
 use mevl.core.buf.Buf;
+use mevl.core.list.List;
 use mevl.core.view;
 use mevl.lsp.server;
 use std.allocator.arena;
@@ -49,11 +50,13 @@ fun length(header: View) u64 {
 
 # serve an editor over stdin and stdout until it says exit or stdin ends
 # ---
-# a:   allocator for what lasts as long as the server. what one message needs
-#      is in an arena on it, emptied after each
-# ret: the exit code: 0 after a shutdown and then an exit, 1 when the editor
-#      left any other way, 70 when the arena could not be made
-pub fun serve(a: *A.Allocator) i64 {
+# a:      allocator for what lasts as long as the server. what one message
+#         needs is in an arena on it, emptied after each
+# shared: folders a use path is looked up in before a file's own, each named
+#         from the root down as the editor names its files
+# ret:    the exit code: 0 after a shutdown and then an exit, 1 when the editor
+#         left any other way, 70 when the arena could not be made
+pub fun serve(a: *A.Allocator, shared: List[View]) i64 {
     var ar:      arena.Arena;
     var scratch: A.Allocator;
     val begun:   err[A.Error] = arena.init(?ar, a, 1 << 20);
@@ -62,6 +65,7 @@ pub fun serve(a: *A.Allocator) i64 {
     var s:     server.Server;
     var inbox: Buf = buf.init(a);
     server.init(?s, a, ?scratch);
+    s.shared = shared;
     for (!s.done) {
         # a message is a header that gives its length, an empty line, and that many bytes
         val body: u64 = framed(buf.view_of(?inbox));

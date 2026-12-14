@@ -9,7 +9,7 @@ One program does everything outside a host: `mevl`. Run with no command it lists
 | `mevl check <file>` | reports a program's problems without running it |
 | `mevl fmt <file> [-w \| -c]` | prints a file in the one layout. `-w` rewrites it, `-c` only checks |
 | `mevl dump <file> [-O<0-2>]` | shows the instructions a program compiles to |
-| `mevl lsp` | serves an editor over stdin and stdout |
+| `mevl lsp [--use <dir>]` | serves an editor over stdin and stdout |
 | `mevl version` | prints the version |
 
 It exits with 0 when all went well, 1 when the program or the file had a problem, and 64 when the command line made no sense.
@@ -33,6 +33,19 @@ A `<file>` of `-` is the program on stdin, for every command that takes one. The
 No level changes what a program does or says, the place a failure names included. `mevl dump` at each level shows the difference.
 
 `-t` sets how many threads run tasks. Without it there is one for each processor.
+
+## Scripts for a host
+
+A host can hold source itself and hand it to its scripts, so a script may say `use host.api` for a file that is nowhere near it. The tools know of no host, and take the folder such files are in with `--use`:
+
+```
+mevl check --use decl script/intro.mevl
+mevl lsp --use decl
+```
+
+A use path is looked up in that folder after `std` and before the program's own folder, the place a host's own files have. `use host.api` is `decl/host/api.mevl`. The flag goes with any command and can be given more than once, and the folders are tried in the order given.
+
+The files are ordinary ones. A host writes there what it serves, or only what its scripts need to see of it: the `def`s, and each `fun` with no block. `mevl run` runs such a script only as far as the natives the command itself supplies, which are those of `std`.
 
 ## Problems
 
@@ -96,6 +109,8 @@ indent = { tab-width = 4, unit = "    " }
 language-servers = ["mevl"]
 auto-format = true
 ```
+
+Start it as `mevl lsp --use <dir>` for scripts that use a host's own files, as [above](#scripts-for-a-host). Hover and definition then reach into that folder.
 
 There is no extension for VS Code yet. One needs only to start `mevl lsp` for `.mevl` files.
 

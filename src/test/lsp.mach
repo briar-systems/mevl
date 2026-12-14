@@ -4,6 +4,7 @@ use A: std.allocator;
 use mevl.build;
 use mevl.core.buf;
 use mevl.core.buf.Buf;
+use mevl.core.list;
 use mevl.core.view;
 use mevl.front.program.Source;
 use mevl.lsp.docs;
@@ -219,6 +220,30 @@ test lsp__names {
     if (!says(?x, "is no keyword")) { ret 14; }
     point(?x, "textDocument/prepareRename", MAIN, main, "print", 1, "");
     if (!says(?x, "\"result\":null")) { ret 15; }
+    ret 0;
+}
+
+test lsp__shared {
+    var x: Session;
+    begin(?x);
+    val hosted: str  = "test/lsp/hosted.mevl";
+    val api:    str  = "test/shared/host/api.mevl";
+    val text:   View = view.of("use host.api\n\nvar n: num = api.beep(2)\n");
+    # a file a host serves is no file to a server that was not told of its folder
+    show(?x, "textDocument/didOpen", hosted, text);
+    if (!says(?x, "there is no file for 'host.api'")) { ret 1; }
+    # told of the folder, the server finds the file there, under its own name
+    x.s.shared = list.init[View](?x.a);
+    list.push[View](?x.s.shared, view.of("test/shared"));
+    show(?x, "textDocument/didChange", hosted, text);
+    if (!says(?x, "hosted.mevl\",\"diagnostics\":[]}")) { ret 2; }
+    point(?x, "textDocument/definition", hosted, text, "beep(2)", 1, "");
+    if (!says(?x, "test/shared/host/api.mevl\",\"range\":{\"start\":{\"line\":9,\"character\":4}")) { ret 3; }
+    point(?x, "textDocument/hover", hosted, text, "beep(2)", 1, "");
+    if (!says(?x, "sound the bell a number of times")) { ret 4; }
+    # and reads it as the editor has it when it is open there
+    show(?x, "textDocument/didOpen", api, view.of("fun honk(times: num) num\n"));
+    if (!says(?x, "'api' has nothing named 'beep'")) { ret 5; }
     ret 0;
 }
 

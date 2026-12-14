@@ -10,9 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - A file of `-` is the program on stdin, for every command that takes a file. `mevl fmt -` lays out text that is in no file, as an editor needs (#34).
+- `--use <dir>` names a folder use paths are also looked up in, for scripts that use files their host serves. It goes with any command, `mevl lsp` among them, and can be given more than once (#35).
 
 ### Fixed
 
+- `mevl run` ends the line of the message when a program does not load.
 - A `do` on the line after its `fun` is one problem, reported at the `do`, where it was three that did not say what was wrong (#32).
 
 ## [0.2.0] - 2026-12-14
