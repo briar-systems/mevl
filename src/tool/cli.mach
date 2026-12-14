@@ -18,17 +18,21 @@ use mevl.tool.report;
 use mevl.vm;
 use std.allocator.heap;
 use fs: std.filesystem;
+use std.io.error.Error;
 use std.io.writer;
 use std.memory;
 use std.types.bool.bool;
 use std.types.error.err;
+use std.types.result.res;
+use std.types.size.usize;
 use std.types.string.str;
 use std.types.string.str_equals;
 use std.types.view.View;
 
 val VERSION: str = $mach.project.version;
 
-val COMPILED: str = ".mevlc";  # what a compiled program's file name ends in
+val COMPILED: str = ".mevlc";   # what a compiled program's file name ends in
+val STDIN:    str = "<stdin>";  # the name a program read from stdin is shown by
 
 # what the command line asked for
 # ---
@@ -102,6 +106,7 @@ fun usage() i64 {
         put(fs.STDERR, view.of("\n"));
         i = i + 1;
     }
+    put(fs.STDERR, view.of("\n  a <file> of - is the program on stdin\n"));
     ret 64;
 }
 
@@ -135,22 +140,41 @@ fun parse(argc: i64, argv: **u8, asked: *Asked) bool {
             i             = i + 1;
             asked.threads = n;
         }
-        or (arg[0] != '-' && asked.file == nil) { asked.file = arg; }
-        or                                      { ret 0; }
+        # a - alone is a file: the program on stdin
+        or ((arg[0] != '-' || arg[1] == 0) && asked.file == nil) { asked.file = arg; }
+        or                                                       { ret 0; }
         i = i + 1;
     }
     ret 1;
 }
 
-# the bytes of the file asked for. says what is wrong and gives 0 when there are none
+# the bytes of the file asked for, or of stdin when it is -. says what is wrong
+# and gives 0 when there are none
 fun source(asked: *Asked, out: *Source) bool {
     if (asked.file == nil) {
         usage();
         ret 0;
     }
+    if (piped(asked)) {
+        var all: Buf = buf.init(asked.a);
+        for {
+            var chunk: [65536]u8;
+            val got:   res[usize, Error] = fs.read(fs.STDIN, ?chunk[0], 65536);
+            if (sel got.err) { brk; }
+            if (got.ok == 0) { brk; }
+            buf.add(?all, View{data: ?chunk[0], len: got.ok});
+        }
+        @out = Source{file: view.of(STDIN), text: buf.view_of(?all)};
+        ret 1;
+    }
     if (build.read(asked.a, view.of(asked.file), out)) { ret 1; }
     complain("cannot read ", asked.file);
     ret 0;
+}
+
+# whether the file asked for is -, the program on stdin
+fun piped(asked: *Asked) bool {
+    ret asked.file != nil && str_equals(asked.file, "-");
 }
 
 # the program asked for as an image: compiled from source, or read as it is
@@ -166,7 +190,7 @@ fun image(asked: *Asked, out: *View) bool {
         @out = View{data: words::*u8, len: from.text.len};
         ret 1;
     }
-    if (build.file(asked.a, view.of(asked.file), Resolver{}, asked.level, out, ?said)) { ret 1; }
+    if (build.source(asked.a, from, Resolver{}, asked.level, out, ?said)) { ret 1; }
     put(fs.STDERR, said);
     ret 0;
 }
@@ -190,7 +214,8 @@ fun run(asked: *Asked) i64 {
 # the build command: write the program's image to a file
 fun compile(asked: *Asked) i64 {
     var bytes: View;
-    if (!image(asked, ?bytes)) { ret 1; }
+    if (piped(asked) && asked.out == nil) { ret complain("a program on stdin has no file to write beside: say where with -o"); }
+    if (!image(asked, ?bytes))            { ret 1; }
     # beside the source unless told otherwise: game.mevl makes game.mevlc
     var name: Buf = buf.init(asked.a);
     if (asked.out != nil) { buf.text(?name, asked.out); }
@@ -229,11 +254,12 @@ fun check(asked: *Asked) i64 {
 # the fmt command: print a file in the one layout, rewrite it, or check that it is in it
 fun fmt(asked: *Asked) i64 {
     var from: Source;
-    if (!source(asked, ?from)) { ret 1; }
+    if (piped(asked) && asked.write) { ret complain("a program on stdin has no file to rewrite"); }
+    if (!source(asked, ?from))       { ret 1; }
     val laid: View = format.format(asked.a, from.text);
     if (asked.check) {
         if (view.eq(laid, from.text)) { ret 0; }
-        ret complain(asked.file, " is not in the one layout");
+        ret complain(from.file, " is not in the one layout");
     }
     if (!asked.write) {
         put(fs.STDOUT, laid);

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A file of `-` is the program on stdin, for every command that takes a file. `mevl fmt -` lays out text that is in no file, as an editor needs (#34).
+
 ### Fixed
 
 - A `do` on the line after its `fun` is one problem, reported at the `do`, where it was three that did not say what was wrong (#32).
