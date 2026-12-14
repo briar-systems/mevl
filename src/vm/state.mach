@@ -256,7 +256,9 @@ pub val CUT_HOST:  i64 = 2;  # a host call was cut off because the host interrup
 # held:        values the host asked to keep
 # out:         where console output goes
 # err:         where problems go
-# ctx:         the host's own pointer, which out and err are given
+# ctx:         the host's own pointer, which out, err and find are given
+# find:        the host's own files: given ctx and a use path, sets the text and gives
+#              1, or gives 0. nil when the host has none
 # out_guard:   held while out or err is written to, so one writer at a time
 # input:       what console.read has taken from its input and not yet handed out
 # input_at:    how many bytes of input were handed out already
@@ -301,6 +303,7 @@ pub rec Vm {
     out:         Output;
     err:         Output;
     ctx:         ptr;
+    find:        fun(ptr, View, *View) bool;
     out_guard:   i64;
     input:       Buf;
     input_at:    u64;

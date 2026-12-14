@@ -4,6 +4,7 @@ use A: std.allocator;
 use mevl.build;
 use mevl.core.mem;
 use mevl.core.view;
+use mevl.front.program.Resolver;
 use mevl.vm;
 use mevl.vm.native;
 use mevl.vm.sync;
@@ -204,7 +205,7 @@ test host__kinds {
     var said:   View;
     var script: vm.Vm;
     var out:    vm.Value     = vm.NIL;
-    if (!build.file(a, view.of("test/host/kinds.mevl"), 0, ?image, ?said)) { ret 1; }
+    if (!build.file(a, view.of("test/host/kinds.mevl"), Resolver{}, 0, ?image, ?said)) { ret 1; }
     val wrote: err[fs.FsError] = fs.write_bytes(COMPILED, image.data, image.len, 0o644);
     if (sel wrote.err) { ret 2; }
 
@@ -385,6 +386,62 @@ test host__cut {
         vm.dnit(?script);
         threads = threads + 3;
     }
+}
+
+# the files a host keeps in memory: lib.help, and lib.broken with a mistake in it
+#[testing]
+fun find(ctx: ptr, path: View, text: *View) u1 {
+    if (view.is(path, "lib.help")) {
+        @text = view.of("fun twice(n: num) num do\n    ret n * 2\nend\n");
+        ret 1;
+    }
+    if (view.is(path, "lib.broken")) {
+        @text = view.of("var n: num = \"no\"\n");
+        ret 1;
+    }
+    ret 0;
+}
+
+test host__served {
+    var m:      Memory;
+    val a:      *A.Allocator = memory(?m);
+    var script: vm.Vm;
+    var out:    vm.Value     = vm.NIL;
+    # text the host holds loads, and the file it uses is the host's too
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet, find: find});
+    if (!vm.load_text(?script, "mods.intro", view.of("use lib.help\n\nfun go(n: num) num do\n    ret help.twice(n) + 1\nend\n"))) { ret 1; }
+    if (!vm.call(?script, vm.get(?script, "mods.intro", "go"), ?out, 4.0))                                                        { ret 2; }
+    if (vm.as_num(out) != 9.0)                                                                                                    { ret 3; }
+    vm.dnit(?script);
+
+    # a file on disk asks the host before it looks beside itself
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet, find: find});
+    if (!vm.load_source(?script, "test/host/uses.mevl"))             { ret 4; }
+    if (!vm.call(?script, vm.get(?script, "uses", "go"), ?out, 1.0)) { ret 5; }
+    if (vm.as_num(out) != 3.0)                                       { ret 6; }
+    vm.dnit(?script);
+
+    # text never reads the disk: kinds.mevl is beside this test's files, and is not found
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet, find: find});
+    if (vm.load_text(?script, "test.host.other", view.of("use test.host.kinds\n"))) { ret 7; }
+    if (!holds(vm.failure(?script), "test/host/other.mevl:1"))                      { ret 8; }
+    # a mistake in a file the host serves is shown under the name its path gives it
+    if (vm.load_text(?script, "main", view.of("use lib.broken\n"))) { ret 9; }
+    if (!holds(vm.failure(?script), "lib/broken.mevl:1"))           { ret 10; }
+    # compiled bytes are not text
+    var image: View;
+    var said:  View;
+    if (!build.file(a, view.of("test/host/kinds.mevl"), Resolver{}, 0, ?image, ?said)) { ret 11; }
+    if (vm.load_text(?script, "main", image))                                          { ret 12; }
+    if (!holds(vm.failure(?script), "this is a compiled program, not source"))         { ret 13; }
+    vm.dnit(?script);
+
+    # with no find, text can use std and nothing else
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    if (vm.load_text(?script, "main", view.of("use lib.help\n")))                                   { ret 14; }
+    if (!vm.load_text(?script, "main", view.of("use std.math\n\nvar big: num = math.max(1, 2)\n"))) { ret 15; }
+    if (vm.as_num(vm.get(?script, "main", "big")) != 2.0)                                           { ret 16; }
+    vm.dnit(?script);
 }
 
 test host__natives {
