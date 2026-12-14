@@ -224,6 +224,34 @@ pub fun put(vm: *Vm, of: Value, key: string.str, v: Value) u1 {
     ret 1;
 }
 
+# step through a record: its next key and what it holds there, in the order the
+# record keeps them. this is how a host reads a record whose keys it does not know
+# ---
+# vm:    the vm the record is of
+# of:    the record, plain or strict
+# place: where the walk is: 0 to start, and moved past what is given
+# key:   set to the key. a plain record's key is any value, and a strict
+#        record's is its field's name
+# value: set to what is there. a field with nothing in it is given, as nil
+# ret:   1 when key and value were set. 0 when there are no more, or of is not a record
+pub fun next(vm: *Vm, of: Value, place: *u64, key: *Value, value: *Value) u1 {
+    val o: V.Value = of.bits;
+    if (V.is(o, F.K_REC)) {
+        val e: *O.Entry = O.rec_next(V.head(o)::*O.Rec, place);
+        if (e == nil) { ret 0; }
+        @key   = V.handle(e.key);
+        @value = V.handle(e.value);
+        ret 1;
+    }
+    if (!V.is(o, F.K_STRICT)) { ret 0; }
+    val type: *F.TypeRec = ?vm.image.types[V.head(o).aux];
+    if (@place >= type.count::u64) { ret 0; }
+    @key   = V.handle(V.obj(F.text(?vm.image, vm.image.links[type.links + (@place)::u32])::ptr));
+    @value = V.handle(O.fields(V.head(o)::*O.Strict)[@place]);
+    @place = @place + 1;
+    ret 1;
+}
+
 # how many items an array holds, or bytes a text
 # ---
 # v:   the array or the text
