@@ -14,7 +14,7 @@ val CHUNK:   u64     = 65536;
 val CLASSES: u64     = 16;
 val SIZES:   [16]u32 = [16]u32{16, 32, 48, 64, 80, 96, 112, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048};
 val BIGGEST: u64     = 2048;
-val FLOOR:   u64     = 4194304;  # a collection is never due before this many bytes were handed out
+val FLOOR:   u64     = 4194304;  # the floor of a heap that was not given one
 val BATCH:   u64     = 4096;     # how many bytes of fresh cells a thread takes from a chunk at a time
 
 # a run of cells of one size. the cells follow it. it fills a cache line, so
@@ -67,6 +67,7 @@ fun words(size: u64) u64 {
 # spare:  for each class, the chunks that have cells to give, linked by spare
 # bigs:   every big object, linked by next
 # used:   bytes handed out since the last collection
+# floor:  a collection is never due before this many bytes were handed out
 # limit:  how many bytes handed out make a collection due
 # due:    not 0 once a collection is due. the vm reads it between instructions
 # live:   bytes found in use by the last collection
@@ -78,6 +79,7 @@ pub rec Heap {
     spare:  [16]*Chunk;
     bigs:   *Big;
     used:   u64;
+    floor:  u64;
     limit:  u64;
     due:    i64;
     live:   u64;
@@ -97,12 +99,16 @@ pub def Finalizer: fun(ptr, *F.Head);  # a function called for each object a swe
 
 # make an empty heap
 # ---
-# h: the heap to make, in memory that is all zero
-# a: the allocator its chunks and big objects come from
-pub fun init(h: *Heap, a: *A.Allocator) {
+# h:     the heap to make, in memory that is all zero
+# a:     the allocator its chunks and big objects come from
+# floor: how many bytes are handed out before a collection is due, at the
+#        least. 0 is 4 MB
+pub fun init(h: *Heap, a: *A.Allocator, floor: u64) {
     h.a     = a;
     h.lock  = mutex.make();
-    h.limit = FLOOR;
+    h.floor = floor;
+    if (floor == 0) { h.floor = FLOOR; }
+    h.limit = h.floor;
     h.marks = list.init[*F.Head](a);
 }
 
@@ -242,7 +248,7 @@ pub fun sweep(h: *Heap, ctx: ptr, finalize: Finalizer) {
             }
         }
         # an empty chunk is given back once enough empty room is kept
-        if (c.nfree == c.carved && kept > h.live / 2 + FLOOR / 4) {
+        if (c.nfree == c.carved && kept > h.live / 2 + h.floor / 4) {
             @link = c.next;
             mem.free[Chunk](h.a, c, CHUNK / $size_of(Chunk));
         }
@@ -274,7 +280,7 @@ pub fun sweep(h: *Heap, ctx: ptr, finalize: Finalizer) {
     h.live  = live;
     h.used  = 0;
     h.limit = live;
-    if (h.limit < FLOOR) { h.limit = FLOOR; }
+    if (h.limit < h.floor) { h.limit = h.floor; }
     h.due = 0;
 }
 

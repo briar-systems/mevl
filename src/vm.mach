@@ -66,6 +66,9 @@ pub def Output: S.Output;  # where text a program writes goes: the ctx of the op
 #          0 is no limit
 # find:    asked for each file a program loaded from source uses, after std.
 #          nil when the host supplies none
+# floor:   how many bytes the vm hands out before it first collects, and at
+#          the least between one collection and the next. 0 is 4 MB. a host
+#          with many small vms sets it low
 pub rec Options {
     threads: u32;
     out:     Output;
@@ -74,6 +77,7 @@ pub rec Options {
     careful: u1;
     limit:   f64;
     find:    Finder;
+    floor:   u64;
 }
 
 # write text to a file of the process. a write that fails is let be
@@ -103,7 +107,7 @@ pub fun init(vm: *Vm, a: *A.Allocator, o: Options) {
     var problems: Output = o.err;
     if (out == nil)      { out = to_stdout; }
     if (problems == nil) { problems = to_stderr; }
-    machine.init(vm, a, o.threads, out, problems, o.ctx);
+    machine.init(vm, a, o.threads, out, problems, o.ctx, o.floor);
     vm.careful = o.careful;
     limit(vm, o.limit);
     vm.find = o.find;
@@ -375,6 +379,16 @@ pub fun limit(vm: *Vm, seconds: f64) {
 # vm: the vm to interrupt. one that is not running is left alone
 pub fun interrupt(vm: *Vm) {
     machine.interrupt(vm);
+}
+
+# collect now. a vm collects by itself while it runs, and never between calls,
+# so a host that makes many values between calls, or keeps a vm that seldom
+# runs, calls this when it has a moment. every value the host made and does
+# not hold is gone after it
+# ---
+# vm: the vm to collect. inside a native or an output this does nothing
+pub fun collect(vm: *Vm) {
+    machine.collect(vm);
 }
 
 # keep a value good until it is dropped as many times as it was held. a value

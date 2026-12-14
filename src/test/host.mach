@@ -10,6 +10,7 @@ use mevl.vm.native;
 use mevl.vm.sync;
 use std.allocator.fixed;
 use std.allocator.heap;
+use std.allocator.testing;
 use fs: std.filesystem;
 use std.sync.thread;
 use std.sync.thread.Operation;
@@ -782,6 +783,83 @@ test host__collecting {
     if (!view.eq(vm.as_str(vm.at(?script, settings, "kept")), view.of("the program's now"))) { ret 8; }
     vm.drop(?script, kept);
     if (!vm.call(?script, vm.get(?script, "main", "churn"), ?out)) { ret 9; }
+    vm.dnit(?script);
+}
+
+# a program that makes garbage: about 3 MB of it for each call of churn
+#[testing]
+val CHURN: str = "fun tidy() num\n\nfun churn() num do\n    var last: num = 0\n    for round in 1..200 do\n        var xs: []num = []\n        for i in 1..500 do\n            xs.push(i)\n        end\n        last = xs.len\n    end\n    ret last\nend\n\nfun ask() num do\n    ret tidy()\nend\n";
+
+#[testing]
+var counted: testing.Counting;  # what the vm of a collecting test has asked for and not given back
+
+# main.tidy(): asks for a collection from inside the vm, and gives how many bytes that freed
+#[testing]
+fun tidy(c: *vm.Call) vm.Value {
+    val before: u64 = counted.live;
+    vm.collect(c.vm);
+    ret vm.num((before - counted.live)::f64);
+}
+
+# a vm with the garbage program, whose memory is counted. gives 0 when it did not load
+#[testing]
+fun churning(script: *vm.Vm, a: *A.Allocator, over: *A.Allocator, floor: u64) u1 {
+    counted.inner = @a;
+    testing.counting_wrap(?counted, over);
+    vm.init(script, over, vm.Options{threads: 1, out: quiet, err: quiet, floor: floor});
+    vm.native(script, "main.tidy", tidy);
+    ret vm.load_text(script, "main", view.of(CHURN));
+}
+
+# the most bytes a vm with a floor holds after any of eight calls that make garbage
+#[testing]
+fun most(a: *A.Allocator, floor: u64) u64 {
+    var script: vm.Vm;
+    var over:   A.Allocator;
+    var peak:   u64 = 0;
+    var round:  u32 = 0;
+    if (!churning(?script, a, ?over, floor)) { ret 0; }
+    for (round < 8) {
+        if (!vm.call(?script, vm.get(?script, "main", "churn"), nil)) { ret 0; }
+        if (counted.live > peak)                                      { peak = counted.live; }
+        round = round + 1;
+    }
+    vm.dnit(?script);
+    ret peak;
+}
+
+test host__floor {
+    var m: Memory;
+    val a: *A.Allocator = memory(?m);
+    # a low floor keeps a vm that makes garbage near 600 KiB, where 4 MB lets it pass 4 MB
+    val low:  u64 = most(a, 262144);
+    val high: u64 = most(a, 0);
+    if (low == 0 || high == 0) { ret 1; }
+    if (low >= 1048576)        { ret 2; }
+    if (high <= 1048576)       { ret 3; }
+
+    # what a host makes between calls stays until it asks for a collection
+    var script: vm.Vm;
+    var over:   A.Allocator;
+    if (!churning(?script, a, ?over, 0)) { ret 4; }
+    val block: *u8      = mem.make[u8](a, 65536);
+    var kept:  vm.Value = vm.NIL;
+    var i:     u32      = 0;
+    for (i < 32) {
+        kept = vm.str(?script, View{data: block, len: 65536});
+        i    = i + 1;
+    }
+    vm.hold(?script, kept);
+    val before: u64 = counted.live;
+    vm.collect(?script);
+    # 31 of the 32 went, and the one that is held is whole
+    if (before - counted.live < 31 * 65536) { ret 5; }
+    if (vm.len(kept) != 65536)              { ret 6; }
+    # inside a native it does nothing, since the vm is running
+    var out: vm.Value = vm.NIL;
+    kept = vm.str(?script, View{data: block, len: 65536});
+    if (!vm.call(?script, vm.get(?script, "main", "ask"), ?out)) { ret 7; }
+    if (vm.as_num(out) != 0.0)                                   { ret 8; }
     vm.dnit(?script);
 }
 
