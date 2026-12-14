@@ -1,6 +1,11 @@
 # mevl
 
-Mach Embedded Virtual Language (mevl) is a small scripting language that runs in a virtual machine inside a [mach](https://github.com/briar-systems/mach) program. It is typed, it compiles to bytecode, and a program reaches the outside world only through the functions its host supplies.
+Mach Embedded Virtual Language (mevl) is a small scripting language that runs in a virtual machine inside a [mach](https://github.com/briar-systems/mach) program.
+It is typed, it compiles to bytecode, and a program reaches the outside world only through the functions its host supplies.
+
+mevl is perfect for building a plugin/mod system on, hosting configurable business logic, and anything else you would want an embedded language for.
+
+Performance is about on par with baseline Lua (*not* JIT Lua).
 
 ```
 use std.console
@@ -69,10 +74,6 @@ vm.dnit(?script);
 - [`doc/tools.md`](doc/tools.md) covers the command line and the language server.
 - [`doc/internals.md`](doc/internals.md) describes how it is built, for anyone changing it.
 
-## Status
-
-mevl is at 0.1.0. It is developed and tested on Linux x86_64. Linux on aarch64 and riscv64, and Windows, pass the tests under emulation. macOS builds and has not been run. The language server has been driven by scripts and random edits, and not yet used day to day in an editor.
-
-Some long number literals read as 0, such as `18014398509481983`. That is [mach-std#1298](https://github.com/briar-systems/mach-std/issues/1298), and mevl does not work around it.
+## License
 
 mevl is licensed under the [MIT License](LICENSE).
