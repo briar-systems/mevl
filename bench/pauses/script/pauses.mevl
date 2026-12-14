@@ -1,0 +1,53 @@
+# a live heap of a chosen size, and tasks that make garbage steadily and time
+# the gaps in their own work. a collection stops every task, so the longest
+# gap is the longest a collection stopped them, waiting for them to stop included
+
+use std.time
+
+def cell as {
+    value: num
+    next:  cell
+}
+
+var live: cell = nil
+
+# add count cells to what stays live
+fun grow(count: num) do
+    for i in 1..count do
+        live = cell{ value: i, next: live }
+    end
+end
+
+# make garbage for some seconds, and give back the longest gap between two
+# turns of the loop
+fun churn(seconds: num) num do
+    var longest: num   = 0
+    var last:    num   = time.clock()
+    var until:   num   = last + seconds
+    var junk:    []num = []
+    for last < until do
+        junk = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        var at: num = time.clock()
+        if at - last > longest do
+            longest = at - last
+        end
+        last = at
+    end
+    ret longest
+end
+
+# churn on a number of tasks at once, and give back the longest gap any saw
+fun churn_on(tasks: num, seconds: num) num do
+    var running: []task = []
+    for i in 1..tasks do
+        running.push(run churn(seconds))
+    end
+    var longest: num = 0
+    for t in running do
+        var gap: num = t.wait()
+        if gap > longest do
+            longest = gap
+        end
+    end
+    ret longest
+end

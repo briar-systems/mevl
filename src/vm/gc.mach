@@ -119,8 +119,9 @@ fun finalize(ctx: ptr, o: *F.Head) {
 # ---
 # vm: the vm whose heap is collected
 pub fun collect(vm: *Vm) {
-    val h: *Heap = ?vm.heap;
-    var i: u64   = 0;
+    val h:     *Heap = ?vm.heap;
+    val begun: i64   = sync.clock();
+    var i:     u64   = 0;
     for (i < vm.nworkers::u64) {
         var c: u64 = 0;
         for (c < 16) {
@@ -158,6 +159,10 @@ pub fun collect(vm: *Vm) {
     # a failed task that nothing reaches is told of now, while its failure is still whole
     fail.disclose(vm, 1);
     heap.sweep(h, vm::ptr, finalize);
+    val took: i64 = sync.clock() - begun;
+    h.runs  = h.runs + 1;
+    h.spent = h.spent + took;
+    if (took > h.worst) { h.worst = took; }
 }
 
 # free every object, at the vm's end

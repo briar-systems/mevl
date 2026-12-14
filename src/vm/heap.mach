@@ -72,6 +72,9 @@ fun words(size: u64) u64 {
 # due:    not 0 once a collection is due. the vm reads it between instructions
 # live:   bytes found in use by the last collection
 # marks:  objects marked and not yet traced
+# runs:   how many collections there have been
+# spent:  how many nanoseconds they took in all
+# worst:  how many nanoseconds the longest of them took
 pub rec Heap {
     a:      *A.Allocator;
     lock:   mutex.Mutex;
@@ -84,6 +87,9 @@ pub rec Heap {
     due:    i64;
     live:   u64;
     marks:  List[*F.Head];
+    runs:   u64;
+    spent:  i64;
+    worst:  i64;
 }
 
 # one thread's own free cells, so that allocating takes no lock

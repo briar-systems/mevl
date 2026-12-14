@@ -90,6 +90,8 @@ vm.init(?script, ?allocator, vm.Options{floor: 262144});
 
 A collection runs only inside `load`, `call` and `drain`. What a host makes between calls with `record`, `array`, `str` and `push` waits for the next one, and so does the garbage of a vm that is seldom called. `collect(vm)` runs one now. A host calls it when it has a moment, and everything it made and does not hold is gone after it. Inside a native it does nothing, since a vm that is running collects by itself.
 
+A collection stops every task while it runs, for about 0.6 ms for each MB the program keeps live, measured in [internals](internals.md#heap). A program that keeps 10 MB live stops for about 5 ms now and then. A host with a frame to keep calls `collect` where it has the time to spare.
+
 Making a vm, loading an embedded image, calling a small function and dropping the vm takes about 6 microseconds with `threads: 1`. A bump allocator takes a fifth off that. It makes no difference to a script that runs for long, since the vm asks for memory in 64 KB pieces and hands out objects from those itself.
 
 ## When the vm runs

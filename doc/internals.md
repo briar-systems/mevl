@@ -76,6 +76,19 @@ Objects are cells in size-classed chunks, collected by a stop-the-world mark and
 
 Each worker thread allocates from its own free lists and takes whole chunks from the shared heap under its lock.
 
+One thread marks and sweeps while the others wait, so a collection stops every task for as long as it takes, and that grows with what is live. `bench/pauses` measures it. The program holds a chain of small records of a chosen size and makes garbage steadily, and the heap counts its collections and their time. Measured with a release build on a Ryzen 7 5800X3D under light load from other work:
+
+| Live | Tasks | Collections | Mean | Longest |
+|---|---|---|---|---|
+| 10 MB | 1 | 170 | 4.9 ms | 10.7 ms |
+| 100 MB | 1 | 32 | 54 ms | 76 ms |
+| 1 GB | 1 | 10 | 677 ms | 980 ms |
+| 10 MB | 16 | 105 | 8.1 ms | 18 ms |
+| 100 MB | 16 | 19 | 93 ms | 200 ms |
+| 1 GB | 16 | 13 | 869 ms | 1105 ms |
+
+That is about 0.6 ms for each MB live on one thread. With a task on every core a collection is slower, since the one collecting thread sweeps what all of them made, and the longest a task stood waiting was up to 50 ms more than the collection itself while the others reached a safepoint. A program that keeps more than a few MB live and must answer within a frame cannot yet afford a collection there. #44 is to shorten it.
+
 ### Staying safe under races
 
 Tasks share the heap with no isolation, so every object keeps these rules. They are what "a race can lose a change but never breaks the vm" rests on.
