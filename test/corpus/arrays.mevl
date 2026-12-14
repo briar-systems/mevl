@@ -13,10 +13,10 @@ console.print(xs.pop())  #> 40
 console.print(xs.pop())  #> 30
 console.print(xs)        #> [10, 25]
 
-var none: []num = []
-console.print(none.len)    #> 0
-console.print(none.pop())  #> nil
-console.print(none)        #> []
+var empty: []num = []
+console.print(empty.len)    #> 0
+console.print(empty.pop())  #> nil
+console.print(empty)        #> []
 
 console.print(1..5)  #> [1, 2, 3, 4, 5]
 console.print(3..1)  #> []
@@ -85,3 +85,42 @@ e = try do
 end
 console.print(e.message)  #> this holds str, and it was given a num
 console.print(names)      #> ["a", "b", "c"]
+
+# arrays made empty share nothing once one of them is pushed to
+def bag as {
+    tags: []str
+}
+
+var first:  bag = bag{}
+var second: bag = bag{}
+first.tags.push("x")
+console.print(first.tags)   #> ["x"]
+console.print(second.tags)  #> []
+
+var bare: []num = []
+e = try do
+    bare[0] = 1
+end
+console.print(e.message)  #> there is no item 0 in an array of 0
+for x in bare do
+    console.print(x)
+end
+bare.push(5)
+console.print(bare)  #> [5]
+
+# many bags, a third of them given a tag, while the collector runs
+var kept: []bag = []
+for i in 1..200000 do
+    var b: bag = bag{}
+    if i % 3 == 0 do
+        b.tags.push("t")
+    end
+    if i % 1000 == 0 do
+        kept.push(b)
+    end
+end
+var tagged: num = 0
+for b in kept do
+    tagged = tagged + b.tags.len
+end
+console.print(tagged)  #> 66

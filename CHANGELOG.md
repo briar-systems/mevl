@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A host call is about 80 ns, with one thread or with one on every core. It was 230 ns with one thread, and 19 us with one on each of sixteen cores, since every call woke every thread of the vm (#2).
 - A host call hands the tasks an earlier one left asleep to one of the vm's threads to wake on time. Before, only a thread that happened to be timing them already did (#2).
+- An empty array is one allocation, and its items are allocated on the first push. A record with an array field it leaves empty is made in 68 ns where it took 80 (#1).
 - The language server knows a file by one spelling of its name, so a file in a `--use` folder is the one the editor has open when the two were written differently: a drive letter in another case, or a folder given as `./decl` (#39).
 
 ## [0.3.0] - 2026-12-14
