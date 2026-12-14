@@ -235,12 +235,29 @@ fun whole(files: *Files, path: View, source: Source, level: u8, image: *View, pr
 # problems: set to the problems as text, empty when there are none
 # ret:      1 when image holds the program, 0 when problems says why not
 pub fun file(a: *A.Allocator, name: View, host: Resolver, level: u8, image: *View, problems: *View) bool {
-    var files:  Files = Files{a: a, host: host};
-    var stem:   View;
-    var source: Source;
-    split(name, ?files.root, ?stem);
-    if (!read(a, name, ?source)) { ret unfit(a, "cannot read ", name, problems); }
-    ret whole(?files, stem, source, level, image, problems);
+    var first: Source;
+    if (!read(a, name, ?first)) { ret unfit(a, "cannot read ", name, problems); }
+    ret source(a, first, host, level, image, problems);
+}
+
+# compile a program whose first file is already read. the files it uses are
+# found from the folder its name is in, on disk. everything is allocated from a
+# and stays there
+# ---
+# a:        what the image, the problems and all the work between are allocated from
+# first:    the first file's name and text. a name with no folder is of the
+#           folder the process runs in
+# host:     asked for each file the program uses before the disk is. Resolver{} for none
+# level:    how much the optimizer does: 0 for nothing, passes.FULL for everything
+# image:    set to the image, or to an empty View when the program has problems.
+#           not written when the text is a compiled image
+# problems: set to the problems as text, empty when there are none
+# ret:      1 when image holds the program, 0 when problems says why not
+pub fun source(a: *A.Allocator, first: Source, host: Resolver, level: u8, image: *View, problems: *View) bool {
+    var files: Files = Files{a: a, host: host};
+    var stem:  View;
+    split(first.file, ?files.root, ?stem);
+    ret whole(?files, stem, first, level, image, problems);
 }
 
 # compile a program whose first file is text in memory. the disk is never

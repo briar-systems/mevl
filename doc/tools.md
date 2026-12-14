@@ -18,6 +18,8 @@ It exits with 0 when all went well, 1 when the program or the file had a problem
 
 `<file>` is a program's first file. The files it uses are found from the folder that file is in, so `use lib.shapes` means `lib/shapes.mevl` beside it.
 
+A `<file>` of `-` is the program on stdin, for every command that takes one. The files it uses are found from the folder the command runs in, and its problems are shown under the name `<stdin>`. `mevl build -` needs `-o`, having no file to write beside.
+
 `mevl build game.mevl` writes `game.mevlc` beside the source, or the file `-o` names. The result holds the whole program, with every file it uses, and `mevl run` and a host's `load_image` take it in place of the source. Its extension is `.mevlc`.
 
 `-O` picks how much the optimizer does. Without it everything is on.
@@ -47,6 +49,8 @@ It reports every problem it finds in one go, in the file and in the files it use
 `mevl fmt` has no options, so every mevl file looks the same. It works on the words of a file alone, so it lays out a file that has problems too. It never moves a line break. It sets the indent, the spaces inside a line and the blank lines. It lines up the types and values of neighbouring declarations, the values of neighbouring assignments, and the comments that follow neighbouring lines.
 
 `mevl fmt -c` exits with 1 when a file is not in the layout, which is what a commit check wants.
+
+`mevl fmt -` lays out the text on stdin and prints it, which is what an editor wants for a file that is not saved. There is no file for `-w` to rewrite, so the two together are refused.
 
 ## In an editor
 
