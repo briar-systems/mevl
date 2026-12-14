@@ -264,18 +264,27 @@ pub fun items_new(l: *Local, cap: u64) *Items {
     ret it;
 }
 
+# the run every array starts with when it is made with room for nothing. it
+# has room for nothing, so nothing is ever written to it, and the collector
+# leaves it alone. the first push gives an array a run of its own
+var none: Items = Items{head: F.Head{kind: F.K_ITEMS, flags: F.STATIC}};
+
 # a new empty array
 # ---
 # l:    the calling thread's own free cells
 # type: its item type, as the image numbers them
-# cap:  how many items to make room for. below 4 it makes room for 4
+# cap:  how many items to make room for. 0 makes room on the first push, and
+#       below 4 it makes room for 4
 # ret:  the array
 pub fun array_new(l: *Local, type: u32, cap: u64) *Array {
-    var room: u64 = cap;
-    if (room < 4) { room = 4; }
     val a: *Array = heap.alloc(l, F.K_ARRAY, $size_of(Array))::*Array;
     a.head.aux = type;
-    a.items    = items_new(l, room);
+    a.items    = ?none;
+    if (cap > 0) {
+        var room: u64 = cap;
+        if (room < 4) { room = 4; }
+        a.items = items_new(l, room);
+    }
     ret a;
 }
 
