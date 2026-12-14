@@ -716,6 +716,42 @@ test host__records {
     vm.dnit(?script);
 }
 
+test host__walk {
+    var m:      Memory;
+    val a:      *A.Allocator = memory(?m);
+    var script: vm.Vm;
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    if (!vm.load_text(?script, "main", view.of("def point as {\n    x: num = 1\n    y: num\n}\n\nvar table: rec   = { title: \"low\", size: 3, gone: 1 }\nvar spot:  point = point{}\ntable[7]   = true\ntable.gone = nil\n"))) { ret 1; }
+    # a plain record gives each key it holds, text or not, in the order they were added
+    val table: vm.Value = vm.get(?script, "main", "table");
+    var place: u64      = 0;
+    var key:   vm.Value = vm.NIL;
+    var value: vm.Value = vm.NIL;
+    var seen:  i32      = 0;
+    for (vm.next(?script, table, ?place, ?key, ?value)) {
+        if (seen == 0 && (!view.is(vm.as_str(key), "title") || !view.is(vm.as_str(value), "low"))) { ret 2; }
+        if (seen == 1 && (!view.is(vm.as_str(key), "size") || vm.as_num(value) != 3.0))            { ret 3; }
+        if (seen == 2 && (vm.as_num(key) != 7.0 || !vm.as_bool(value)))                            { ret 4; }
+        seen = seen + 1;
+    }
+    if (seen != 3) { ret 5; }
+    # a strict record gives every field by its name, one with nothing in it too
+    val spot: vm.Value = vm.get(?script, "main", "spot");
+    if (!vm.put(?script, spot, "y", vm.NIL)) { ret 10; }
+    place = 0;
+    seen  = 0;
+    for (vm.next(?script, spot, ?place, ?key, ?value)) {
+        if (seen == 0 && (!view.is(vm.as_str(key), "x") || vm.as_num(value) != 1.0)) { ret 6; }
+        if (seen == 1 && (!view.is(vm.as_str(key), "y") || !vm.is_nil(value)))       { ret 7; }
+        seen = seen + 1;
+    }
+    if (seen != 2) { ret 8; }
+    # anything else has nothing to step through
+    place = 0;
+    if (vm.next(?script, vm.num(1.0), ?place, ?key, ?value) || vm.next(?script, vm.record(?script), ?place, ?key, ?value)) { ret 9; }
+    vm.dnit(?script);
+}
+
 test host__collecting {
     var m:      Memory;
     val a:      *A.Allocator = memory(?m);

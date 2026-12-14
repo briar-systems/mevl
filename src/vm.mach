@@ -417,6 +417,7 @@ fwd values.as_bool;
 fwd values.as_str;
 fwd values.at;
 fwd values.put;
+fwd values.next;
 fwd values.len;
 fwd values.item;
 fwd values.push;

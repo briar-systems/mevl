@@ -199,7 +199,7 @@ A `vm.Value` is a value of the program as the host holds it. It is a type of its
 | `num(n)` | `is_num(v)`, `as_num(v)` |
 | `bool(b)` | `is_bool(v)`, `as_bool(v)` |
 | `str(vm, view)` | `is_str(v)`, `as_str(v)` |
-| `record(vm)` | `is_record(v)`, `at(vm, v, key)`, `put(vm, v, key, value)` |
+| `record(vm)` | `is_record(v)`, `at(vm, v, key)`, `put(vm, v, key, value)`, `next(vm, v, place, key, value)` |
 | `array(vm)` | `is_array(v)`, `len(v)`, `item(v, i)`, `push(vm, v, value)` |
 | `make(vm, file, name)` | a strict record of a type the program declares, as `name{}` makes it |
 | | `is_fun(v)`, `equal(a, b)` |
@@ -209,6 +209,16 @@ A `vm.Value` is a value of the program as the host holds it. It is a type of its
 - `item` counts from 0, as the host does. A program counts the same array from 1.
 - `put` and `push` hold a value to the type of the field or the array, and give 0 when it does not fit. `failure` says why.
 - `at` and `put` work on plain records and strict ones alike.
+- `next` reads a record whose keys the host does not know. Start `place` at 0 and call it until it gives 0:
+
+  ```mach
+  var place: u64      = 0;
+  var key:   vm.Value = vm.NIL;
+  var value: vm.Value = vm.NIL;
+  for (vm.next(?script, table, ?place, ?key, ?value)) { show(vm.as_str(key), value); }
+  ```
+
+  A plain record gives its keys in the order they were added, and a key is any value, not only text. A strict record gives each field by its name.
 - `make` gives each field its default, exactly as `name{}` does in the program. It runs no code of the program, so it cannot fail and a native can use it.
 - `array` gives `nil` until the vm holds a program.
 - The text given to `fail` is copied, so it can be built in a buffer of the native's own.
