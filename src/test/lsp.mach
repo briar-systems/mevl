@@ -227,14 +227,12 @@ test lsp__shared {
     var x: Session;
     begin(?x);
     val hosted: str  = "test/lsp/hosted.mevl";
-    val api:    str  = "test/shared/host/api.mevl";
     val text:   View = view.of("use host.api\n\nvar n: num = api.beep(2)\n");
     # a file a host serves is no file to a server that was not told of its folder
     show(?x, "textDocument/didOpen", hosted, text);
     if (!says(?x, "there is no file for 'host.api'")) { ret 1; }
-    # told of the folder, the server finds the file there, under its own name
-    x.s.shared = list.init[View](?x.a);
-    list.push[View](?x.s.shared, view.of("test/shared"));
+    # told of the folder, however it was written, the server finds the file there
+    server.share(?x.s, view.of("./test/../test/shared/"));
     show(?x, "textDocument/didChange", hosted, text);
     if (!says(?x, "hosted.mevl\",\"diagnostics\":[]}")) { ret 2; }
     point(?x, "textDocument/definition", hosted, text, "beep(2)", 1, "");
@@ -244,9 +242,59 @@ test lsp__shared {
     # a name declared there is the host's, and is not renamed
     point(?x, "textDocument/rename", hosted, text, "beep(2)", 1, ",\"newName\":\"ring\"");
     if (!says(?x, "this belongs to the host")) { ret 6; }
-    # and reads it as the editor has it when it is open there
-    show(?x, "textDocument/didOpen", api, view.of("fun honk(times: num) num\n"));
+    # the editor names the file from the root down, in a spelling of its own. it
+    # is the file found there all the same, and is read as the editor has it
+    var api: Buf = buf.init(?x.a);
+    docs.whole(?api, view.of("test/shared"));
+    if (api.len > 1 && api.items[1] == ':') { api.items[0] = api.items[0] - 32; }
+    buf.text(?api, "/host/../host/./api.mevl");
+    buf.byte(?api, 0);
+    show(?x, "textDocument/didOpen", api.items, view.of("fun honk(times: num) num\n"));
     if (!says(?x, "'api' has nothing named 'beep'")) { ret 5; }
+    ret 0;
+}
+
+# whether a uri names a file by the spelling wanted
+#[testing]
+fun spelled(x: *Session, uri: str, want: str) bool {
+    var b: Buf = buf.init(?x.a);
+    docs.file_of(?b, view.of(uri));
+    val same: bool = view.is(buf.view_of(?b), want);
+    buf.dnit(?b);
+    ret same;
+}
+
+test lsp__spelling {
+    var x: Session;
+    begin(?x);
+    # a drive is one name however the editor writes it
+    if (!spelled(?x, "file:///c%3A/work/main.mevl", "c:/work/main.mevl")) { ret 1; }
+    if (!spelled(?x, "file:///C:/work/main.mevl", "c:/work/main.mevl"))   { ret 2; }
+    if (!spelled(?x, "C:\\work\\main.mevl", "c:/work/main.mevl"))         { ret 3; }
+    # parts that name nothing are left out, and none goes above the root
+    if (!spelled(?x, "file:///work/./a//b/../main.mevl", "/work/a/main.mevl")) { ret 4; }
+    if (!spelled(?x, "file:///work/../../main.mevl", "/main.mevl"))            { ret 5; }
+    if (!spelled(?x, "c:/work/..", "c:/"))                                     { ret 6; }
+    if (!spelled(?x, "file:///work/", "/work"))                                { ret 7; }
+    if (!spelled(?x, "//box/share/a/./b/", "//box/share/a/b"))                 { ret 8; }
+    if (!spelled(?x, "file://test/lsp/./main.mevl", "test/lsp/main.mevl"))     { ret 9; }
+    if (!spelled(?x, "file:///", "/"))                                         { ret 10; }
+    # a name that does not start at the root is whole from the folder this runs in
+    var b: Buf = buf.init(?x.a);
+    docs.whole(?b, view.of("test\\..\\test/shared/"));
+    val dir: View = buf.view_of(?b);
+    if (dir.len < 13 || !(dir.data[0] == '/' || dir.data[1] == ':'))            { ret 11; }
+    if (!view.is(View{data: ?dir.data[dir.len - 12], len: 12}, "/test/shared")) { ret 12; }
+    if (index(dir, "\\") != dir.len)                                            { ret 13; }
+    buf.text(?b, "/host/api.mevl");
+    buf.byte(?b, 0);
+    if (read(?x, b.items).len == 0) { ret 14; }
+    # and one that does keeps its parts
+    b.len = 0;
+    docs.whole(?b, view.of("/work/./x"));
+    val top: View = buf.view_of(?b);
+    if (top.len < 7 || !view.is(View{data: ?top.data[top.len - 7], len: 7}, "/work/x")) { ret 15; }
+    if (top.len != 7 && !(top.len == 9 && top.data[1] == ':'))                          { ret 16; }
     ret 0;
 }
 

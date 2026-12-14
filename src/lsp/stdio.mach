@@ -52,8 +52,8 @@ fun length(header: View) u64 {
 # ---
 # a:      allocator for what lasts as long as the server. what one message
 #         needs is in an arena on it, emptied after each
-# shared: folders a use path is looked up in before a file's own, each named
-#         from the root down as the editor names its files
+# shared: folders a use path is looked up in before a file's own, as they
+#         were written
 # ret:    the exit code: 0 after a shutdown and then an exit, 1 when the editor
 #         left any other way, 70 when the arena could not be made
 pub fun serve(a: *A.Allocator, shared: List[View]) i64 {
@@ -65,7 +65,11 @@ pub fun serve(a: *A.Allocator, shared: List[View]) i64 {
     var s:     server.Server;
     var inbox: Buf = buf.init(a);
     server.init(?s, a, ?scratch);
-    s.shared = shared;
+    var i: u64 = 0;
+    for (i < shared.len) {
+        server.share(?s, shared.items[i]);
+        i = i + 1;
+    }
     for (!s.done) {
         # a message is a header that gives its length, an empty line, and that many bytes
         val body: u64 = framed(buf.view_of(?inbox));
