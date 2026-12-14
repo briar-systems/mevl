@@ -245,6 +245,54 @@ test host__kinds {
     vm.dnit(?script);
 }
 
+# the function the natives below try to call, and how often they were refused
+#[testing]
+var inner:   vm.Value;
+#[testing]
+var refused: u64 = 0;
+
+# nested.again(n): calls back into its own vm, which is refused. gives -1 then
+#[testing]
+fun again(c: *vm.Call) vm.Value {
+    var out: vm.Value = vm.NIL;
+    if (vm.call(c.vm, inner, ?out, native.num(c, 0)))  { ret out; }
+    if (holds(vm.failure(c.vm), "this vm is running")) { refused = refused + 1; }
+    vm.drain(c.vm);
+    ret vm.num(-1.0);
+}
+
+# an out that calls back into the vm it is given as ctx
+#[testing]
+fun echo(ctx: ptr, text: View) {
+    if (!vm.call(ctx::*vm.Vm, inner, nil, 1.0)) { refused = refused + 1; }
+}
+
+test host__nested {
+    var m:       Memory;
+    val a:       *A.Allocator = memory(?m);
+    var script:  vm.Vm;
+    var out:     vm.Value     = vm.NIL;
+    var threads: u32          = 1;
+    for (threads <= 4) {
+        refused = 0;
+        vm.init(?script, a, vm.Options{threads: threads, out: echo, err: quiet, ctx: (?script)::ptr});
+        vm.native(?script, "nested.again", again);
+        if (!vm.load_source(?script, "test/host/nested.mevl")) { ret 1; }
+        inner = vm.get(?script, "nested", "inner");
+        # a native's call into its own vm is refused, and the call it is part of goes on
+        if (!vm.call(?script, vm.get(?script, "nested", "outer"), ?out, 1.0)) { ret 2; }
+        if (vm.as_num(out) != -1.0 || refused != 1)                           { ret 3; }
+        # so is one from where the program's output goes
+        if (!vm.call(?script, vm.get(?script, "nested", "shout"), nil)) { ret 4; }
+        if (refused != 2)                                               { ret 5; }
+        # the vm takes calls again once it has given back
+        if (!vm.call(?script, inner, ?out, 1.0)) { ret 6; }
+        if (vm.as_num(out) != 2.0)               { ret 7; }
+        vm.dnit(?script);
+        threads = threads + 3;
+    }
+}
+
 test host__natives {
     var m:      Memory;
     val a:      *A.Allocator = memory(?m);
