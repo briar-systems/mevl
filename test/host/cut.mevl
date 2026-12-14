@@ -3,6 +3,8 @@ use std.time
 var guard: rec = {}
 var turns: num
 
+fun doze(seconds: num) num
+
 fun spin() do
     lock guard do
         for do
@@ -34,4 +36,25 @@ end
 
 fun leave() do
     run naps()
+end
+
+fun sleeps() do
+    time.sleep(60)
+end
+
+fun hop() do
+    run hop()
+end
+
+fun hops() do
+    var never: @num = []
+    run hop()
+    var got: num = never.take()
+end
+
+fun dozes() do
+    doze(0.15)
+    for do
+        turns = turns + 1
+    end
 end

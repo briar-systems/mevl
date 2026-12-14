@@ -92,13 +92,23 @@ pub fun clock() i64 {
     ret now.ok.sec * 1000000000 + now.ok.nsec;
 }
 
-# whether the host call under way is being cut off: it was interrupted, or its
-# time is up. this only reads, so any thread may ask between instructions
+# whether the host call under way is cut off, and when its time is up, cut it
+# off. the limit runs from the first time anyone asks, so a call too short to
+# reach the end of a slice never reads the clock. any thread may ask, and none
+# needs the vm's lock to
 # ---
 # vm:  the vm the call is into
 # ret: 1 when every task is to end in place of running on
-pub fun cut(vm: *Vm) bool {
-    ret vm.cut != 0 || (vm.deadline != 0 && clock() >= vm.deadline);
+pub fun due(vm: *Vm) bool {
+    if (vm.cut != 0)   { ret 1; }
+    if (vm.limit == 0) { ret 0; }
+    val now:  i64 = clock();
+    var none: i64 = 0;
+    if (vm.deadline == 0 && atomic.cas(?vm.deadline, ?none, now + vm.limit)) { ret 0; }
+    if (now < atomic.load(?vm.deadline))                                     { ret 0; }
+    none = 0;
+    atomic.cas(?vm.cut, ?none, S.CUT_LIMIT);
+    ret 1;
 }
 
 # put a task in the line of tasks ready to run. the caller holds the vm's lock
@@ -324,7 +334,8 @@ pub fun release(vm: *Vm, t: *Task, key: Value) {
 pub fun sleep(vm: *Vm, t: *Task, until: i64) bool {
     mutex.lock(?vm.lock);
     take(?t.parking);
-    val parked: bool = t.stop == 0;
+    # a call that is cut off has woken its sleepers, and takes no new ones
+    val parked: bool = t.stop == 0 && vm.cut == 0;
     if (parked) {
         t.state = S.PARKED;
         t.wait  = S.W_SLEEP;

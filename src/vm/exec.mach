@@ -72,7 +72,7 @@ pub fun run(w: *Worker, t: *Task) u8 {
         }
         if (ticks == 0) {
             ticks = SLICE;
-            if (vm.heap.due != 0 || vm.first != nil || t.stop != 0 || vm.active == 0 || sync.cut(vm)) { ret S.YIELD; }
+            if (sync.due(vm) || vm.heap.due != 0 || vm.first != nil || t.stop != 0 || vm.active == 0) { ret S.YIELD; }
         }
     }
     ret S.DONE;

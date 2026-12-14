@@ -243,7 +243,8 @@ pub val CUT_HOST:  i64 = 2;  # a host call was cut off because the host interrup
 # away:        how many more are away in a native that waits on the outside world
 # active:      1 while a host call is under way. between calls no task runs
 # limit:       how many nanoseconds a host's load, call or drain may run. 0 is no limit
-# deadline:    when the one under way is cut off, as clock counts. 0 when it has no limit
+# deadline:    when the one under way is cut off, as clock counts. 0 until the first
+#              look at the clock, which starts the limit
 # cut:         why the one under way was cut off: CUT_LIMIT or CUT_HOST. 0 while it was
 #              not. every task that runs, is ready or sleeps ends while it is set
 # busy:        1 from the start of a host's load, call or drain until it gives back,
@@ -322,6 +323,7 @@ pub rec Vm {
 # call:    what it hands a native it calls
 # scratch: scratch space for building text
 # random:  where its random numbers stand
+# picks:   how many tasks it has taken to run
 pub rec Worker {
     vm:      *Vm;
     id:      u32;
@@ -331,4 +333,5 @@ pub rec Worker {
     call:    Call;
     scratch: Buf;
     random:  u64;
+    picks:   u32;
 }

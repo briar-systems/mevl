@@ -99,7 +99,7 @@ A `load`, `call` or `drain` that runs past the limit is cut off. `limit(vm, seco
 
 Either way `call` gives 0 and `failure` says the call was cut off and why. The cut ends every task that is running, ready to run or asleep, not only the one the host called. Their `lock` blocks are let go, and no `try` takes the cut in. A task that waits on a channel, a lock or another task stays as it is. The program's values stay too, and the vm takes calls as before.
 
-A running task looks for the cut every few thousand loop turns and calls. A native that waits on the outside world is not looked in on, so a call is cut off only once such a native has given back.
+A running task looks at the clock every few thousand loop turns and calls, and the limit runs from the first look. A call too short to get that far never reads the clock, so a limit costs it nothing, and a long one is cut off a little after the limit and not on it. A `load` has one limit for all of its files. A native that waits on the outside world is not looked in on, so a call is cut off only once such a native has given back. A function that had already run to its end when the cut came gives its answer as usual.
 
 ## Sandboxing
 
