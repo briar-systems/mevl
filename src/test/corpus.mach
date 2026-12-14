@@ -12,7 +12,6 @@ use mevl.core.buf;
 use mevl.core.buf.Buf;
 use mevl.core.mem;
 use mevl.core.view;
-use mevl.front.program.Resolver;
 use mevl.vm;
 use std.allocator.heap;
 use std.collections.vector.Vector;
@@ -140,7 +139,8 @@ fun run(a: *A.Allocator, name: View, how: u8) bool {
         # compiled with no optimizer, and through bytes that are not the compiler's own
         var image: View;
         var said:  View;
-        if (build.file(a, path, Resolver{}, 0, ?image, ?said)) {
+        var files: build.Files = build.Files{a: a};
+        if (build.file(?files, path, 0, ?image, ?said)) {
             val copy: *u64 = mem.make[u64](a, (image.len + 7) / 8);
             memory.raw_copy(copy::*u8, image.data, image.len);
             loaded = vm.load(?script, View{data: copy::*u8, len: image.len});

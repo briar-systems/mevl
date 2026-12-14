@@ -1,0 +1,32 @@
+# tests of the mevl command, run through its own main
+
+use mevl.tool.cli;
+use std.types.string.str;
+
+#[testing]
+val SCRIPT: str = "test/host/hosted.mevl";  # a script that uses host.api, a file its host serves
+
+# run the mevl command with up to six words after its name, nil for each one
+# left out, and give its exit code
+#[testing]
+fun mevl(a: str, b: str, c: str, d: str, e: str, f: str) i64 {
+    var argv: [7]*u8 = [7]*u8{"mevl", a, b, c, d, e, f};
+    var argc: i64    = 1;
+    for (argc < 7 && argv[argc] != nil) { argc = argc + 1; }
+    ret cli.main(argc, ?argv[0]);
+}
+
+test tool__use {
+    # the script has a problem until the folder its host's files are in is named
+    if (mevl("check", SCRIPT, nil, nil, nil, nil) != 1)               { ret 1; }
+    if (mevl("check", "--use", "test/shared", SCRIPT, nil, nil) != 0) { ret 2; }
+    # the flag goes anywhere after the command, and its folder may end in a slash
+    if (mevl("check", SCRIPT, "--use", "test/shared/", nil, nil) != 0) { ret 3; }
+    # a folder without the file changes nothing, and the file is found in the second of two
+    if (mevl("check", "--use", "test/corpus", SCRIPT, nil, nil) != 1)               { ret 4; }
+    if (mevl("check", "--use", "test/corpus", "--use", "test/shared", SCRIPT) != 0) { ret 5; }
+    # a program that uses no such file is checked as before
+    if (mevl("check", "--use", "test/shared", "test/host/kinds.mevl", nil, nil) != 0) { ret 6; }
+    # a flag with no folder after it makes no sense
+    if (mevl("check", SCRIPT, "--use", nil, nil, nil) != 64) { ret 7; }
+}

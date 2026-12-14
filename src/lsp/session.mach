@@ -3,6 +3,7 @@
 use mevl.build;
 use mevl.core.buf;
 use mevl.core.buf.Buf;
+use mevl.core.list.List;
 use mevl.core.mem;
 use mevl.core.view;
 use mevl.front.diag;
@@ -36,6 +37,8 @@ pub val DEEPEST: u32 = 16;  # how many folders up from a file its folder of use 
 # scratch: lives for one message, and holds all that is worked out to answer it
 # docs:    the files the editor has open
 # root:    the folder the editor has open, or empty
+# shared:  folders a use path is looked up in before a file's own, set when the
+#          server is started: where a host's own files are kept
 # out:     where the messages to the editor gather. handle sets it for each
 #          message it takes
 # closing: shutdown was asked for
@@ -45,6 +48,7 @@ pub rec Server {
     scratch: *A.Allocator;
     docs:    Docs;
     root:    View;
+    shared:  List[View];
     out:     *Buf;
     closing: bool;
     done:    bool;
@@ -145,8 +149,8 @@ pub fun unsaved(ctx: ptr, file: View, out: *Source) bool {
     ret 1;
 }
 
-# whether a use path names a file: one of std, one open in the editor, or
-# one on disk
+# whether a use path names a file: one of std, or one open in the editor or on
+# disk, under a shared folder or the folder given
 # ---
 # s:    the server
 # dir:  the folder the path starts from
@@ -155,13 +159,19 @@ pub fun unsaved(ctx: ptr, file: View, out: *Source) bool {
 pub fun exists(s: *Server, dir: View, path: View) bool {
     var out: Source;
     if (sources.find(path, ?out)) { ret 1; }
-    var name: Buf = buf.init(s.scratch);
-    build.name_of(?name, dir, path);
-    if (docs.by_file(?s.docs, buf.view_of(?name)) != nil) { ret 1; }
-    buf.byte(?name, 0);
-    val found: res[bool, Error] = fs.is_file(name.items);
-    if (sel found.err) { ret 0; }
-    ret found.ok;
+    var i: u64 = 0;
+    for (i <= s.shared.len) {
+        var under: View = dir;
+        if (i < s.shared.len) { under = s.shared.items[i]; }
+        var name: Buf = buf.init(s.scratch);
+        build.name_of(?name, under, path);
+        if (docs.by_file(?s.docs, buf.view_of(?name)) != nil) { ret 1; }
+        buf.byte(?name, 0);
+        val found: res[bool, Error] = fs.is_file(name.items);
+        if (sel found.ok && found.ok) { ret 1; }
+        i = i + 1;
+    }
+    ret 0;
 }
 
 # the folder a file's use paths start from. a program's paths start from the
@@ -217,7 +227,7 @@ pub fun analyze(s: *Server, file: View, text: View, out: *Analysis) {
     var dir:   View;
     var stem:  View;
     build.split(file, ?dir, ?stem);
-    @files    = build.Files{a: s.scratch, root: home(s, file, text), open: Resolver{ctx: s::ptr, find: unsaved}};
+    @files    = build.Files{a: s.scratch, root: home(s, file, text), open: Resolver{ctx: s::ptr, find: unsaved}, shared: s.shared};
     out.diags = diag.init(s.scratch);
     out.p     = build.check(files, stem, Source{file: file, text: text}, ?out.diags);
     out.m     = out.p.modules.items[out.p.modules.len - 1];
