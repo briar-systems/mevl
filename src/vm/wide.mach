@@ -179,7 +179,7 @@ fun get(w: *Worker, t: *Task, o: Value, key: Value, out: *Value) u8 {
     val k: u8 = V.kind(o);
     if (k == F.K_REC) { @out = O.rec_get(V.head(o)::*O.Rec, key); }
     or (k == F.K_STRICT && V.is(key, F.K_STR)) {
-        val at: u32 = ops.field_of(w.vm, V.head(o).aux, V.head(key)::*F.Str);
+        val at: u32 = ops.field_of(w.vm, V.head(o).aux, O.text(V.head(key)::*F.Str));
         if (at == V.head(o).spare::u32) { ret fail.raise_type(w, t, "there is no field of that name", o); }
         @out = O.fields(V.head(o)::*O.Strict)[at];
     }
@@ -212,7 +212,7 @@ fun set(w: *Worker, t: *Task, o: Value, key: Value, v: Value) u8 {
     }
     or (k == F.K_STRICT && V.is(key, F.K_STR)) {
         val type: *F.TypeRec = ?w.vm.image.types[V.head(o).aux];
-        val at:   u32        = ops.field_of(w.vm, V.head(o).aux, V.head(key)::*F.Str);
+        val at:   u32        = ops.field_of(w.vm, V.head(o).aux, O.text(V.head(key)::*F.Str));
         if (at == type.count) { ret fail.raise_type(w, t, "there is no field of that name", o); }
         val want: u32 = w.vm.image.links[type.links + type.count + at];
         if (v != V.NIL && !ops.conforms(w.vm, v, want)) { ret wrong_type(w, t, want, v); }

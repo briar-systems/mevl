@@ -237,7 +237,7 @@ A `vm.Value` is a value of the program as the host holds it. It is a type of its
 
 ### How long a value lasts
 
-A value the vm hands over stays good until the host's next call into the vm, `collect` included. To keep one longer, `hold(vm, v)` it, and `drop(vm, v)` it when done. A value held twice is dropped twice.
+A value the vm hands over stays good until the host's next call into the vm, `collect` included. To keep one longer, `hold(vm, v)` it, and `drop(vm, v)` it when done. A value held twice is dropped twice. Either takes the same short time however many values are held, so a host can keep thousands of functions to call later, and a native on any thread may do either.
 
 ### Records of the host
 

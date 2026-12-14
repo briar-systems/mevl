@@ -375,6 +375,29 @@ fun find(t: *Table, key: Value) *Entry {
     ret nil;
 }
 
+# the entry of a record whose key is a text of some bytes, without a text being
+# made for the search. its value can be read and set where it is
+# ---
+# r:   the record
+# key: the bytes of the key
+# ret: the entry, nil when the record never had such a key. one whose key was
+#      taken out is given, with nil as its value
+pub fun rec_entry(r: *Rec, key: View) *Entry {
+    val t:  *Table = r.table;
+    val ix: *u32   = index(t);
+    val es: *Entry = entries(t);
+    var at: u32    = view.hash(key) & t.mask;
+    var n:  u32    = 0;
+    for (n <= t.mask) {
+        val i: u32 = ix[at];
+        if (i == 0)                                                                                          { ret nil; }
+        if (i <= t.cap && V.is(es[i - 1].key, F.K_STR) && view.eq(text(V.head(es[i - 1].key)::*F.Str), key)) { ret ?es[i - 1]; }
+        at = (at + 1) & t.mask;
+        n  = n + 1;
+    }
+    ret nil;
+}
+
 # what a record holds under a key
 # ---
 # r:   the record

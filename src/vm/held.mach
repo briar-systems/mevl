@@ -1,0 +1,134 @@
+# the values a host holds, so that a collection keeps them. each is in a table
+# once, with how many holds it is under, and is found by its bits: holding and
+# dropping take the same time however many are held
+
+use mevl.core.mem;
+use V: mevl.vm.value;
+use mevl.vm.value.Value;
+use A: std.allocator;
+use std.sync.atomic;
+
+# one value that is held
+# ---
+# v: the value
+# n: how many holds it is under. 0 marks a cell that is free
+pub rec Cell {
+    v: Value;
+    n: u64;
+}
+
+# every value a host holds
+# ---
+# a:     what the cells come from
+# guard: held while a value is held or dropped, since natives of several threads may do either
+# cells: the cells, nil until the first hold
+# cap:   how many cells there are, a power of two
+# len:   how many of them are taken
+pub rec Held {
+    a:     *A.Allocator;
+    guard: i64;
+    cells: *Cell;
+    cap:   u64;
+    len:   u64;
+}
+
+# make an empty table
+# ---
+# h: the table to make, in memory that is all zero
+# a: what its cells come from
+pub fun init(h: *Held, a: *A.Allocator) {
+    h.a = a;
+}
+
+# give the cells back
+# ---
+# h: the table to end
+pub fun dnit(h: *Held) {
+    mem.free[Cell](h.a, h.cells, h.cap);
+}
+
+# the cell a search for a value starts at
+fun home(h: *Held, v: Value) u64 {
+    ret (((v ^ (v >> 32)) * 0x9E3779B97F4A7C15) >> 32) & (h.cap - 1);
+}
+
+# the cell a value is in, or the free cell it would take
+fun cell(h: *Held, v: Value) *Cell {
+    var at: u64 = home(h, v);
+    for (h.cells[at].n != 0 && h.cells[at].v != v) { at = (at + 1) & (h.cap - 1); }
+    ret ?h.cells[at];
+}
+
+# double the cells, and put every held value in its new place
+fun grow(h: *Held) {
+    val old:  *Cell = h.cells;
+    val have: u64   = h.cap;
+    h.cap = have * 2;
+    if (have == 0) { h.cap = 16; }
+    h.cells = mem.make[Cell](h.a, h.cap);
+    var i: u64 = 0;
+    for (i < have) {
+        if (old[i].n != 0) { @cell(h, old[i].v) = old[i]; }
+        i = i + 1;
+    }
+    mem.free[Cell](h.a, old, have);
+}
+
+# wait for the guard and take it
+fun lock(h: *Held) {
+    var free: i64 = 0;
+    for (!atomic.cas(?h.guard, ?free, 1)) {
+        free = 0;
+        atomic.spin_hint();
+    }
+}
+
+# keep a value until it is dropped as many times as it is held
+# ---
+# h: the table
+# v: the value. one that is no object needs no keeping, and is left out
+pub fun hold(h: *Held, v: Value) {
+    if (!V.is_obj(v)) { ret; }
+    lock(h);
+    # half the cells stay free, so a search is short
+    if ((h.len + 1) * 2 > h.cap) { grow(h); }
+    val c: *Cell = cell(h, v);
+    if (c.n == 0) {
+        c.v   = v;
+        h.len = h.len + 1;
+    }
+    c.n = c.n + 1;
+    atomic.store(?h.guard, 0);
+}
+
+# let go of one hold on a value
+# ---
+# h: the table
+# v: the value. one that is not held is left alone
+pub fun drop(h: *Held, v: Value) {
+    if (!V.is_obj(v)) { ret; }
+    lock(h);
+    if (h.len != 0) { release(h, cell(h, v)); }
+    atomic.store(?h.guard, 0);
+}
+
+# take one hold off a cell, and free the cell with its last
+fun release(h: *Held, c: *Cell) {
+    if (c.n == 0) { ret; }
+    c.n = c.n - 1;
+    if (c.n != 0) { ret; }
+    h.len = h.len - 1;
+    # the values searched for past this cell move back into the gap it leaves
+    val mask: u64 = h.cap - 1;
+    var gap:  u64 = (c::u64 - h.cells::u64) / $size_of(Cell);
+    var at:   u64 = gap;
+    for {
+        at = (at + 1) & mask;
+        if (h.cells[at].n == 0) { brk; }
+        # one whose search starts after the gap is found without it
+        if (((at - home(h, h.cells[at].v)) & mask) < ((at - gap) & mask)) { cnt; }
+        h.cells[gap]  = h.cells[at];
+        h.cells[at].n = 0;
+        gap           = at;
+    }
+}

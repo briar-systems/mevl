@@ -7,6 +7,7 @@ use mevl.core.shared.Shared;
 use F: mevl.image.format;
 use mevl.vm.heap.Heap;
 use mevl.vm.heap.Local;
+use mevl.vm.held.Held;
 use mevl.vm.object.Items;
 use mevl.vm.value.Handle;
 use mevl.vm.value.Value;
@@ -299,7 +300,7 @@ pub rec Vm {
     main:        *Task;
     locks:       List[Lock];
     locks_guard: i64;
-    held:        List[Value];
+    held:        Held;
     out:         Output;
     err:         Output;
     ctx:         ptr;

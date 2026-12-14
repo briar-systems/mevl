@@ -18,7 +18,8 @@ pub fun of(s: str) View {
 # b:   the other
 # ret: 1 when their lengths and their bytes match
 pub fun eq(a: View, b: View) bool {
-    if (a.len != b.len) { ret 0; }
+    if (a.len != b.len)   { ret 0; }
+    if (a.data == b.data) { ret 1; }
     var i: u64 = 0;
     for (i < a.len) {
         if (a.data[i] != b.data[i]) { ret 0; }

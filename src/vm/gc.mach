@@ -142,7 +142,11 @@ pub fun collect(vm: *Vm) {
         line(h, vm.locks.items[i].waiters);
         i = i + 1;
     }
-    values(h, vm.held.items, vm.held.len);
+    i = 0;
+    for (i < vm.held.cap) {
+        if (vm.held.cells[i].n != 0) { value(h, vm.held.cells[i].v); }
+        i = i + 1;
+    }
     value(h, vm.failure);
     value(h, vm.result);
     for (h.marks.len > 0) {
