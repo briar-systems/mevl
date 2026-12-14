@@ -209,7 +209,8 @@ fun refuse(vm: *Vm, why: str) bool {
     ret 0;
 }
 
-# join each native the image asks for to the function the host supplied
+# join each native of the image to the function the host supplied. one the
+# program names must be there. one it only declares may be missing, and fails when called
 fun join(vm: *Vm) bool {
     val img:   *F.Image = ?vm.image;
     val count: u64      = img.head.natives.count::u64;
@@ -227,7 +228,7 @@ fun join(vm: *Vm) bool {
             if (view.eq(vm.natives.items[j].name, name)) { b.call = vm.natives.items[j].call; }
             j = j + 1;
         }
-        if (b.call == nil) {
+        if (b.call == nil && img.natives[i].needed != 0) {
             val m: *Buf = ops.scratch(?vm.workers[0]);
             buf.text(m, "this program needs '");
             buf.add(m, name);

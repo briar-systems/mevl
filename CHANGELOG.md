@@ -13,7 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Images are version 2. One compiled by 0.1 is refused and must be built again.
 - `vm.drain` clears the last failure before it runs, as `vm.call` does.
+
+### Fixed
+
+- A program needs only the natives its code names. Taking one native away with `vm.forbid` used to stop every program that used its module from loading (#14).
 
 ## [0.1.1] - 2026-12-14
 

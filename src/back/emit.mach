@@ -467,7 +467,10 @@ fun expr_to(e: *Emitter, n: *Node, to: u32) {
 
 # read what a name refers to into a register
 fun name(e: *Emitter, n: *Node, d: *Node, to: u32) {
-    if (d.kind == N.FUN)         { ins_bx(e, n, C.LOADFN, to, d.slot); }
+    if (d.kind == N.FUN) {
+        named(e, d);
+        ins_bx(e, n, C.LOADFN, to, d.slot);
+    }
     or (d.home == N.HOME_GLOBAL) { ins_bx(e, n, C.GETG, to, d.slot); }
     or (n.home == N.HOME_UPPER)  { ins(e, C.UPGET, to, cell_of(e, d), 0); }
     or (N.has(d, N.CAPTURED))    { ins(e, C.CELLGET, to, d.slot, 0); }
@@ -835,11 +838,15 @@ fun call(e: *Emitter, n: *Node, to: u32, run: bool) {
             count = count + 1;
         }
         if (run) {
+            named(e, d);
             ins_bx(e, n, C.LOADFN, base, d.slot);
             ins(e, C.RUN, base, count, 0);
         }
-        or (N.has(d, N.NATIVE) && !defaults(d)) { ins_bx(e, n, C.CALLN, base, e.native_of[d.slot]); }
-        or                                      { ins_bx(e, n, C.CALLF, base, d.slot); }
+        or {
+            named(e, d);
+            if (N.has(d, N.NATIVE) && !defaults(d)) { ins_bx(e, n, C.CALLN, base, e.native_of[d.slot]); }
+            or                                      { ins_bx(e, n, C.CALLF, base, d.slot); }
+        }
     }
     or (invoke) { ins_arg(e, C.INVOKE, base, count, text(e, callee.name)); }
     or {
@@ -1186,6 +1193,11 @@ fun function(e: *Emitter, n: *Node) {
     r.ncells  = ncells::u8;
 }
 
+# note that the program's code names a function. a native it names is one the host must supply
+fun named(e: *Emitter, d: *Node) {
+    if (N.has(d, N.NATIVE)) { e.natives.items[e.native_of[d.slot]].needed = 1; }
+}
+
 # the name the host knows a native by: its file's path, a dot, and its own name
 fun qualified(e: *Emitter, n: *Node) View {
     var b: Buf = buf.init(e.a);
@@ -1490,7 +1502,10 @@ pub fun emit(p: *Program, passes: *CodePass, npasses: u64) View {
         e.native_of[i] = NONE;
         if (n.kind == N.FUN && N.has(n, N.NATIVE)) {
             e.native_of[i] = e.natives.len::u32;
-            list.push[F.NativeRec](?e.natives, F.NativeRec{fun: i::u32});
+            # a member is reached by its name when the program runs, so it is always needed
+            var needed: u32 = 0;
+            if (N.has(n, N.METHOD)) { needed = 1; }
+            list.push[F.NativeRec](?e.natives, F.NativeRec{fun: i::u32, needed: needed});
         }
         i = i + 1;
     }
