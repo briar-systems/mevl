@@ -39,8 +39,9 @@ version = "^0.1.0"
 | `thrown(vm)` | the `err` record a failed call threw, or `nil` |
 | `limit(vm, seconds)` | sets how long a `load`, `call` or `drain` may run from now on |
 | `interrupt(vm)` | cuts off the one under way, from any thread |
+| `collect(vm)` | frees what nothing reaches, for a host between calls |
 
-`Options` has seven fields, and all of them can be left out.
+`Options` has eight fields, and all of them can be left out.
 
 | Field | Means |
 |---|---|
@@ -50,6 +51,7 @@ version = "^0.1.0"
 | `careful` | 1 runs every instruction the long way, to test the vm against itself |
 | `limit` | how many seconds a `load`, `call` or `drain` may run before it is cut off. 0 is no limit |
 | `find` | the host's own files, asked for each file a program loaded from source uses |
+| `floor` | how many bytes the vm hands out before it collects, at the least. 0 is 4 MB |
 
 The rules a host keeps:
 
@@ -77,6 +79,16 @@ fixed.reset(?state);
 ```
 
 The collector still runs in such a vm, and what it frees is used again by the vm, so only what the vm asks the allocator for counts against the buffer. Memory the allocator cannot supply ends the process, so size the buffer with room to spare.
+
+### When the vm collects
+
+A vm collects once it has handed out `floor` bytes, 4 MB unless the options say otherwise, and after that whenever it has handed out as much again as the last collection found in use. One vm that runs a game does well with that. A host with many small vms sets the floor low, since each may hold up to its floor in garbage: a vm that makes garbage steadily holds near 600 KB with `floor: 262144` and over 4 MB without.
+
+```mach
+vm.init(?script, ?allocator, vm.Options{floor: 262144});
+```
+
+A collection runs only inside `load`, `call` and `drain`. What a host makes between calls with `record`, `array`, `str` and `push` waits for the next one, and so does the garbage of a vm that is seldom called. `collect(vm)` runs one now. A host calls it when it has a moment, and everything it made and does not hold is gone after it. Inside a native it does nothing, since a vm that is running collects by itself.
 
 Making a vm, loading an embedded image, calling a small function and dropping the vm takes about 6 microseconds with `threads: 1`. A bump allocator takes a fifth off that. It makes no difference to a script that runs for long, since the vm asks for memory in 64 KB pieces and hands out objects from those itself.
 
@@ -225,7 +237,7 @@ A `vm.Value` is a value of the program as the host holds it. It is a type of its
 
 ### How long a value lasts
 
-A value the vm hands over stays good until the host's next call into the vm. To keep one longer, `hold(vm, v)` it, and `drop(vm, v)` it when done. A value held twice is dropped twice.
+A value the vm hands over stays good until the host's next call into the vm, `collect` included. To keep one longer, `hold(vm, v)` it, and `drop(vm, v)` it when done. A value held twice is dropped twice.
 
 ### Records of the host
 

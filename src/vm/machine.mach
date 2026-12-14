@@ -42,12 +42,14 @@ use std.types.view.View;
 # out:     where console output goes
 # err:     where problems go
 # ctx:     the host's own pointer, which out and err are given
-pub fun init(vm: *Vm, a: *A.Allocator, threads: u32, out: S.Output, err: S.Output, ctx: ptr) {
+# floor:   how many bytes the vm hands out before a collection is due, at the
+#          least. 0 is 4 MB
+pub fun init(vm: *Vm, a: *A.Allocator, threads: u32, out: S.Output, err: S.Output, ctx: ptr, floor: u64) {
     # whatever the memory held before, a vm it once was included
     memory.raw_zero(vm::ptr, $size_of(Vm));
     shared.init(?vm.shared, a);
     vm.a = ?vm.shared.a;
-    heap.init(?vm.heap, vm.a);
+    heap.init(?vm.heap, vm.a, floor);
     vm.natives    = list.init[S.Named](vm.a);
     vm.locks      = list.init[S.Lock](vm.a);
     vm.held       = list.init[Value](vm.a);
@@ -199,6 +201,21 @@ pub fun interrupt(vm: *Vm) {
         atomic.cas(?vm.cut, ?none, S.CUT_HOST);
         condition.broadcast(?vm.wake);
     }
+    mutex.unlock(?vm.lock);
+}
+
+# collect now, for a host that is between calls. what the host made and does
+# not hold goes, as it may in any call
+# ---
+# vm: the vm to collect. one that is running is left alone, since it collects
+#     as it goes
+pub fun collect(vm: *Vm) {
+    if (vm.busy) { ret; }
+    mutex.lock(?vm.lock);
+    # busy while it runs, so that an err told of a lost failure cannot call in
+    vm.busy = 1;
+    gc.collect(vm);
+    vm.busy = 0;
     mutex.unlock(?vm.lock);
 }
 

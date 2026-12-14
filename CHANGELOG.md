@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A host can end a call that runs too long. `Options.limit` and `vm.limit` set how many seconds a `load`, `call` or `drain` may run, and `vm.interrupt` cuts off the one under way from any thread. The call gives 0 with a failure that says it was cut off (#12).
 - A host can hold source itself. `Options.find` is asked for each file a program uses, and `vm.load_text` compiles text in memory without reading the disk (#16).
 - A host can read a record whose keys it does not know. `vm.next` steps through a plain record's keys and values, and a strict record's fields (#17).
+- A host can say when a vm collects. `Options.floor` sets how many bytes it hands out before a collection is due, where it was always 4 MB, and `vm.collect` runs one between calls (#18).
 
 ### Changed
 
