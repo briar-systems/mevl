@@ -119,6 +119,15 @@ fun expect(p: *Parser, k: u8, message: str) Token {
     ret absent(p, message);
 }
 
+# the kind of the first token past the line ends that are here
+fun below(p: *Parser) u8 {
+    val at: u64 = p.at;
+    skip_lines(p);
+    val k: u8 = kind(p);
+    p.at = at;
+    ret k;
+}
+
 fun skip_lines(p: *Parser) {
     for (kind(p) == T.NEWLINE) { take(p); }
 }
@@ -249,9 +258,15 @@ fun function(p: *Parser, named: bool) *Node {
     val close: Token = expect(p, T.RPAREN, "this parameter list is missing its )");
     if (starts_type(p, close.line)) { n.a = type(p); }
     if (kind(p) == T.DO)            { n.b = block(p); }
-    or (named)                      { n.flags = n.flags | N.NATIVE; }
-    or                              { problem(p, cur(p), "a function's lines go between do and end"); }
-    if (!named)                     { n.end = p.last; }
+    or (named && below(p) == T.DO) {
+        # a do on a later line is told of once, and still opens this function
+        skip_lines(p);
+        problem(p, cur(p), "do sits on the same line as its fun");
+        n.b = block(p);
+    }
+    or (named)  { n.flags = n.flags | N.NATIVE; }
+    or          { problem(p, cur(p), "a function's lines go between do and end"); }
+    if (!named) { n.end = p.last; }
     ret n;
 }
 
