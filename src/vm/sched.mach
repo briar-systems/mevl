@@ -161,7 +161,10 @@ pub fun drive(vm: *Vm, main: *Task, held: bool) bool {
     # the tasks already in line go first, on as many threads as will take them,
     # and main goes last, to this thread when no other has it first
     if (vm.first != nil) { sync.wake_all(?vm.work); }
-    if (main != nil)     { sync.line(vm, main); }
+    # a task left asleep needs a thread to watch the clock for it, and the threads
+    # waiting for a call watch none, so one is handed the sleepers
+    or (vm.sleepers != nil) { sync.wake_one(?vm.work); }
+    if (main != nil)        { sync.line(vm, main); }
     # a native waiting to step back in may now
     sync.wake_all(?vm.wake);
     mutex.unlock(?vm.lock);
@@ -221,8 +224,11 @@ pub fun enter(w: *Worker) {
     mutex.lock(?vm.lock);
     for ((vm.heap.due != 0 || vm.active == 0) && !vm.quit) {
         # with every other worker idle, the collection that is due falls to this one
-        if (vm.heap.due != 0 && vm.running == 0) { gc.collect(vm); }
-        or                                       { condition.wait(?vm.wake, ?vm.lock); }
+        if (vm.heap.due != 0 && vm.running == 0) {
+            gc.collect(vm);
+            sync.wake_all(?vm.wake);
+        }
+        or { condition.wait(?vm.wake, ?vm.lock); }
     }
     vm.away    = vm.away - 1;
     vm.running = vm.running + 1;

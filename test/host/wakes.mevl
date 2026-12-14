@@ -1,0 +1,40 @@
+# what the host of host__wakes supplies, and the calls it makes
+
+use std.time
+
+# waits outside the vm, up to a second, until open lets it go on. gives 1
+# when it was let go, and 0 when the second ran out
+fun door() num
+
+# lets door go on
+fun open()
+
+# start a task that opens the door, and wait at it outside the vm. only
+# another thread can run that task
+fun knock() num do
+    var opener: task = run open()
+    var seen:   num  = door()
+    opener.wait()
+    ret seen
+end
+
+var woke: num = 0
+
+# leave a task asleep for a moment, which then says it woke
+fun nod() do
+    woke = 0
+    run doze()
+end
+
+fun doze() do
+    time.sleep(0.02)
+    woke = 1
+end
+
+# keep this thread busy for up to a second, until the task nod left wakes
+fun watch() num do
+    var until: num = time.now() + 1
+    for woke == 0 and time.now() < until do
+    end
+    ret woke
+end

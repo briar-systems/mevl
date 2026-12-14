@@ -11,6 +11,7 @@ use std.allocator.fixed;
 use std.allocator.heap;
 use std.allocator.testing;
 use fs: std.filesystem;
+use std.sync.atomic;
 use std.sync.thread;
 use std.sync.thread.Operation;
 use std.sync.thread.Thread;
@@ -61,6 +62,31 @@ fun nap(c: *vm.Call) vm.Value {
     os.sleep(2000000);
     vm.enter(c);
     ret vm.num(n);
+}
+
+# 1 once wakes.open has run, which wakes.door waits for
+#[testing]
+var opened: i64 = 0;
+
+# wakes.door(): waits outside the vm, up to a second, for wakes.open
+#[testing]
+fun door(c: *vm.Call) vm.Value {
+    vm.leave(c);
+    var waited: u32 = 0;
+    for (atomic.load(?opened) == 0 && waited < 1000) {
+        os.sleep(1000000);
+        waited = waited + 1;
+    }
+    vm.enter(c);
+    if (atomic.load(?opened) == 0) { ret vm.num(0.0); }
+    ret vm.num(1.0);
+}
+
+# wakes.open(): lets wakes.door go on
+#[testing]
+fun open(c: *vm.Call) vm.Value {
+    atomic.store(?opened, 1);
+    ret vm.NIL;
 }
 
 # game.wrong(): gives a num where its declaration says str
@@ -1004,6 +1030,38 @@ test host__tasks {
         if (!vm.call(?script, vm.get(?script, "main", "abandon"), nil)) { ret 8; }
         vm.drain(?script);
         if (lost != 1) { ret 9; }
+        vm.dnit(?script);
+        threads = threads * 2;
+    }
+}
+
+# a thread with nothing to do is woken for a task only it can run, and to watch
+# the clock for a task left asleep
+test host__wakes {
+    var m:       Memory;
+    val a:       *A.Allocator = memory(?m);
+    var script:  vm.Vm;
+    var threads: u32          = 2;
+    for (threads <= 4) {
+        vm.init(?script, a, vm.Options{threads: threads, out: quiet, err: quiet});
+        vm.native(?script, "wakes.door", door);
+        vm.native(?script, "wakes.open", open);
+        if (!vm.load_source(?script, "test/host/wakes.mevl")) { ret 1; }
+        var out:   vm.Value = vm.NIL;
+        var round: u32      = 0;
+        for (round < 20) {
+            # the call's task waits outside the vm, so its thread cannot run the task that frees it
+            atomic.store(?opened, 0);
+            if (!vm.call(?script, vm.get(?script, "wakes", "knock"), ?out)) { ret 2; }
+            if (vm.as_num(out) != 1.0)                                      { ret 3; }
+            round = round + 1;
+        }
+        # a task one call left asleep wakes in the next, while that call's task keeps its
+        # thread busy. by then it is past its time, and every thread waits for a call
+        if (!vm.call(?script, vm.get(?script, "wakes", "nod"), nil)) { ret 4; }
+        os.sleep(50000000);
+        if (!vm.call(?script, vm.get(?script, "wakes", "watch"), ?out)) { ret 5; }
+        if (vm.as_num(out) != 1.0)                                      { ret 6; }
         vm.dnit(?script);
         threads = threads * 2;
     }
