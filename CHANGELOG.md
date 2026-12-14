@@ -7,9 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-14
+
 ### Fixed
 
 - A native, or the `out` or `err` of a vm's options, that calls back into its own vm is refused with a failure that says so. It used to hang the host (#13).
+
+### Changed
+
+- `doc/embedding.md` says what `time.sleep` does to `call` and `drain` (#20).
+
+### Removed
+
+- `syntax.mevl`, a working sketch that was not meant to ship.
 
 ## [0.1.0] - 2026-12-14
 
