@@ -57,3 +57,7 @@ end
 if not (x < 10) do
     console.print("not below")  #> not below
 end
+
+# a long literal that rounds up to a power of two
+console.print(18014398509481983)      #> 18014398509481984
+console.print(1.2676506002282294e30)  #> 1.2676506002282294e30
