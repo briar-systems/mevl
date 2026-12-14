@@ -68,7 +68,6 @@ vm.dnit(?script);
 
 ## Documentation
 
-- [`syntax.mevl`](syntax.mevl) is the language by example.
 - [`doc/language.md`](doc/language.md) is the language reference.
 - [`doc/embedding.md`](doc/embedding.md) covers running mevl inside a mach program.
 - [`doc/tools.md`](doc/tools.md) covers the command line and the language server.

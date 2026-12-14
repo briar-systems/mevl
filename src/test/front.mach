@@ -170,26 +170,3 @@ test front__layout {
     }
     ret off;
 }
-
-# the sketch of the language at the root of the repo is a program with no problems
-test front__sketch {
-    var src: heap.Source;
-    var h:   heap.Heap;
-    var a:   A.Allocator;
-    heap.native_source(?src);
-    val begun: err[A.Error] = heap.init(?h, ?src, 0);
-    val made:  err[A.Error] = heap.allocator(?a, ?h);
-    var from:  Source;
-    if (!build.read(?a, view.of("syntax.mevl"), ?from)) { ret 99; }
-    var diags: Diags       = diag.init(?a);
-    var files: build.Files = build.Files{a: ?a, root: view.of("test/sketch")};
-    build.check(?files, view.of("syntax"), from, ?diags);
-    var i: u64 = 0;
-    for (i < diags.items.len) {
-        say(diags.items.items[i].message);
-        say(view.of("\n"));
-        i = i + 1;
-    }
-    if (diags.items.len > 0) { ret 1; }
-    ret 0;
-}
