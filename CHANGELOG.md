@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A file of `-` is the program on stdin, for every command that takes a file. `mevl fmt -` lays out text that is in no file, as an editor needs (#34).
 - `--use <dir>` names a folder use paths are also looked up in, for scripts that use files their host serves. It goes with any command, `mevl lsp` among them, and can be given more than once (#35).
 
+### Changed
+
+- For a host that calls the compiler itself: `build.file` and `build.text` of `mevl.build` take a `build.Files`, which says where a program's files are found, in place of an allocator and a resolver.
+
 ### Fixed
 
 - `mevl run` ends the line of the message when a program does not load.

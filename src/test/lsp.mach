@@ -241,6 +241,9 @@ test lsp__shared {
     if (!says(?x, "test/shared/host/api.mevl\",\"range\":{\"start\":{\"line\":9,\"character\":4}")) { ret 3; }
     point(?x, "textDocument/hover", hosted, text, "beep(2)", 1, "");
     if (!says(?x, "sound the bell a number of times")) { ret 4; }
+    # a name declared there is the host's, and is not renamed
+    point(?x, "textDocument/rename", hosted, text, "beep(2)", 1, ",\"newName\":\"ring\"");
+    if (!says(?x, "this belongs to the host")) { ret 6; }
     # and reads it as the editor has it when it is open there
     show(?x, "textDocument/didOpen", api, view.of("fun honk(times: num) num\n"));
     if (!says(?x, "'api' has nothing named 'beep'")) { ret 5; }

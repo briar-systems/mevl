@@ -1,0 +1,3 @@
+use host.api
+
+var n: num = api.beep(2)

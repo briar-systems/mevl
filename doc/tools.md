@@ -110,7 +110,7 @@ language-servers = ["mevl"]
 auto-format = true
 ```
 
-Start it as `mevl lsp --use <dir>` for scripts that use a host's own files, as [above](#scripts-for-a-host). Hover and definition then reach into that folder.
+Start it as `mevl lsp --use <dir>` for scripts that use a host's own files, as [above](#scripts-for-a-host). Hover and definition then reach into that folder. A name declared there is not renamed, since the host knows what it serves by name.
 
 There is no extension for VS Code yet. One needs only to start `mevl lsp` for `.mevl` files.
 

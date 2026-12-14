@@ -302,10 +302,19 @@ pub fun references(c: *Call) {
 }
 
 # why the name at a spot cannot be given another, or nil when it can
-fun fixed(at: *Spot) str {
+fun fixed(s: *Server, at: *Spot) str {
     if (at.hit == nil || at.hit.decl == nil) { ret "there is nothing here to rename"; }
     if (at.home == nil)                      { ret "this is part of the language, and keeps its name"; }
     if (!session.on_disk(at.home.file))      { ret "this belongs to std, and keeps its name"; }
+    # a host knows what it serves by name, so a file of a shared folder is the host's to change
+    var i: u64 = 0;
+    for (i < s.shared.len) {
+        val dir: View = s.shared.items[i];
+        if (at.home.file.len > dir.len && at.home.file.data[dir.len] == '/' && view.eq(View{data: at.home.file.data, len: dir.len}, dir)) {
+            ret "this belongs to the host, and keeps its name";
+        }
+        i = i + 1;
+    }
     ret nil;
 }
 
@@ -315,7 +324,7 @@ fun fixed(at: *Spot) str {
 # c: the request, whose result takes the answer
 pub fun renameable(c: *Call) {
     var at: Spot;
-    if (!spot(c, ?at) || fixed(?at) != nil) { ret; }
+    if (!spot(c, ?at) || fixed(c.s, ?at) != nil) { ret; }
     val from: u32 = query.start(at.doc.text, at.hit.name);
     docs.range(c.result, at.doc.text, from, from + at.hit.name.len::u32);
 }
@@ -328,7 +337,7 @@ pub fun renameable(c: *Call) {
 pub fun rename(c: *Call) {
     var at: Spot;
     if (!spot(c, ?at)) { ret; }
-    c.refused = fixed(?at);
+    c.refused = fixed(c.s, ?at);
     if (c.refused != nil) { ret; }
     val name: View = session.text(c, "newName");
     var good: bool = name.len > 0 && T.word(name) == T.NAME && (name.data[0] < '0' || name.data[0] > '9');

@@ -3,6 +3,7 @@ use mevl.test.corpus;
 use mevl.test.front;
 use mevl.test.host;
 use mevl.test.lsp;
+use mevl.test.tool;
 use mevl.tool.cli;
 use std.runtime;
 
