@@ -11,6 +11,7 @@ use F: mevl.image.format;
 use mevl.vm.fail;
 use mevl.vm.gc;
 use mevl.vm.heap;
+use mevl.vm.held;
 use O: mevl.vm.object;
 use mevl.vm.ops;
 use mevl.vm.sched;
@@ -50,9 +51,9 @@ pub fun init(vm: *Vm, a: *A.Allocator, threads: u32, out: S.Output, err: S.Outpu
     shared.init(?vm.shared, a);
     vm.a = ?vm.shared.a;
     heap.init(?vm.heap, vm.a, floor);
-    vm.natives    = list.init[S.Named](vm.a);
-    vm.locks      = list.init[S.Lock](vm.a);
-    vm.held       = list.init[Value](vm.a);
+    vm.natives = list.init[S.Named](vm.a);
+    vm.locks   = list.init[S.Lock](vm.a);
+    held.init(?vm.held, vm.a);
     vm.lock       = mutex.make();
     vm.input      = buf.init(vm.a);
     vm.input_lock = mutex.make();
@@ -118,7 +119,7 @@ pub fun dnit(vm: *Vm) {
     }
     list.dnit[S.Named](?vm.natives);
     list.dnit[S.Lock](?vm.locks);
-    list.dnit[Value](?vm.held);
+    held.dnit(?vm.held);
 }
 
 # supply a native under its full name. of several with one name, a program
@@ -164,7 +165,7 @@ pub fun unbind(vm: *Vm, prefix: str) {
 # vm: the vm the value is of
 # v:  the value to keep
 pub fun hold(vm: *Vm, v: Value) {
-    list.push[Value](?vm.held, v);
+    held.hold(?vm.held, v);
 }
 
 # let go of a value that was held, once
@@ -172,15 +173,7 @@ pub fun hold(vm: *Vm, v: Value) {
 # vm: the vm the value is of
 # v:  the value. one that is not held is left alone
 pub fun drop(vm: *Vm, v: Value) {
-    var i: u64 = 0;
-    for (i < vm.held.len) {
-        if (vm.held.items[i] == v) {
-            vm.held.items[i] = vm.held.items[vm.held.len - 1];
-            vm.held.len      = vm.held.len - 1;
-            ret;
-        }
-        i = i + 1;
-    }
+    held.drop(?vm.held, v);
 }
 
 val BUSY: str = "this vm is running, and cannot be called from inside one of its natives or outputs";

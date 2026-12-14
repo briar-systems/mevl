@@ -230,14 +230,14 @@ A `vm.Value` is a value of the program as the host holds it. It is a type of its
   for (vm.next(?script, table, ?place, ?key, ?value)) { show(vm.as_str(key), value); }
   ```
 
-  A plain record gives its keys in the order they were added, and a key is any value, not only text. A strict record gives each field by its name.
+  A plain record gives its keys in the order they were added, and a key is any value, not only text. A strict record gives each field by its name. Setting a key the record has is safe while stepping. Adding one is not: the walk may then miss a key.
 - `make` gives each field its default, exactly as `name{}` does in the program. It runs no code of the program, so it cannot fail and a native can use it.
 - `array` gives `nil` until the vm holds a program.
 - The text given to `fail` is copied, so it can be built in a buffer of the native's own.
 
 ### How long a value lasts
 
-A value the vm hands over stays good until the host's next call into the vm, `collect` included. To keep one longer, `hold(vm, v)` it, and `drop(vm, v)` it when done. A value held twice is dropped twice.
+A value the vm hands over stays good until the host's next call into the vm, `collect` included. To keep one longer, `hold(vm, v)` it, and `drop(vm, v)` it when done. A value held twice is dropped twice. Either takes the same short time however many values are held, so a host can keep thousands of functions to call later, and a native on any thread may do either.
 
 ### Records of the host
 

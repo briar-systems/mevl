@@ -16,12 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking.** A native member is known to the host by its file, its type and its name: `fun buf.insert(...)` in `edit.mevl` is `edit.buf.insert`, where it was `edit.insert` and shared that name with a function `insert` beside it. A host that supplies a native member renames it. Two natives that would still share a name are reported as a problem (#15).
+- **Breaking.** A native member is known to the host by its file, its type and its name: `fun ball.push(...)` in `game.mevl` is `game.ball.push`, where it was `game.push` and shared that name with a function `push` beside it. A host that supplies a native member renames it. Two natives that would still share a name are reported as a problem (#15).
+- `vm.drop` takes the same time however many values are held, where it searched them all: 18 ns with 10 000 held, from over 1 microsecond. `vm.at` and `vm.put` no longer make a text for the key on each call: `at` takes 34 ns from 110, and a million of them hand out nothing where they handed out 30 MB (#19).
 - Images are version 2. One compiled by 0.1 is refused and must be built again.
 - `vm.drain` clears the last failure before it runs, as `vm.call` does.
 
 ### Fixed
 
+- `vm.hold` and `vm.drop` are safe from natives running on several threads at once (#19).
 - A program needs only the natives its code names. Taking one native away with `vm.forbid` used to stop every program that used its module from loading (#14).
 
 ## [0.1.1] - 2026-12-14

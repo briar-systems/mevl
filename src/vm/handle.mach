@@ -192,8 +192,12 @@ pub fun as_str(v: Value) View {
 # ret: the value. nil when there is no such key or field, or of is not a record
 pub fun at(vm: *Vm, of: Value, key: string.str) Value {
     val o: V.Value = of.bits;
-    val k: *F.Str  = O.str_of(local(vm), view.of(key));
-    if (V.is(o, F.K_REC))     { ret V.handle(O.rec_get(V.head(o)::*O.Rec, V.obj(k::ptr))); }
+    val k: View    = view.of(key);
+    if (V.is(o, F.K_REC)) {
+        val e: *O.Entry = O.rec_entry(V.head(o)::*O.Rec, k);
+        if (e == nil) { ret NIL; }
+        ret V.handle(e.value);
+    }
     if (!V.is(o, F.K_STRICT)) { ret NIL; }
     val field: u32 = ops.field_of(vm, V.head(o).aux, k);
     if (field == V.head(o).spare::u32) { ret NIL; }
@@ -210,9 +214,12 @@ pub fun at(vm: *Vm, of: Value, key: string.str) Value {
 #      or when the value is not of the field's type, and failure says which
 pub fun put(vm: *Vm, of: Value, key: string.str, v: Value) u1 {
     val o: V.Value = of.bits;
-    val k: *F.Str  = O.str_of(local(vm), view.of(key));
+    val k: View    = view.of(key);
     if (V.is(o, F.K_REC)) {
-        O.rec_set(local(vm), V.head(o)::*O.Rec, V.obj(k::ptr), v.bits);
+        # a key the record has had is set where it is, and only a new one needs a text made
+        val e: *O.Entry = O.rec_entry(V.head(o)::*O.Rec, k);
+        if (e != nil)        { e.value = v.bits; }
+        or (v.bits != V.NIL) { O.rec_set(local(vm), V.head(o)::*O.Rec, V.obj(O.str_of(local(vm), k)::ptr), v.bits); }
         ret 1;
     }
     if (!V.is(o, F.K_STRICT)) { ret refuse(vm, "only a record has keys to set"); }

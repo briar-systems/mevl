@@ -15,6 +15,7 @@ use mevl.vm.value.Value;
 use std.memory;
 use std.types.bool.bool;
 use std.types.string.str;
+use std.types.view.View;
 
 # whether a value is of a type of the image. nil is of none
 # ---
@@ -288,13 +289,13 @@ pub fun place(n: Value, limit: u64) u64 {
 # ---
 # vm:   the vm whose image holds the type
 # type: the strict record's type, as an index into the image's types
-# name: the field's name
+# name: the field's name, as bytes
 # ret:  the field's index, or the type's field count when it has no such field
-pub fun field_of(vm: *Vm, type: u32, name: *F.Str) u32 {
+pub fun field_of(vm: *Vm, type: u32, name: View) u32 {
     val t: *F.TypeRec = ?vm.image.types[type];
     var i: u32        = 0;
     for (i < t.count) {
-        if (O.str_eq(F.text(?vm.image, vm.image.links[t.links + i]), name)) { ret i; }
+        if (view.eq(O.text(F.text(?vm.image, vm.image.links[t.links + i])), name)) { ret i; }
         i = i + 1;
     }
     ret t.count;
