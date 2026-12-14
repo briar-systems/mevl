@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A host can end a call that runs too long. `Options.limit` and `vm.limit` set how many seconds a `load`, `call` or `drain` may run, and `vm.interrupt` cuts off the one under way from any thread. The call gives 0 with a failure that says it was cut off (#12).
+
+### Changed
+
+- `vm.drain` clears the last failure before it runs, as `vm.call` does.
+
 ## [0.1.1] - 2026-12-14
 
 ### Fixed

@@ -1,0 +1,60 @@
+use std.time
+
+var guard: rec = {}
+var turns: num
+
+fun doze(seconds: num) num
+
+fun spin() do
+    lock guard do
+        for do
+            var e: err = try do
+                for do
+                    turns = turns + 1
+                end
+            end
+        end
+    end
+end
+
+fun held() num do
+    lock guard do
+        ret 7
+    end
+end
+
+fun waits() do
+    var t: task = run spin()
+    t.wait()
+end
+
+fun naps() do
+    for do
+        time.sleep(0.001)
+    end
+end
+
+fun leave() do
+    run naps()
+end
+
+fun sleeps() do
+    time.sleep(60)
+end
+
+fun hop() do
+    run hop()
+end
+
+fun hops() do
+    var never: @num = []
+    run hop()
+    var got: num = never.take()
+end
+
+fun dozes() do
+    doze(0.15)
+    for do
+        turns = turns + 1
+    end
+end

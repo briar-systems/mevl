@@ -23,6 +23,7 @@ use V: mevl.vm.value;
 use mevl.vm.value.Value;
 use mevl.vm.wide;
 use std.memory;
+use std.sync.atomic;
 use std.sync.condition;
 use std.sync.mutex;
 use std.sync.thread;
@@ -182,6 +183,25 @@ pub fun drop(vm: *Vm, v: Value) {
 
 val BUSY: str = "this vm is running, and cannot be called from inside one of its natives or outputs";
 
+# why the host call that just ended was cut off, for the host to read
+fun why_cut(vm: *Vm) str {
+    if (vm.cut == S.CUT_LIMIT) { ret "this was cut off: it ran past the vm's limit, and every task that could run was ended"; }
+    ret "this was cut off: the host interrupted it, and every task that could run was ended";
+}
+
+# cut off the host call that is under way, if one is. any thread may ask
+# ---
+# vm: the vm to interrupt. one that is not running is left alone
+pub fun interrupt(vm: *Vm) {
+    mutex.lock(?vm.lock);
+    if (vm.busy) {
+        var none: i64 = 0;
+        atomic.cas(?vm.cut, ?none, S.CUT_HOST);
+        condition.broadcast(?vm.wake);
+    }
+    mutex.unlock(?vm.lock);
+}
+
 # say why something asked of the vm was not done. gives 0
 fun refuse(vm: *Vm, why: str) bool {
     vm.failure = V.NIL;
@@ -222,8 +242,9 @@ fun join(vm: *Vm) bool {
 }
 
 # run a function to its end on the host's thread. checked says the values are
-# already known to fit its parameters
-fun run(vm: *Vm, made: *F.Fn, args: *Value, count: u32, checked: bool, out: *Value) bool {
+# already known to fit its parameters, and held that this is part of a host
+# call sched.open began
+fun run(vm: *Vm, made: *F.Fn, args: *Value, count: u32, checked: bool, held: bool, out: *Value) bool {
     val w: *Worker = sched.worker(vm);
     val t: *Task   = sync.spawn(vm, ?w.local, made, args, count);
     vm.failure = V.NIL;
@@ -235,7 +256,10 @@ fun run(vm: *Vm, made: *F.Fn, args: *Value, count: u32, checked: bool, out: *Val
         sync.retire(vm, t);
         ret 0;
     }
-    if (!sched.drive(vm, t)) { ret refuse(vm, "every task is waiting, so this call can never end"); }
+    val ended: bool = sched.drive(vm, t, held);
+    # a main task that ran to its end before the cut reached it gave its answer
+    if (vm.cut != 0 && t.state == S.STOPPED) { ret refuse(vm, why_cut(vm)); }
+    if (!ended)                              { ret refuse(vm, "every task is waiting, so this call can never end"); }
     if (t.failed) {
         vm.failure = t.result;
         ret 0;
@@ -286,12 +310,16 @@ pub fun load(vm: *Vm, bytes: *u8, len: u64) bool {
         vm.globals[i] = V.NIL;
         i             = i + 1;
     }
+    # one host call, however many files there are
+    var ok: bool = 1;
+    sched.open(vm);
     i = 0;
-    for (i < vm.image.head.modules.count) {
-        if (!run(vm, vm.protos[vm.image.modules[i].init].fn, nil, 0, 1, nil)) { ret 0; }
-        i = i + 1;
+    for (ok && i < vm.image.head.modules.count) {
+        ok = run(vm, vm.protos[vm.image.modules[i].init].fn, nil, 0, 1, 1, nil);
+        i  = i + 1;
     }
-    ret 1;
+    sched.close(vm);
+    ret ok;
 }
 
 # call a function value with count values, and wait for what it gives back
@@ -310,7 +338,7 @@ pub fun call(vm: *Vm, f: Value, args: *Value, count: u32, out: *Value) bool {
     if (vm.globals == nil) { ret refuse(vm, "this vm holds no program yet"); }
     if (!V.is(f, F.K_FN))  { ret refuse(vm, "only a function can be called"); }
     if (vm.busy)           { ret refuse(vm, BUSY); }
-    ret run(vm, V.head(f)::*F.Fn, args, count, 0, out);
+    ret run(vm, V.head(f)::*F.Fn, args, count, 0, 0, out);
 }
 
 # run the tasks that are ready until none can go on
@@ -318,8 +346,13 @@ pub fun call(vm: *Vm, f: Value, args: *Value, count: u32, out: *Value) bool {
 # vm: the vm whose tasks run. one that holds no program, or is running
 #     already, is left alone
 pub fun drain(vm: *Vm) {
-    if (vm.busy)           { refuse(vm, BUSY); }
-    or (vm.globals != nil) { sched.drive(vm, nil); }
+    if (vm.busy) { refuse(vm, BUSY); }
+    or (vm.globals != nil) {
+        vm.failure = V.NIL;
+        vm.message = view.of("");
+        sched.drive(vm, nil, 0);
+        if (vm.cut != 0) { refuse(vm, why_cut(vm)); }
+    }
 }
 
 # look a top-level name up by its file's path and its own name. gives the

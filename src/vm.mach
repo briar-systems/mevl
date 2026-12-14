@@ -57,12 +57,15 @@ pub def Output: S.Output;  # where text a program writes goes: the ctx of the op
 # ctx:     the host's own pointer: out and err are given it, and a native
 #          reads it with host
 # careful: 1 to run every instruction the long way, to test the vm against itself
+# limit:   how many seconds a load, call or drain may run before it is cut off.
+#          0 is no limit
 pub rec Options {
     threads: u32;
     out:     Output;
     err:     Output;
     ctx:     ptr;
     careful: u1;
+    limit:   f64;
 }
 
 # write text to a file of the process. a write that fails is let be
@@ -94,6 +97,7 @@ pub fun init(vm: *Vm, a: *A.Allocator, o: Options) {
     if (problems == nil) { problems = to_stderr; }
     machine.init(vm, a, o.threads, out, problems, o.ctx);
     vm.careful = o.careful;
+    limit(vm, o.limit);
     install.all(vm);
 }
 
@@ -306,9 +310,31 @@ pub fun call(vm: *Vm, f: Value, out: *Value, va: ...) u1 {
 # run the tasks a program left behind until none of them can go on
 # ---
 # vm: the vm whose tasks run. one that holds no program, or is running
-#     already, is left alone
+#     already, is left alone. failure is empty after it, unless it ran past
+#     the limit or was interrupted
 pub fun drain(vm: *Vm) {
     machine.drain(vm);
+}
+
+# set how long a load, call or drain may run from now on. one that runs past
+# it gives 0, or for drain gives back, with a failure that says it was cut
+# off. every task that runs, is ready or sleeps is ended with it, its locks are
+# let go, and no try takes it in. a task waiting on a channel, a lock or
+# another task stays as it is, and the vm takes calls as before
+# ---
+# vm:      the vm to set it for
+# seconds: the most a load, call or drain may take. 0 or less is no limit
+pub fun limit(vm: *Vm, seconds: f64) {
+    vm.limit = 0;
+    if (seconds > 0.0) { vm.limit = (seconds * 1000000000.0)::i64; }
+}
+
+# cut off the load, call or drain that is under way, as running past the limit
+# does. this is the one function of a vm that another thread may call
+# ---
+# vm: the vm to interrupt. one that is not running is left alone
+pub fun interrupt(vm: *Vm) {
+    machine.interrupt(vm);
 }
 
 # keep a value good until it is dropped as many times as it was held. a value

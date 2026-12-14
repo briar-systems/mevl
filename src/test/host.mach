@@ -6,9 +6,13 @@ use mevl.core.mem;
 use mevl.core.view;
 use mevl.vm;
 use mevl.vm.native;
+use mevl.vm.sync;
 use std.allocator.fixed;
 use std.allocator.heap;
 use fs: std.filesystem;
+use std.sync.thread;
+use std.sync.thread.Operation;
+use std.sync.thread.Thread;
 use std.system.os;
 use std.types.error.err;
 use std.types.string.str;
@@ -288,6 +292,96 @@ test host__nested {
         # the vm takes calls again once it has given back
         if (!vm.call(?script, inner, ?out, 1.0)) { ret 6; }
         if (vm.as_num(out) != 2.0)               { ret 7; }
+        vm.dnit(?script);
+        threads = threads + 3;
+    }
+}
+
+# what a second thread runs: wait 30 ms, then interrupt the vm it is given
+#[testing]
+fun watchdog(arg: *u8) {
+    os.sleep(30000000);
+    vm.interrupt(arg::*vm.Vm);
+}
+
+# cut.doze(seconds): waits outside the vm, where no limit reaches, and gives 0
+#[testing]
+fun doze(c: *vm.Call) vm.Value {
+    val seconds: f64 = native.num(c, 0);
+    vm.leave(c);
+    os.sleep((seconds * 1000000000.0)::i64);
+    vm.enter(c);
+    ret vm.num(0.0);
+}
+
+# whether the last call was cut off at the limit
+#[testing]
+fun timed_out(script: *vm.Vm) u1 {
+    ret holds(vm.failure(script), "it ran past the vm's limit");
+}
+
+test host__cut {
+    var m:       Memory;
+    val a:       *A.Allocator = memory(?m);
+    var script:  vm.Vm;
+    var out:     vm.Value     = vm.NIL;
+    var threads: u32          = 1;
+    for (threads <= 4) {
+        vm.init(?script, a, vm.Options{threads: threads, out: quiet, err: quiet});
+        vm.native(?script, "cut.doze", doze);
+        if (!vm.load_source(?script, "test/host/cut.mevl")) { ret 1; }
+        # a loop with no end is cut off at the limit, through its try, and its lock is let go
+        vm.limit(?script, 0.05);
+        if (vm.call(?script, vm.get(?script, "cut", "spin"), nil)) { ret 2; }
+        if (!timed_out(?script))                                   { ret 3; }
+        vm.limit(?script, 0.0);
+        if (!vm.call(?script, vm.get(?script, "cut", "held"), ?out)) { ret 4; }
+        if (vm.as_num(out) != 7.0)                                   { ret 5; }
+        # so is a call that waits on a task with no end, and that task with it
+        vm.limit(?script, 0.05);
+        if (vm.call(?script, vm.get(?script, "cut", "waits"), nil)) { ret 6; }
+        if (!timed_out(?script))                                    { ret 7; }
+        # one long sleep does not outlast the limit
+        val before: i64 = sync.clock();
+        if (vm.call(?script, vm.get(?script, "cut", "sleeps"), nil)) { ret 8; }
+        if (!timed_out(?script))                                     { ret 9; }
+        if (sync.clock() - before > 20000000000)                     { ret 10; }
+        # nor does a run of tasks too short to reach the end of a slice
+        if (vm.call(?script, vm.get(?script, "cut", "hops"), nil)) { ret 11; }
+        if (!timed_out(?script))                                   { ret 12; }
+        # a native that waits outside the vm is cut off once it is back
+        if (vm.call(?script, vm.get(?script, "cut", "dozes"), nil)) { ret 13; }
+        if (!timed_out(?script))                                    { ret 14; }
+        # a task left asleep in a loop holds drain up only until the limit
+        vm.limit(?script, 0.0);
+        if (!vm.call(?script, vm.get(?script, "cut", "leave"), nil)) { ret 15; }
+        vm.limit(?script, 0.05);
+        vm.drain(?script);
+        if (!timed_out(?script)) { ret 16; }
+        vm.limit(?script, 0.0);
+        vm.drain(?script);
+        if (vm.failure(?script).len != 0) { ret 17; }
+
+        # with no limit, another thread cuts a call off
+        var dog:   Thread;
+        val began: Operation = thread.spawn_with(watchdog, (?script)::*u8, ?dog);
+        if (vm.call(?script, vm.get(?script, "cut", "spin"), nil))  { ret 18; }
+        if (!holds(vm.failure(?script), "the host interrupted it")) { ret 19; }
+        val joined: Operation = thread.join(?dog);
+        # an interrupt with no call under way does nothing to the next one
+        vm.interrupt(?script);
+        if (!vm.call(?script, vm.get(?script, "cut", "held"), ?out)) { ret 20; }
+        if (vm.as_num(out) != 7.0)                                   { ret 21; }
+        vm.dnit(?script);
+
+        # top-level code with no end is cut off too. the vm keeps what the program had made
+        vm.init(?script, a, vm.Options{threads: threads, out: quiet, err: quiet, limit: 0.05});
+        if (vm.load_source(?script, "test/host/stuck.mevl")) { ret 22; }
+        if (!timed_out(?script))                             { ret 23; }
+        vm.limit(?script, 0.0);
+        if (!vm.call(?script, vm.get(?script, "stuck", "ask"), ?out)) { ret 24; }
+        if (vm.as_num(out) < 2.0)                                     { ret 25; }
+        if (vm.load_source(?script, "test/host/stuck.mevl"))          { ret 26; }
         vm.dnit(?script);
         threads = threads + 3;
     }

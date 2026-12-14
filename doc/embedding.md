@@ -36,8 +36,10 @@ version = "^0.1.0"
 | `load_source(vm, name)` | compiles a source file and loads the result. A compiled file is refused |
 | `failure(vm)` | why the last `load`, `call` or `set` did not go through, as text |
 | `thrown(vm)` | the `err` record a failed call threw, or `nil` |
+| `limit(vm, seconds)` | sets how long a `load`, `call` or `drain` may run from now on |
+| `interrupt(vm)` | cuts off the one under way, from any thread |
 
-`Options` has five fields, and all of them can be left out.
+`Options` has six fields, and all of them can be left out.
 
 | Field | Means |
 |---|---|
@@ -45,11 +47,12 @@ version = "^0.1.0"
 | `out`, `err` | where console output and problems go. Left out, they go to the process's own |
 | `ctx` | the host's own pointer. `out` and `err` are given it, and a native reads it with `host(c)` |
 | `careful` | 1 runs every instruction the long way, to test the vm against itself |
+| `limit` | how many seconds a `load`, `call` or `drain` may run before it is cut off. 0 is no limit |
 
 The rules a host keeps:
 
 - A vm stays where it is in memory once made.
-- One host thread uses a vm at a time.
+- One host thread uses a vm at a time. `interrupt` is the one call another thread may make.
 - A vm holds one program. A second `load` is refused.
 - The bytes given to `load` outlive the vm and start on an 8-byte boundary.
 
@@ -82,6 +85,21 @@ Tasks run only inside `load`, `call` and `drain`, on the calling thread and on t
 A vm that is running cannot be entered again. A native, or the `out` or `err` of the options, that calls `call` on its own vm gets 0 with a failure that says so, and `drain` there does nothing. A native that is handed a function to call keeps it with `hold`, and the host calls it once its own call has returned.
 
 A task that sleeps holds up whoever waits for it. `call` on a function that calls `time.sleep` takes as long as the sleep, and `drain` gives back only when no task is asleep, so it never does while one sleeps in a loop. A host that cannot wait supplies its own native as `std.time.sleep`, one that fails or gives back at once.
+
+## A program that does not stop
+
+A program can loop for ever, and a host that calls it would wait for ever. Two things end such a call.
+
+```mach
+vm.init(?script, ?allocator, vm.Options{limit: 0.05});
+if (!vm.call(?script, update, nil, dt)) { complain(vm.failure(?script)); }
+```
+
+A `load`, `call` or `drain` that runs past the limit is cut off. `limit(vm, seconds)` changes the limit between calls, so a host can give `load` longer than a call it makes every frame. `interrupt(vm)` cuts off the one under way at once, and is safe to call from another thread, such as one that watches the clock for a host with no limit set.
+
+Either way `call` gives 0 and `failure` says the call was cut off and why. The cut ends every task that is running, ready to run or asleep, not only the one the host called. Their `lock` blocks are let go, and no `try` takes the cut in. A task that waits on a channel, a lock or another task stays as it is. The program's values stay too, and the vm takes calls as before.
+
+A running task looks at the clock every few thousand loop turns and calls, and the limit runs from the first look. A call too short to get that far never reads the clock, so a limit costs it nothing, and a long one is cut off a little after the limit and not on it. A `load` has one limit for all of its files. A native that waits on the outside world is not looked in on, so a call is cut off only once such a native has given back. A function that had already run to its end when the cut came gives its answer as usual.
 
 ## Sandboxing
 

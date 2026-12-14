@@ -14,6 +14,7 @@ use mevl.vm.state.Frame;
 use mevl.vm.state.Task;
 use mevl.vm.state.Vm;
 use mevl.vm.state.Worker;
+use mevl.vm.sync;
 use V: mevl.vm.value;
 use mevl.vm.value.Value;
 use mevl.vm.wide;
@@ -71,7 +72,7 @@ pub fun run(w: *Worker, t: *Task) u8 {
         }
         if (ticks == 0) {
             ticks = SLICE;
-            if (vm.heap.due != 0 || vm.first != nil || t.stop != 0 || vm.active == 0) { ret S.YIELD; }
+            if (sync.due(vm) || vm.heap.due != 0 || vm.first != nil || t.stop != 0 || vm.active == 0) { ret S.YIELD; }
         }
     }
     ret S.DONE;

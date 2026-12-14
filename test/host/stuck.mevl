@@ -1,0 +1,9 @@
+var ready: num = 1
+
+fun ask() num do
+    ret ready
+end
+
+for do
+    ready = ready + 1
+end
