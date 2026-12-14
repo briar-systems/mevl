@@ -277,8 +277,8 @@ pub fun set(vm: *Vm, file: string.str, name: string.str, v: Value) u1 {
 # va:  the values to call it with, in order. one of any other type does not
 #      compile. a parameter the call leaves out is given nil, and takes its
 #      default if it has one
-# ret: 1 when the function ran to its end. 0 when the vm refused the call or
-#      the program failed. failure is then the message, with its trace when
+# ret: 1 when the function ran to its end. 0 when the vm refused the call, as
+#      it does one made from inside a native while it runs, or the program failed. failure is then the message, with its trace when
 #      the program failed, and thrown the err itself
 pub fun call(vm: *Vm, f: Value, out: *Value, va: ...) u1 {
     var args: [va.len + 1]V.Value;
@@ -305,7 +305,8 @@ pub fun call(vm: *Vm, f: Value, out: *Value, va: ...) u1 {
 
 # run the tasks a program left behind until none of them can go on
 # ---
-# vm: the vm whose tasks run. one that holds no program is left alone
+# vm: the vm whose tasks run. one that holds no program, or is running
+#     already, is left alone
 pub fun drain(vm: *Vm) {
     machine.drain(vm);
 }

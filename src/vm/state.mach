@@ -239,6 +239,8 @@ pub def Output: fun(ptr, View);  # where text the vm writes goes: it is given th
 # running:     how many workers are running a task right now
 # away:        how many more are away in a native that waits on the outside world
 # active:      1 while a host call is under way. between calls no task runs
+# busy:        1 from the start of a host's load, call or drain until it gives back,
+#              the telling of failures included. a second one is refused meanwhile
 # quit:        1 once the vm is ending, which ends its threads
 # main:        the task whose end the host is waiting for, nil when it waits for none
 # locks:       the locks held
@@ -279,6 +281,7 @@ pub rec Vm {
     running:     u32;
     away:        u32;
     active:      i64;
+    busy:        bool;
     quit:        bool;
     main:        *Task;
     locks:       List[Lock];

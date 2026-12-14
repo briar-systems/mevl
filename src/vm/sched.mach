@@ -118,6 +118,7 @@ pub fun drive(vm: *Vm, main: *Task) bool {
     mutex.lock(?vm.lock);
     vm.main   = main;
     vm.active = 1;
+    vm.busy   = 1;
     if (main != nil) { sync.ready_locked(vm, main); }
     condition.broadcast(?vm.wake);
     mutex.unlock(?vm.lock);
@@ -127,6 +128,7 @@ pub fun drive(vm: *Vm, main: *Task) bool {
     for (vm.running > 0) { condition.wait(?vm.wake, ?vm.lock); }
     fail.disclose(vm, 0);
     vm.main = nil;
+    vm.busy = 0;
     mutex.unlock(?vm.lock);
     ret main == nil || main.state >= S.ENDED;
 }

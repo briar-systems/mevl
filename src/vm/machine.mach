@@ -180,6 +180,8 @@ pub fun drop(vm: *Vm, v: Value) {
     }
 }
 
+val BUSY: str = "this vm is running, and cannot be called from inside one of its natives or outputs";
+
 # say why something asked of the vm was not done. gives 0
 fun refuse(vm: *Vm, why: str) bool {
     vm.failure = V.NIL;
@@ -307,14 +309,17 @@ pub fun load(vm: *Vm, bytes: *u8, len: u64) bool {
 pub fun call(vm: *Vm, f: Value, args: *Value, count: u32, out: *Value) bool {
     if (vm.globals == nil) { ret refuse(vm, "this vm holds no program yet"); }
     if (!V.is(f, F.K_FN))  { ret refuse(vm, "only a function can be called"); }
+    if (vm.busy)           { ret refuse(vm, BUSY); }
     ret run(vm, V.head(f)::*F.Fn, args, count, 0, out);
 }
 
 # run the tasks that are ready until none can go on
 # ---
-# vm: the vm whose tasks run. one that holds no program is left alone
+# vm: the vm whose tasks run. one that holds no program, or is running
+#     already, is left alone
 pub fun drain(vm: *Vm) {
-    if (vm.globals != nil) { sched.drive(vm, nil); }
+    if (vm.busy)           { refuse(vm, BUSY); }
+    or (vm.globals != nil) { sched.drive(vm, nil); }
 }
 
 # look a top-level name up by its file's path and its own name. gives the

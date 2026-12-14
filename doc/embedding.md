@@ -79,6 +79,8 @@ Making a vm, loading an embedded image, calling a small function and dropping th
 
 Tasks run only inside `load`, `call` and `drain`, on the calling thread and on the vm's own. When one of those returns, nothing in the vm is moving, so the host reads and changes values freely. With `threads: 1` there is only the caller's thread.
 
+A vm that is running cannot be entered again. A native, or the `out` or `err` of the options, that calls `call` on its own vm gets 0 with a failure that says so, and `drain` there does nothing. A native that is handed a function to call keeps it with `hold`, and the host calls it once its own call has returned.
+
 ## Sandboxing
 
 A program reaches the outside world only through natives, and every native has a name. A host decides what a program may do by what it supplies.
