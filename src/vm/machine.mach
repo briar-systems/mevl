@@ -258,28 +258,41 @@ fun join(vm: *Vm) bool {
 # already known to fit its parameters, and held that this is part of a host
 # call sched.open began
 fun run(vm: *Vm, made: *F.Fn, args: *Value, count: u32, checked: bool, held: bool, out: *Value) bool {
-    val w: *Worker = sched.worker(vm);
-    val t: *Task   = sync.spawn(vm, ?w.local, made, args, count);
+    # a host call comes from the host's thread, whose worker is the first
+    val w: *Worker = ?vm.workers[0];
+    var t: *Task   = vm.caller;
+    vm.caller = nil;
+    if (t != nil) { sync.again(w, t, made, args, count); }
+    or            { t = sync.spawn(w, made, args, count); }
     vm.failure = V.NIL;
-    vm.message = view.of("");
+    vm.message = View{};
     vm.result  = V.NIL;
     if (!checked && wide.settle(w, t, ?vm.image.funs[made.head.aux], ?t.stack[1], count) != 0) {
         fail.unwind(w, t);
         vm.failure = t.result;
-        sync.retire(vm, t);
+        sync.retire(vm, w, t);
         ret 0;
     }
     val ended: bool = sched.drive(vm, t, held);
+    var done:  bool = 0;
     # a main task that ran to its end before the cut reached it gave its answer
-    if (vm.cut != 0 && t.state == S.STOPPED) { ret refuse(vm, why_cut(vm)); }
-    if (!ended)                              { ret refuse(vm, "every task is waiting, so this call can never end"); }
-    if (t.failed) {
-        vm.failure = t.result;
-        ret 0;
+    if (vm.cut != 0 && t.state == S.STOPPED) { refuse(vm, why_cut(vm)); }
+    or (!ended)                              { refuse(vm, "every task is waiting, so this call can never end"); }
+    or (t.failed)                            { vm.failure = t.result; }
+    or {
+        vm.result = t.result;
+        if (out != nil) { @out = t.result; }
+        done = 1;
     }
-    vm.result = t.result;
-    if (out != nil) { @out = t.result; }
-    ret 1;
+    # a task that has ended stands in no line, and no value names it, since only
+    # run makes a task a value. so the next host call can start in it
+    if (t.state >= S.ENDED) {
+        t.result  = V.NIL;
+        t.thrown  = V.NIL;
+        t.on      = V.NIL;
+        vm.caller = t;
+    }
+    ret done;
 }
 
 # take in an image and run the top-level code of each of its files in order.
@@ -362,7 +375,7 @@ pub fun drain(vm: *Vm) {
     if (vm.busy) { refuse(vm, BUSY); }
     or (vm.globals != nil) {
         vm.failure = V.NIL;
-        vm.message = view.of("");
+        vm.message = View{};
         sched.drive(vm, nil, 0);
         if (vm.cut != 0) { refuse(vm, why_cut(vm)); }
     }

@@ -256,6 +256,8 @@ pub val CUT_HOST:  i64 = 2;  # a host call was cut off because the host interrup
 #              the telling of failures included. a second one is refused meanwhile
 # quit:        1 once the vm is ending, which ends its threads
 # main:        the task whose end the host is waiting for, nil when it waits for none
+# caller:      the task the last host call ran in, which the next starts in. nil
+#              when it may still be waited on, or there was none
 # locks:       the locks held
 # locks_guard: held while locks is read or changed
 # held:        values the host asked to keep
@@ -304,6 +306,7 @@ pub rec Vm {
     busy:        bool;
     quit:        bool;
     main:        *Task;
+    caller:      *Task;
     locks:       List[Lock];
     locks_guard: i64;
     held:        Held;
@@ -323,6 +326,19 @@ pub rec Vm {
     message:     View;
 }
 
+pub val STACK:  u32 = 32;  # how many registers a task starts with room for, at least
+pub val FRAMES: u32 = 8;   # how many frames a task starts with room for
+pub val ROOMS:  u32 = 8;   # how many rooms a worker keeps for the tasks it starts
+
+# the registers and frames a task ended in, kept to start another task in
+# ---
+# stack:  room for STACK registers
+# frames: room for FRAMES frames
+pub rec Room {
+    stack:  *Value;
+    frames: *Frame;
+}
+
 # one thread of a vm, and what belongs to that thread alone
 # ---
 # vm:      the vm it works for
@@ -334,6 +350,8 @@ pub rec Vm {
 # scratch: scratch space for building text
 # random:  where its random numbers stand
 # picks:   how many tasks it has taken to run
+# rooms:   rooms of tasks that ended, which the next tasks it starts run in
+# kept:    how many of rooms it holds
 pub rec Worker {
     vm:      *Vm;
     id:      u32;
@@ -344,4 +362,6 @@ pub rec Worker {
     scratch: Buf;
     random:  u64;
     picks:   u32;
+    rooms:   [ROOMS]Room;
+    kept:    u32;
 }

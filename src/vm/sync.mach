@@ -14,12 +14,14 @@ use mevl.vm.state.Chan;
 use mevl.vm.state.Frame;
 use mevl.vm.state.Task;
 use mevl.vm.state.Vm;
+use mevl.vm.state.Worker;
 use V: mevl.vm.value;
 use mevl.vm.value.Value;
 use std.chrono.time;
 use std.memory;
 use std.sync.atomic;
 use std.sync.condition;
+use std.sync.condition.Condition;
 use std.sync.mutex;
 use std.types.bool.bool;
 
@@ -119,7 +121,7 @@ pub fun ready_locked(vm: *Vm, t: *Task) {
     line(vm, t);
     # one thread with nothing to do is enough to take it
     if (condition.waiter_count(?vm.work) > 0) { condition.signal(?vm.work); }
-    or                                        { condition.signal(?vm.home); }
+    or                                        { wake_one(?vm.home); }
 }
 
 # put a task at the end of the line of tasks ready to run, and wake no one.
@@ -141,9 +143,25 @@ pub fun line(vm: *Vm, t: *Task) {
 # ---
 # vm: the vm whose threads wake
 pub fun stir(vm: *Vm) {
-    condition.broadcast(?vm.work);
-    condition.broadcast(?vm.home);
-    condition.broadcast(?vm.wake);
+    wake_all(?vm.work);
+    wake_all(?vm.home);
+    wake_all(?vm.wake);
+}
+
+# wake one thread that waits on a condition of the vm, if one does. the caller
+# holds the vm's lock, which a thread holds until it waits, so none is missed
+# ---
+# c: the condition
+pub fun wake_one(c: *Condition) {
+    if (condition.waiter_count(c) > 0) { condition.signal(c); }
+}
+
+# wake every thread that waits on a condition of the vm. the caller holds the
+# vm's lock, which a thread holds until it waits, so none is missed
+# ---
+# c: the condition
+pub fun wake_all(c: *Condition) {
+    if (condition.waiter_count(c) > 0) { condition.broadcast(c); }
 }
 
 # put a task in the line of tasks ready to run, taking the vm's lock to do it
@@ -465,20 +483,50 @@ pub fun open(vm: *Vm, t: *Task, h: S.Handler) {
 
 # a new task that will run a function with count values. it is not yet ready
 # ---
-# vm:    the vm whose allocator its registers and frames come from
-# l:     the calling thread's memory, which the task itself comes from
+# w:     the calling thread's worker. the task and the room it runs in come from it
 # made:  the function it will run
 # args:  the first of the values. a parameter with no value starts as nil
 # count: how many values there are
 # ret:   the task
-pub fun spawn(vm: *Vm, l: *Local, made: *F.Fn, args: *Value, count: u32) *Task {
-    val f: *S.Proto = ?vm.protos[made.head.aux];
-    val t: *Task    = heap.alloc(l, F.K_TASK, $size_of(Task))::*Task;
+pub fun spawn(w: *Worker, made: *F.Fn, args: *Value, count: u32) *Task {
+    val t: *Task = heap.alloc(?w.local, F.K_TASK, $size_of(Task))::*Task;
+    start(w, t, made, args, count);
+    ret t;
+}
+
+# start a task that has ended over again, as a new task that will run a
+# function with count values. it is not yet ready
+# ---
+# w:     the calling thread's worker. the room the task runs in comes from it
+# t:     the task, which has ended, stands in no line and holds no room
+# made:  the function it will run
+# args:  the first of the values. a parameter with no value starts as nil
+# count: how many values there are
+pub fun again(w: *Worker, t: *Task, made: *F.Fn, args: *Value, count: u32) {
+    val head: F.Head = t.head;
+    memory.raw_zero(t::ptr, $size_of(Task));
+    t.head = head;
+    start(w, t, made, args, count);
+}
+
+# give a task its room and its first frame, as heap.alloc left it
+fun start(w: *Worker, t: *Task, made: *F.Fn, args: *Value, count: u32) {
+    val vm: *Vm      = w.vm;
+    val f:  *S.Proto = ?vm.protos[made.head.aux];
     t.nstack = f.nregs + 1;
-    if (t.nstack < 32) { t.nstack = 32; }
-    t.nframes  = 8;
-    t.stack    = mem.make[Value](vm.a, t.nstack::u64);
-    t.frames   = mem.make[Frame](vm.a, t.nframes::u64);
+    if (t.nstack < S.STACK) { t.nstack = S.STACK; }
+    t.nframes = S.FRAMES;
+    if (t.nstack == S.STACK && w.kept > 0) {
+        # what a kept room's registers hold was alive at the last collection, as with
+        # the registers past a task's running frame, and the next collection clears them
+        w.kept   = w.kept - 1;
+        t.stack  = w.rooms[w.kept].stack;
+        t.frames = w.rooms[w.kept].frames;
+    }
+    or {
+        t.stack  = mem.make[Value](vm.a, t.nstack::u64);
+        t.frames = mem.make[Frame](vm.a, t.nframes::u64);
+    }
     t.result   = V.NIL;
     t.thrown   = V.NIL;
     t.on       = V.NIL;
@@ -490,16 +538,23 @@ pub fun spawn(vm: *Vm, l: *Local, made: *F.Fn, args: *Value, count: u32) *Task {
         i = i + 1;
     }
     t.frames[0] = Frame{pc: f.pc, fn: made, base: 1};
-    ret t;
 }
 
 # give back the memory a task ran in, once it will not run again
 # ---
 # vm: the vm whose allocator takes the memory back
+# w:  the worker that keeps the room for its next task, when the room is of the
+#     size tasks start with and it has space. nil to give the room back
 # t:  the task, which keeps its result
-pub fun retire(vm: *Vm, t: *Task) {
-    mem.free[Value](vm.a, t.stack, t.nstack::u64);
-    mem.free[Frame](vm.a, t.frames, t.nframes::u64);
+pub fun retire(vm: *Vm, w: *Worker, t: *Task) {
+    if (w != nil && t.stack != nil && t.nstack == S.STACK && t.nframes == S.FRAMES && w.kept < S.ROOMS) {
+        w.rooms[w.kept] = S.Room{stack: t.stack, frames: t.frames};
+        w.kept          = w.kept + 1;
+    }
+    or {
+        mem.free[Value](vm.a, t.stack, t.nstack::u64);
+        mem.free[Frame](vm.a, t.frames, t.nframes::u64);
+    }
     mem.free[S.Handler](vm.a, t.handlers, t.room::u64);
     t.stack    = nil;
     t.frames   = nil;
@@ -510,16 +565,30 @@ pub fun retire(vm: *Vm, t: *Task) {
     t.open     = 0;
 }
 
+# give back the rooms a worker kept. what their registers hold has not been
+# seen by a collection, so none may be kept past one
+# ---
+# vm: the vm whose allocator takes them back
+# w:  the worker
+pub fun vacate(vm: *Vm, w: *Worker) {
+    for (w.kept > 0) {
+        w.kept = w.kept - 1;
+        mem.free[Value](vm.a, w.rooms[w.kept].stack, S.STACK::u64);
+        mem.free[Frame](vm.a, w.rooms[w.kept].frames, S.FRAMES::u64);
+    }
+}
+
 # end a task that was asked to stop, letting go of what it holds
 # ---
 # vm: the vm the task belongs to
+# w:  the worker that keeps the room it ran in, or nil to give the room back
 # t:  the task, which ends STOPPED with nil as its result
-pub fun kill(vm: *Vm, t: *Task) {
+pub fun kill(vm: *Vm, w: *Worker, t: *Task) {
     for (t.open > 0) {
         t.open = t.open - 1;
         if (t.handlers[t.open].kind == S.H_LOCK) { release(vm, t, t.handlers[t.open].key); }
     }
     t.result = V.NIL;
-    retire(vm, t);
+    retire(vm, w, t);
     finish(vm, t, S.STOPPED);
 }

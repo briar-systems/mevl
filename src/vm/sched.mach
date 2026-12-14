@@ -84,7 +84,7 @@ fun work(w: *Worker, host: bool) {
         if (vm.heap.due != 0) {
             if (vm.running == 0) {
                 gc.collect(vm);
-                condition.broadcast(?vm.wake);
+                sync.wake_all(?vm.wake);
             }
             or { condition.wait(?vm.wake, ?vm.lock); }
             cnt;
@@ -107,19 +107,19 @@ fun work(w: *Worker, host: bool) {
         var st: u8 = S.YIELD;
         if (t.stop == 0 && vm.cut == 0) { st = exec.run(w, t); }
         if (st == S.DONE || st == S.FAILED) {
-            sync.retire(vm, t);
+            sync.retire(vm, w, t);
             sync.finish(vm, t, S.ENDED);
         }
         or (st == S.YIELD) {
-            if (t.stop != 0 || vm.cut != 0) { sync.kill(vm, t); }
+            if (t.stop != 0 || vm.cut != 0) { sync.kill(vm, w, t); }
             or                              { sync.ready(vm, t); }
         }
         mutex.lock(?vm.lock);
         w.task     = nil;
         vm.running = vm.running - 1;
         # whoever waits for the workers to stop, or for the main task, looks again
-        if (vm.running == 0 || (vm.main != nil && vm.main.state >= S.ENDED)) { condition.signal(?vm.home); }
-        if (vm.running == 0 || vm.heap.due != 0)                             { condition.broadcast(?vm.wake); }
+        if (vm.running == 0 || (vm.main != nil && vm.main.state >= S.ENDED)) { sync.wake_one(?vm.home); }
+        if (vm.running == 0 || vm.heap.due != 0)                             { sync.wake_all(?vm.wake); }
     }
     mutex.unlock(?vm.lock);
 }
@@ -160,10 +160,10 @@ pub fun drive(vm: *Vm, main: *Task, held: bool) bool {
     }
     # the tasks already in line go first, on as many threads as will take them,
     # and main goes last, to this thread when no other has it first
-    if (vm.first != nil) { condition.broadcast(?vm.work); }
+    if (vm.first != nil) { sync.wake_all(?vm.work); }
     if (main != nil)     { sync.line(vm, main); }
     # a native waiting to step back in may now
-    condition.broadcast(?vm.wake);
+    sync.wake_all(?vm.wake);
     mutex.unlock(?vm.lock);
     work(here, 1);
     mutex.lock(?vm.lock);
@@ -207,8 +207,8 @@ pub fun leave(w: *Worker) {
     vm.running = vm.running - 1;
     vm.away    = vm.away + 1;
     # one fewer is running, which the host and the collector may wait for
-    condition.signal(?vm.home);
-    condition.broadcast(?vm.wake);
+    sync.wake_one(?vm.home);
+    sync.wake_all(?vm.wake);
     mutex.unlock(?vm.lock);
 }
 

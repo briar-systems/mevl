@@ -984,6 +984,14 @@ test host__tasks {
         # natives that wait outside the vm, each in a task of its own
         if (!vm.call(?script, vm.get(?script, "main", "naps"), ?out, 20)) { ret 2; }
         if (vm.as_num(out) != 210.0)                                      { ret 3; }
+        # each call waits on tasks that wait on one another, and none is left asleep
+        var round: u32 = 0;
+        for (round < 200) {
+            var length: vm.Value = vm.num(8.0);
+            if (!vm.call(?script, vm.get(?script, "main", "relay"), ?out, length)) { ret 10; }
+            if (vm.as_num(out) != 36.0)                                            { ret 11; }
+            round = round + 1;
+        }
         # a task a call leaves behind runs when the vm is drained
         if (!vm.call(?script, vm.get(?script, "main", "leave_behind"), nil)) { ret 4; }
         vm.drain(?script);

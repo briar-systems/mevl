@@ -110,7 +110,7 @@ fun trace(vm: *Vm, o: *F.Head) {
 # the heap's call for each object a sweep frees, with the vm as ctx. a task
 # gives back the memory it ran in
 fun finalize(ctx: ptr, o: *F.Head) {
-    if (o.kind == F.K_TASK) { sync.retire(ctx::*Vm, o::*Task); }
+    if (o.kind == F.K_TASK) { sync.retire(ctx::*Vm, nil, o::*Task); }
 }
 
 # run a collection: mark what the vm's roots reach, tell the host of the failed
@@ -127,6 +127,7 @@ pub fun collect(vm: *Vm) {
             vm.workers[i].local.free[c] = nil;
             c                           = c + 1;
         }
+        sync.vacate(vm, ?vm.workers[i]);
         # a worker away in a native still has its task
         heap.mark(h, vm.workers[i].task::ptr);
         i = i + 1;
@@ -135,6 +136,7 @@ pub fun collect(vm: *Vm) {
     line(h, vm.first);
     line(h, vm.sleepers);
     heap.mark(h, vm.main::ptr);
+    heap.mark(h, vm.caller::ptr);
     i = 0;
     for (i < vm.locks.len) {
         value(h, vm.locks.items[i].key);
@@ -163,4 +165,9 @@ pub fun collect(vm: *Vm) {
 # vm: the vm whose heap is emptied
 pub fun dnit(vm: *Vm) {
     heap.dnit(?vm.heap, vm::ptr, finalize);
+    var i: u32 = 0;
+    for (i < vm.nworkers) {
+        sync.vacate(vm, ?vm.workers[i]);
+        i = i + 1;
+    }
 }
