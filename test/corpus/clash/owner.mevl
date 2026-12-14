@@ -1,5 +1,3 @@
-use clash.point as other
-
 def point as {
     x: num
 }

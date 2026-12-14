@@ -120,12 +120,7 @@ pub rec Emitter {
 
 # add a problem at a node, in the file of the function being emitted
 fun error(e: *Emitter, n: *Node, va: ...) {
-    error_in(e, e.fn.owner, n, va...);
-}
-
-# report a problem at a node of the file a module index names
-fun error_in(e: *Emitter, owner: u32, n: *Node, va: ...) {
-    val m: *Module = e.p.modules.items[owner];
+    val m: *Module = e.p.modules.items[e.fn.owner];
     e.diags.file = m.file;
     e.diags.text = m.text;
     diag.add(e.diags, n.start, n.end, va...);
@@ -1436,16 +1431,8 @@ fun finish(e: *Emitter) View {
     val mrecs: *F.ModuleRec = modules(e);
     var i:     u64          = 0;
     for (i < e.natives.len) {
-        val n:    *Node = e.p.funs.items[e.natives.items[i].fun];
-        val name: View  = qualified(e, n);
-        e.natives.items[i].name = text(e, name);
-        # a host has one function for a name, so two natives cannot share one
-        var j: u64 = 0;
-        for (j < i) {
-            if (e.natives.items[j].name == e.natives.items[i].name) { error_in(e, n.owner, n, "the host would know this and another function by one name: ", name); }
-            j = j + 1;
-        }
-        i = i + 1;
+        e.natives.items[i].name = text(e, qualified(e, e.p.funs.items[e.natives.items[i].fun]));
+        i                       = i + 1;
     }
     var b: Buf      = buf.init(e.a);
     var h: F.Header = F.Header{magic: F.MAGIC, version: F.VERSION, globals: e.p.globals, err: e.p.t_err.id, num: e.p.t_num.id, str: e.p.t_str.id, any: e.p.t_any.id};

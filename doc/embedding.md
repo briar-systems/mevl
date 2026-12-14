@@ -179,7 +179,7 @@ vm.native(?script, "game.ball.push", push_ball);
 vm.native(?script, "game.push", push);
 ```
 
-A member is given the record it was called on as value 0, and the values of the call after it. A program that declares a native member needs it whether or not its code names it, since a member can be reached through an `any`. Two natives the host would know by one name are refused when the program is compiled, which a type `ball` in `game.mevl` and a file `game/ball.mevl` can come to.
+A member is given the record it was called on as value 0, and the values of the call after it. A program that declares a native member needs it whether or not its code names it, since a member can be reached through an `any`. Two natives the host would know by one name are a problem in the program, which a type `ball` in `game.mevl` and a file `game/ball.mevl` can come to.
 
 What a native can rely on:
 

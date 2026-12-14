@@ -1,0 +1,14 @@
+use clash.owner
+use clash.owner.point as late
+use clash.point as early
+
+def point as {
+    x: num
+}
+
+# a host names a native by its file, its type and its name, so a member and a
+# function of the file with the type's path are one name. whichever of the two
+# files is read second is told
+fun point.shift(by: num) num
+#! clash/owner/point.mevl:1:5: the host would know this and another function by one name: clash.owner.point.shift
+#! clash.mevl:12:11: the host would know this and another function by one name: clash.point.shift

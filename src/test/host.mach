@@ -388,11 +388,17 @@ test host__cut {
     }
 }
 
-# the files a host keeps in memory: lib.help, and lib.broken with a mistake in it
+# the files a host keeps in memory: lib.help, lib.cut, and lib.broken with a mistake in it
 #[testing]
 fun find(ctx: ptr, path: View, text: *View) u1 {
     if (view.is(path, "lib.help")) {
         @text = view.of("fun twice(n: num) num do\n    ret n * 2\nend\n");
+        ret 1;
+    }
+    if (view.is(path, "lib.cut")) {
+        # the text stops 3 bytes short of what is there, and those would not compile
+        val whole: View = view.of("var ONE: num = 1\n@@@");
+        @text = View{data: whole.data, len: whole.len - 3};
         ret 1;
     }
     if (view.is(path, "lib.broken")) {
@@ -436,6 +442,13 @@ test host__served {
     if (!holds(vm.failure(?script), "this is a compiled program, not source"))         { ret 13; }
     vm.dnit(?script);
 
+    # text ends at its length, whatever bytes follow it, and so does what find gives
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet, find: find});
+    val long: View = view.of("use lib.cut\n\nvar n: num = cut.ONE + 1\n@@@ not mevl");
+    if (!vm.load_text(?script, "main", View{data: long.data, len: long.len - 12})) { ret 17; }
+    if (vm.as_num(vm.get(?script, "main", "n")) != 2.0)                            { ret 18; }
+    vm.dnit(?script);
+
     # with no find, text can use std and nothing else
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
     if (vm.load_text(?script, "main", view.of("use lib.help\n")))                                   { ret 14; }
@@ -476,12 +489,6 @@ test host__members {
     vm.native(?script, "member.shift", shift_plain);
     if (vm.load_source(?script, "test/host/member.mevl"))                       { ret 4; }
     if (!holds(vm.failure(?script), "this program needs 'member.point.shift'")) { ret 5; }
-    vm.dnit(?script);
-
-    # a type's member and a file's function that the host would know by one name
-    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
-    if (vm.load_source(?script, "test/host/clash.mevl"))                                                             { ret 6; }
-    if (!holds(vm.failure(?script), "the host would know this and another function by one name: clash.point.shift")) { ret 7; }
     vm.dnit(?script);
 }
 
@@ -533,6 +540,16 @@ test host__natives {
     # the host can still reach it by name, and calling it fails
     if (vm.call(?script, vm.get(?script, "std.console", "read"), nil))               { ret 20; }
     if (!holds(vm.failure(?script), "this host does not supply 'std.console.read'")) { ret 21; }
+    vm.dnit(?script);
+
+    # naming it is enough to need it: kept as a value, handed to a function, or started as a task
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    vm.forbid(?script, "std.console.read");
+    if (vm.load_text(?script, "main", view.of("use std.console\n\nvar f: fun() str = console.read\n")))                                            { ret 22; }
+    if (!holds(vm.failure(?script), "this program needs 'std.console.read'"))                                                                      { ret 23; }
+    if (vm.load_text(?script, "main", view.of("use std.console\n\nfun take(f: fun() str) do\nend\n\nfun go() do\n    take(console.read)\nend\n"))) { ret 24; }
+    if (vm.load_text(?script, "main", view.of("use std.console\n\nfun later() do\n    run console.read()\nend\n")))                                { ret 25; }
+    if (!holds(vm.failure(?script), "this program needs 'std.console.read'"))                                                                      { ret 26; }
     vm.dnit(?script);
 }
 
