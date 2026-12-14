@@ -1,19 +1,23 @@
 # the host's side of mevl, used the way an embedder uses it: test/host is a
 # small program, and each test loads it and works with it from outside
 use A: std.allocator;
+use mevl.build;
 use mevl.core.mem;
 use mevl.core.view;
 use mevl.vm;
 use mevl.vm.native;
 use std.allocator.fixed;
 use std.allocator.heap;
+use fs: std.filesystem;
 use std.system.os;
 use std.types.error.err;
 use std.types.string.str;
 use std.types.view.View;
 
 #[testing]
-val MAIN: str = "test/host/main.mevl";
+val MAIN:     str = "test/host/main.mevl";
+#[testing]
+val COMPILED: str = "out/host_kinds.mevlc";  # where host__kinds leaves the image it compiles
 
 # how many times play was called. the tests that count run one thread
 #[testing]
@@ -102,7 +106,7 @@ fun start(script: *vm.Vm, a: *A.Allocator, threads: u32) u1 {
     vm.native(script, "game.play", play);
     vm.native(script, "game.nap", nap);
     vm.native(script, "game.wrong", wrong);
-    ret vm.load_file(script, MAIN);
+    ret vm.load_source(script, MAIN);
 }
 
 # whether a text has a part anywhere in it
@@ -179,13 +183,51 @@ test host__failure {
 
     # a file that is not there, and one that does not compile
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
-    if (vm.load_file(?script, "test/host/absent.mevl")) { ret 9; }
-    if (vm.failure(?script).len == 0)                   { ret 10; }
-    if (vm.call(?script, vm.NIL, nil))                  { ret 11; }
+    if (vm.load_source(?script, "test/host/absent.mevl")) { ret 9; }
+    if (vm.failure(?script).len == 0)                     { ret 10; }
+    if (vm.call(?script, vm.NIL, nil))                    { ret 11; }
     vm.dnit(?script);
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
-    if (vm.load_file(?script, "test/corpus/mistakes.mevl"))                   { ret 12; }
+    if (vm.load_source(?script, "test/corpus/mistakes.mevl"))                 { ret 12; }
     if (!holds(vm.failure(?script), "a num belongs here, and this is a str")) { ret 13; }
+    vm.dnit(?script);
+}
+
+test host__kinds {
+    var m:      Memory;
+    val a:      *A.Allocator = memory(?m);
+    var image:  View;
+    var said:   View;
+    var script: vm.Vm;
+    var out:    vm.Value     = vm.NIL;
+    if (!build.file(a, view.of("test/host/kinds.mevl"), 0, ?image, ?said)) { ret 1; }
+    val wrote: err[fs.FsError] = fs.write_bytes(COMPILED, image.data, image.len, 0o644);
+    if (sel wrote.err) { ret 2; }
+
+    # a compiled file loads as an image, and a second load is refused
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    if (!vm.load_image(?script, COMPILED))                                { ret 3; }
+    if (!vm.call(?script, vm.get(?script, "kinds", "double"), ?out, 4.0)) { ret 4; }
+    if (vm.as_num(out) != 8.0)                                            { ret 5; }
+    if (vm.load_image(?script, COMPILED))                                 { ret 6; }
+    if (!holds(vm.failure(?script), "already holds a program"))           { ret 7; }
+    vm.dnit(?script);
+
+    # it is refused as source, and none of it runs
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    if (vm.load_source(?script, COMPILED))                                     { ret 8; }
+    if (!holds(vm.failure(?script), "this is a compiled program, not source")) { ret 9; }
+    if (!vm.is_nil(vm.get(?script, "kinds", "double")))                        { ret 10; }
+    # a vm that refused a file takes another
+    if (!vm.load_source(?script, "test/host/kinds.mevl")) { ret 11; }
+    vm.dnit(?script);
+
+    # source is refused as an image, and so is a file that is not there
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    if (vm.load_image(?script, "test/host/kinds.mevl"))                    { ret 12; }
+    if (!holds(vm.failure(?script), "this is not a mevl image"))           { ret 13; }
+    if (vm.load_image(?script, "test/host/absent.mevlc"))                  { ret 14; }
+    if (!holds(vm.failure(?script), "cannot read test/host/absent.mevlc")) { ret 15; }
     vm.dnit(?script);
 }
 
@@ -216,7 +258,7 @@ test host__natives {
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
     vm.native(?script, "game.play", play);
     vm.native(?script, "game.nap", nap);
-    if (vm.load_file(?script, MAIN))                                                                     { ret 13; }
+    if (vm.load_source(?script, MAIN))                                                                   { ret 13; }
     if (!holds(vm.failure(?script), "this program needs 'game.wrong', which this host does not supply")) { ret 14; }
     vm.dnit(?script);
 
@@ -224,7 +266,7 @@ test host__natives {
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
     vm.forbid(?script, "std.file");
     if (!vm.is_nil(vm.array(?script)))                                { ret 17; }
-    if (vm.load_file(?script, "test/host/needs_file.mevl"))           { ret 15; }
+    if (vm.load_source(?script, "test/host/needs_file.mevl"))         { ret 15; }
     if (!holds(vm.failure(?script), "this program needs 'std.file.")) { ret 16; }
     vm.dnit(?script);
 }

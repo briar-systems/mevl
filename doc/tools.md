@@ -18,7 +18,7 @@ It exits with 0 when all went well, 1 when the program or the file had a problem
 
 `<file>` is a program's first file. The files it uses are found from the folder that file is in, so `use lib.shapes` means `lib/shapes.mevl` beside it.
 
-`mevl build game.mevl` writes `game.mevlc` beside the source, or the file `-o` names. The result holds the whole program, with every file it uses, and `mevl run` and a host's `load_file` take it in place of the source. Its extension is `.mevlc`.
+`mevl build game.mevl` writes `game.mevlc` beside the source, or the file `-o` names. The result holds the whole program, with every file it uses, and `mevl run` and a host's `load_image` take it in place of the source. Its extension is `.mevlc`.
 
 `-O` picks how much the optimizer does. Without it everything is on.
 

@@ -17,7 +17,7 @@ The first version.
 - A compiler from source to bytecode, and a vm with a stop-the-world collector that runs tasks on every core.
 - An optimizer driven by a table of passes: constant folding and propagation, removal of code that cannot run, inlining of small functions with the failure trace kept exact, jump threading, and a sweep of unreached instructions.
 - Images: a whole program compiled to one `.mevlc` file, loaded from disk or embedded in a host and run in place.
-- The host module `mevl.vm`: a vm, natives supplied by name, values, records carried across with `from` and `into`, calls into a program, and sandboxing by what the host supplies.
+- The host module `mevl.vm`: a vm, natives supplied by name, `load` and `load_image` for a compiled program and `load_source` for source, values, records carried across with `from` and `into`, calls into a program, and sandboxing by what the host supplies.
 - The standard library: `console`, `math`, `bits`, `parse`, `text`, `list`, `time` and `file`.
 - The `mevl` command: `run`, `build`, `check`, `fmt`, `dump`, `lsp` and `version`.
 - A formatter with one layout and no options.
