@@ -206,8 +206,40 @@ fun alias(c: *Checker, n: *Node) *Type {
     ret n.type;
 }
 
+# what follows head and a dot in a dotted path, or nothing when path does not start so
+fun under(path: View, head: View) View {
+    if (path.len <= head.len + 1 || path.data[head.len] != '.') { ret View{}; }
+    if (!view.eq(View{data: path.data, len: head.len}, head))   { ret View{}; }
+    ret View{data: ?path.data[head.len + 1], len: path.len - head.len - 1};
+}
+
+# refuse a native the host would know by the name of another. a host names a
+# native by its file's path, its type if it is a member, and its own name, so
+# the member t.f of file p and the function f of file p.t are one name
+fun clash(c: *Checker, n: *Node) {
+    var i: u64 = 0;
+    for (i < c.m.index) {
+        val m:     *Module = c.p.modules.items[i];
+        var other: *Node   = nil;
+        var in:    View    = c.m.path;
+        if (N.has(n, N.METHOD)) {
+            if (view.eq(under(m.path, c.m.path), n.name2)) { other = find_in(m, n.name); }
+            in = m.path;
+        }
+        or {
+            val t: *Node = find_in(m, under(c.m.path, m.path));
+            if (t != nil && t.kind == N.DEF && N.has(t, N.STRICT)) { other = member(t, n.name); }
+        }
+        if (other != nil && other.kind == N.FUN && N.has(other, N.NATIVE)) {
+            error(c, n, "the host would know this and another function by one name: ", in, ".", n.name);
+        }
+        i = i + 1;
+    }
+}
+
 # give a FUN its parameter types and its function type
 fun sign(c: *Checker, n: *Node) {
+    if (N.has(n, N.NATIVE)) { clash(c, n); }
     if (N.has(n, N.METHOD)) {
         val owner: *Node = find_in(c.m, n.name2);
         val this:  *Node = N.node(c.p.a, N.PARAM, n.start, n.end, n.line);

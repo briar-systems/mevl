@@ -124,7 +124,7 @@ pub fun dnit(vm: *Vm) {
 # ---
 # vm:   the vm to supply it to, before it is loaded
 # name: the full name: the path of the file that declares the native, a dot,
-#       and the native's own name. the vm keeps a copy
+#       a member's type and a dot, and the native's own name. the vm keeps a copy
 # call: the host's function
 pub fun bind(vm: *Vm, name: str, call: S.Native) {
     val wanted: View = view.of(name);

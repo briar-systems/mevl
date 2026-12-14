@@ -1198,11 +1198,16 @@ fun named(e: *Emitter, d: *Node) {
     if (N.has(d, N.NATIVE)) { e.natives.items[e.native_of[d.slot]].needed = 1; }
 }
 
-# the name the host knows a native by: its file's path, a dot, and its own name
+# the name the host knows a native by: its file's path, a dot, and its own
+# name. a member has its type's name and a dot before its own
 fun qualified(e: *Emitter, n: *Node) View {
     var b: Buf = buf.init(e.a);
     buf.add(?b, e.p.modules.items[n.owner].path);
     buf.byte(?b, '.');
+    if (N.has(n, N.METHOD)) {
+        buf.add(?b, n.name2);
+        buf.byte(?b, '.');
+    }
     buf.add(?b, n.name);
     ret buf.view_of(?b);
 }

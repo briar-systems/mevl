@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking.** A native member is known to the host by its file, its type and its name: `fun buf.insert(...)` in `edit.mevl` is `edit.buf.insert`, where it was `edit.insert` and shared that name with a function `insert` beside it. A host that supplies a native member renames it. Two natives that would still share a name are reported as a problem (#15).
 - Images are version 2. One compiled by 0.1 is refused and must be built again.
 - `vm.drain` clears the last failure before it runs, as `vm.call` does.
 
