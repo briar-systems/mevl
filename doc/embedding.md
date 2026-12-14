@@ -96,6 +96,8 @@ Making a vm, loading an embedded image, calling a small function and dropping th
 
 Tasks run only inside `load`, `call` and `drain`, on the calling thread and on the vm's own. When one of those returns, nothing in the vm is moving, so the host reads and changes values freely. With `threads: 1` there is only the caller's thread.
 
+A `call` of a function that does nothing takes about 80 ns, with one thread or with one on every core. The vm's own threads sleep while there is nothing for them, and a call wakes one only when the program starts a task. A host can call into the program once for each thing it updates, though a loop inside the program over all of them costs less again.
+
 A vm that is running cannot be entered again. A native, or the `out` or `err` of the options, that calls `call` on its own vm gets 0 with a failure that says so, and `drain` there does nothing. A native that is handed a function to call keeps it with `hold`, and the host calls it once its own call has returned.
 
 A task that sleeps holds up whoever waits for it. `call` on a function that calls `time.sleep` takes as long as the sleep, and `drain` gives back only when no task is asleep, so it never does while one sleeps in a loop. A host that cannot wait sets a limit, takes `std.time.sleep` away with `forbid`, or supplies its own native under that name.

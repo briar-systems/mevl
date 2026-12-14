@@ -281,7 +281,7 @@ fun run(w: *Worker, t: *Task, r: *Value, count: u32, checked: bool) u8 {
         val st: u8 = settle(w, t, ?w.vm.image.funs[made.head.aux], ?r[1], count);
         if (st != 0) { ret st; }
     }
-    val started: *Task = sync.spawn(w.vm, ?w.local, made, ?r[1], count);
+    val started: *Task = sync.spawn(w, made, ?r[1], count);
     r[0] = V.obj(started::ptr);
     sync.ready(w.vm, started);
     ret 0;

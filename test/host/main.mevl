@@ -105,6 +105,29 @@ fun taken() num do
     ret pending.take()
 end
 
+# hand a number along a line of tasks, each adding its place, and give back
+# what reaches the end
+fun relay(length: num) num do
+    var first: @num   = []
+    var into:  @num   = first
+    var tasks: []task = []
+    for i in 1..length do
+        var out: @num = []
+        tasks.push(run pass(into, out, i))
+        into = out
+    end
+    first.send(0)
+    var sum: num = into.take()
+    for t in tasks do
+        t.wait()
+    end
+    ret sum
+end
+
+fun pass(from: @num, to: @num, step: num) do
+    to.send(from.take() + step)
+end
+
 fun doomed() do
     fail "lost"
 end

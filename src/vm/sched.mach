@@ -14,6 +14,7 @@ use mevl.vm.state.Worker;
 use mevl.vm.sync;
 use std.chrono.time;
 use std.sync.condition;
+use std.sync.condition.Condition;
 use std.sync.mutex;
 use std.types.bool.bool;
 
@@ -33,8 +34,11 @@ pub fun worker(vm: *Vm) *Worker {
 }
 
 # wait for something to change, at most until the soonest sleeper is due or the
-# host call's time is up. the caller holds the vm's lock
-fun idle(vm: *Vm) {
+# host call's time is up. the caller holds the vm's lock, and host says whether
+# this is the host's thread
+fun idle(vm: *Vm, host: bool) {
+    var on: *Condition = ?vm.work;
+    if (host) { on = ?vm.home; }
     var at: i64 = 0;
     if (vm.cut == 0 && vm.limit != 0) {
         # the call's time may be up, which the loop that called this sees to
@@ -43,10 +47,10 @@ fun idle(vm: *Vm) {
     }
     if (vm.sleepers != nil && (at == 0 || vm.sleepers.wake < at)) { at = vm.sleepers.wake; }
     if (at == 0) {
-        condition.wait(?vm.wake, ?vm.lock);
+        condition.wait(on, ?vm.lock);
         ret;
     }
-    condition.wait_until(?vm.wake, ?vm.lock, time.Instant{sec: at / 1000000000, nsec: at % 1000000000});
+    condition.wait_until(on, ?vm.lock, time.Instant{sec: at / 1000000000, nsec: at % 1000000000});
 }
 
 # take ready tasks and run them. the host's thread comes back when the main
@@ -74,13 +78,13 @@ fun work(w: *Worker, host: bool) {
             cnt;
         }
         if (!host && vm.active == 0) {
-            condition.wait(?vm.wake, ?vm.lock);
+            condition.wait(?vm.work, ?vm.lock);
             cnt;
         }
         if (vm.heap.due != 0) {
             if (vm.running == 0) {
                 gc.collect(vm);
-                condition.broadcast(?vm.wake);
+                sync.wake_all(?vm.wake);
             }
             or { condition.wait(?vm.wake, ?vm.lock); }
             cnt;
@@ -89,7 +93,7 @@ fun work(w: *Worker, host: bool) {
         val t: *Task = vm.first;
         if (t == nil) {
             if (host && vm.running == 0 && vm.away == 0 && vm.sleepers == nil) { brk; }
-            idle(vm);
+            idle(vm, host);
             cnt;
         }
         vm.first = t.next;
@@ -103,18 +107,19 @@ fun work(w: *Worker, host: bool) {
         var st: u8 = S.YIELD;
         if (t.stop == 0 && vm.cut == 0) { st = exec.run(w, t); }
         if (st == S.DONE || st == S.FAILED) {
-            sync.retire(vm, t);
+            sync.retire(vm, w, t);
             sync.finish(vm, t, S.ENDED);
         }
         or (st == S.YIELD) {
-            if (t.stop != 0 || vm.cut != 0) { sync.kill(vm, t); }
+            if (t.stop != 0 || vm.cut != 0) { sync.kill(vm, w, t); }
             or                              { sync.ready(vm, t); }
         }
         mutex.lock(?vm.lock);
         w.task     = nil;
         vm.running = vm.running - 1;
         # whoever waits for the workers to stop, or for the main task, looks again
-        if (vm.running == 0 || vm.heap.due != 0 || (vm.main != nil && vm.main.state >= S.ENDED)) { condition.broadcast(?vm.wake); }
+        if (vm.running == 0 || (vm.main != nil && vm.main.state >= S.ENDED)) { sync.wake_one(?vm.home); }
+        if (vm.running == 0 || vm.heap.due != 0)                             { sync.wake_all(?vm.wake); }
     }
     mutex.unlock(?vm.lock);
 }
@@ -153,13 +158,20 @@ pub fun drive(vm: *Vm, main: *Task, held: bool) bool {
         vm.cut      = 0;
         vm.deadline = 0;
     }
-    if (main != nil) { sync.ready_locked(vm, main); }
-    condition.broadcast(?vm.wake);
+    # the tasks already in line go first, on as many threads as will take them,
+    # and main goes last, to this thread when no other has it first
+    if (vm.first != nil) { sync.wake_all(?vm.work); }
+    # a task left asleep needs a thread to watch the clock for it, and the threads
+    # waiting for a call watch none, so one is handed the sleepers
+    or (vm.sleepers != nil) { sync.wake_one(?vm.work); }
+    if (main != nil)        { sync.line(vm, main); }
+    # a native waiting to step back in may now
+    sync.wake_all(?vm.wake);
     mutex.unlock(?vm.lock);
     work(here, 1);
     mutex.lock(?vm.lock);
     vm.active = 0;
-    for (vm.running > 0) { condition.wait(?vm.wake, ?vm.lock); }
+    for (vm.running > 0) { condition.wait(?vm.home, ?vm.lock); }
     fail.disclose(vm, 0);
     vm.main = nil;
     if (!held) { vm.busy = 0; }
@@ -197,7 +209,9 @@ pub fun leave(w: *Worker) {
     mutex.lock(?vm.lock);
     vm.running = vm.running - 1;
     vm.away    = vm.away + 1;
-    condition.broadcast(?vm.wake);
+    # one fewer is running, which the host and the collector may wait for
+    sync.wake_one(?vm.home);
+    sync.wake_all(?vm.wake);
     mutex.unlock(?vm.lock);
 }
 
@@ -210,8 +224,11 @@ pub fun enter(w: *Worker) {
     mutex.lock(?vm.lock);
     for ((vm.heap.due != 0 || vm.active == 0) && !vm.quit) {
         # with every other worker idle, the collection that is due falls to this one
-        if (vm.heap.due != 0 && vm.running == 0) { gc.collect(vm); }
-        or                                       { condition.wait(?vm.wake, ?vm.lock); }
+        if (vm.heap.due != 0 && vm.running == 0) {
+            gc.collect(vm);
+            sync.wake_all(?vm.wake);
+        }
+        or { condition.wait(?vm.wake, ?vm.lock); }
     }
     vm.away    = vm.away - 1;
     vm.running = vm.running + 1;
