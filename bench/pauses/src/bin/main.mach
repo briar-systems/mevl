@@ -1,0 +1,79 @@
+# how long a collection stops a program, at live heaps of three sizes, on one
+# thread and on every thread. run it from this folder, on a machine with
+# little else running: a gap the system makes counts as a pause here
+use A: std.allocator;
+use mevl.vm;
+use std.allocator.heap;
+use std.print;
+use std.runtime;
+use std.system.os;
+use std.types.error.err;
+use std.types.string.str;
+
+val SCRIPT: str = "script/pauses.mevl";
+val MB:     u64 = 1048576;
+
+# a vm with the script in it and a live heap of at least mb megabytes. the
+# bytes the last collection found in use are what is live
+fun ready(script: *vm.Vm, a: *A.Allocator, threads: u32, mb: u64) u1 {
+    vm.init(script, a, vm.Options{threads: threads});
+    if (!vm.load_source(script, SCRIPT)) {
+        print.printlnf("{}", vm.failure(script).data);
+        ret 0;
+    }
+    val grow: vm.Value = vm.get(script, "pauses", "grow");
+    val step: f64      = 100000.0;
+    if (!vm.call(script, grow, nil, step)) { ret 0; }
+    vm.collect(script);
+    # a cell's share of the heap, from the first step, gives how many more are needed
+    val each: f64 = script.heap.live::f64 / step;
+    val want: f64 = (mb * MB)::f64;
+    if (want > script.heap.live::f64) {
+        if (!vm.call(script, grow, nil, (want - script.heap.live::f64) / each)) { ret 0; }
+    }
+    vm.collect(script);
+    ret 1;
+}
+
+# measure one heap size on one thread count, and print a row
+fun measure(a: *A.Allocator, threads: u32, mb: u64, seconds: f64) u1 {
+    var script: vm.Vm;
+    if (!ready(?script, a, threads, mb)) { ret 0; }
+    var tasks: f64 = 1.0;
+    if (threads == 0) { tasks = os.cpu_count()::f64; }
+    # only the collections while the tasks make garbage count
+    val runs:  u64 = script.heap.runs;
+    val spent: i64 = script.heap.spent;
+    script.heap.worst = 0;
+    var gap: vm.Value = vm.NIL;
+    if (!vm.call(?script, vm.get(?script, "pauses", "churn_on"), ?gap, tasks, seconds)) {
+        print.printlnf("{}", vm.failure(?script).data);
+        ret 0;
+    }
+    val count: u64 = script.heap.runs - runs;
+    var mean:  f64 = 0.0;
+    if (count > 0) { mean = (script.heap.spent - spent)::f64 / count::f64 / 1000000.0; }
+    print.printlnf("{} MB live, {} tasks: {} collections, longest {} ms, mean {} ms, longest a task stood {} ms", script.heap.live / MB, tasks, count, script.heap.worst::f64 / 1000000.0, mean, vm.as_num(gap) * 1000.0);
+    vm.dnit(?script);
+    ret 1;
+}
+
+#[symbol("main")]
+fun main(argc: i64, argv: **u8) i64 {
+    var src: heap.Source;
+    var h:   heap.Heap;
+    var a:   A.Allocator;
+    heap.native_source(?src);
+    val begun: err[A.Error] = heap.init(?h, ?src, 0);
+    val made:  err[A.Error] = heap.allocator(?a, ?h);
+    if (sel begun.err || sel made.err) { ret 70; }
+    var threads: u32 = 1;
+    for {
+        if (!measure(?a, threads, 10, 5.0))    { ret 1; }
+        if (!measure(?a, threads, 100, 10.0))  { ret 1; }
+        if (!measure(?a, threads, 1024, 40.0)) { ret 1; }
+        if (threads == 0)                      { brk; }
+        threads = 0;
+    }
+    ret 0;
+}
