@@ -1,0 +1,7 @@
+# a do on the line after its fun is one problem, told of at the do, and the
+# function is still read
+fun add(a: num, b: num) num
+do
+    ret a + b
+end
+#! late_do.mevl:4:1: do sits on the same line as its fun

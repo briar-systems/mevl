@@ -73,7 +73,7 @@ pair      = name ":" expr
 args      = expr { "," expr }
 ```
 
-A function type's result must sit on the same line as its `)`. A `fun` with no block is supplied by the host. `or` on the line after the `end` of an `if` carries the `if` on. Anywhere else it is logic.
+A function type's result must sit on the same line as its `)`. A function's `do` sits on the line of its `fun`. A `fun` with no block is supplied by the host. `or` on the line after the `end` of an `if` carries the `if` on. Anywhere else it is logic.
 
 Operators, tightest first. All of them group left to right.
 
