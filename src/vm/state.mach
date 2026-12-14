@@ -217,6 +217,9 @@ pub rec Proto {
 
 pub def Output: fun(ptr, View);  # where text the vm writes goes: it is given the host's own pointer, and the text
 
+pub val CUT_LIMIT: i64 = 1;  # a host call was cut off because it ran past the vm's limit
+pub val CUT_HOST:  i64 = 2;  # a host call was cut off because the host interrupted it
+
 # a vm: one program, its heap, its threads and the tasks they run
 # ---
 # shared:      the host's allocator behind a lock, so that every thread can use it
@@ -239,6 +242,10 @@ pub def Output: fun(ptr, View);  # where text the vm writes goes: it is given th
 # running:     how many workers are running a task right now
 # away:        how many more are away in a native that waits on the outside world
 # active:      1 while a host call is under way. between calls no task runs
+# limit:       how many nanoseconds a host's load, call or drain may run. 0 is no limit
+# deadline:    when the one under way is cut off, as clock counts. 0 when it has no limit
+# cut:         why the one under way was cut off: CUT_LIMIT or CUT_HOST. 0 while it was
+#              not. every task that runs, is ready or sleeps ends while it is set
 # busy:        1 from the start of a host's load, call or drain until it gives back,
 #              the telling of failures included. a second one is refused meanwhile
 # quit:        1 once the vm is ending, which ends its threads
@@ -281,6 +288,9 @@ pub rec Vm {
     running:     u32;
     away:        u32;
     active:      i64;
+    limit:       i64;
+    deadline:    i64;
+    cut:         i64;
     busy:        bool;
     quit:        bool;
     main:        *Task;

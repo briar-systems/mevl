@@ -30,24 +30,47 @@ pub fun worker(vm: *Vm) *Worker {
     ret ?vm.workers[0];
 }
 
-# wait for something to change, at most until the soonest sleeper is due. the
-# caller holds the vm's lock
+# wait for something to change, at most until the soonest sleeper is due or the
+# host call's time is up. the caller holds the vm's lock
 fun idle(vm: *Vm) {
-    if (vm.sleepers == nil) {
+    var at: i64 = vm.deadline;
+    if (vm.sleepers != nil && (at == 0 || vm.sleepers.wake < at)) { at = vm.sleepers.wake; }
+    if (at == 0) {
         condition.wait(?vm.wake, ?vm.lock);
         ret;
     }
-    val at: i64 = vm.sleepers.wake;
     condition.wait_until(?vm.wake, ?vm.lock, time.Instant{sec: at / 1000000000, nsec: at % 1000000000});
 }
 
 # take ready tasks and run them. the host's thread comes back when the main
 # task has ended or nothing can run. any other thread comes back when the vm ends
 fun work(w: *Worker, host: bool) {
-    val vm: *Vm = w.vm;
+    val vm:    *Vm  = w.vm;
+    var swept: bool = 0;
     mutex.lock(?vm.lock);
     for (!vm.quit) {
+        # said before the host looks at its main task, which the cut may just have ended
+        if (vm.cut == 0 && sync.cut(vm)) {
+            vm.cut = S.CUT_LIMIT;
+            condition.broadcast(?vm.wake);
+        }
         if (host && vm.main != nil && vm.main.state >= S.ENDED) { brk; }
+        if (host && vm.cut != 0 && !swept) {
+            # a task that runs or is ready ends when a worker next has it. the host's
+            # thread sees to those that sleep, and to a main task parked on something
+            swept = 1;
+            for (vm.sleepers != nil) {
+                val asleep: *Task = vm.sleepers;
+                vm.sleepers = asleep.next;
+                sync.ready_locked(vm, asleep);
+            }
+            if (vm.main != nil) {
+                mutex.unlock(?vm.lock);
+                sync.stop(vm, vm.main);
+                mutex.lock(?vm.lock);
+            }
+            cnt;
+        }
         if (!host && vm.active == 0) {
             condition.wait(?vm.wake, ?vm.lock);
             cnt;
@@ -73,14 +96,14 @@ fun work(w: *Worker, host: bool) {
         w.task     = t;
         mutex.unlock(?vm.lock);
         var st: u8 = S.YIELD;
-        if (t.stop == 0) { st = exec.run(w, t); }
+        if (t.stop == 0 && !sync.cut(vm)) { st = exec.run(w, t); }
         if (st == S.DONE || st == S.FAILED) {
             sync.retire(vm, t);
             sync.finish(vm, t, S.ENDED);
         }
         or (st == S.YIELD) {
-            if (t.stop != 0) { sync.kill(vm, t); }
-            or               { sync.ready(vm, t); }
+            if (t.stop != 0 || sync.cut(vm)) { sync.kill(vm, t); }
+            or                               { sync.ready(vm, t); }
         }
         mutex.lock(?vm.lock);
         w.task     = nil;
@@ -116,15 +139,19 @@ pub fun entry() fun(*u8) {
 pub fun drive(vm: *Vm, main: *Task) bool {
     here = ?vm.workers[0];
     mutex.lock(?vm.lock);
-    vm.main   = main;
-    vm.active = 1;
-    vm.busy   = 1;
-    if (main != nil) { sync.ready_locked(vm, main); }
+    vm.main     = main;
+    vm.active   = 1;
+    vm.busy     = 1;
+    vm.cut      = 0;
+    vm.deadline = 0;
+    if (vm.limit != 0) { vm.deadline = sync.clock() + vm.limit; }
+    if (main != nil)   { sync.ready_locked(vm, main); }
     condition.broadcast(?vm.wake);
     mutex.unlock(?vm.lock);
     work(here, 1);
     mutex.lock(?vm.lock);
-    vm.active = 0;
+    vm.active   = 0;
+    vm.deadline = 0;
     for (vm.running > 0) { condition.wait(?vm.wake, ?vm.lock); }
     fail.disclose(vm, 0);
     vm.main = nil;

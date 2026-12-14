@@ -1,0 +1,37 @@
+use std.time
+
+var guard: rec = {}
+var turns: num
+
+fun spin() do
+    lock guard do
+        for do
+            var e: err = try do
+                for do
+                    turns = turns + 1
+                end
+            end
+        end
+    end
+end
+
+fun held() num do
+    lock guard do
+        ret 7
+    end
+end
+
+fun waits() do
+    var t: task = run spin()
+    t.wait()
+end
+
+fun naps() do
+    for do
+        time.sleep(0.001)
+    end
+end
+
+fun leave() do
+    run naps()
+end

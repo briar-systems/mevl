@@ -92,6 +92,15 @@ pub fun clock() i64 {
     ret now.ok.sec * 1000000000 + now.ok.nsec;
 }
 
+# whether the host call under way is being cut off: it was interrupted, or its
+# time is up. this only reads, so any thread may ask between instructions
+# ---
+# vm:  the vm the call is into
+# ret: 1 when every task is to end in place of running on
+pub fun cut(vm: *Vm) bool {
+    ret vm.cut != 0 || (vm.deadline != 0 && clock() >= vm.deadline);
+}
+
 # put a task in the line of tasks ready to run. the caller holds the vm's lock
 # ---
 # vm: the vm whose ready line the task joins

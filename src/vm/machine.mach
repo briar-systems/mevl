@@ -182,6 +182,24 @@ pub fun drop(vm: *Vm, v: Value) {
 
 val BUSY: str = "this vm is running, and cannot be called from inside one of its natives or outputs";
 
+# why the host call that just ended was cut off, for the host to read
+fun why_cut(vm: *Vm) str {
+    if (vm.cut == S.CUT_LIMIT) { ret "this was cut off: it ran past the vm's limit, and every task that could run was ended"; }
+    ret "this was cut off: the host interrupted it, and every task that could run was ended";
+}
+
+# cut off the host call that is under way, if one is. any thread may ask
+# ---
+# vm: the vm to interrupt. one that is not running is left alone
+pub fun interrupt(vm: *Vm) {
+    mutex.lock(?vm.lock);
+    if (vm.busy && vm.cut == 0) {
+        vm.cut = S.CUT_HOST;
+        condition.broadcast(?vm.wake);
+    }
+    mutex.unlock(?vm.lock);
+}
+
 # say why something asked of the vm was not done. gives 0
 fun refuse(vm: *Vm, why: str) bool {
     vm.failure = V.NIL;
@@ -235,7 +253,9 @@ fun run(vm: *Vm, made: *F.Fn, args: *Value, count: u32, checked: bool, out: *Val
         sync.retire(vm, t);
         ret 0;
     }
-    if (!sched.drive(vm, t)) { ret refuse(vm, "every task is waiting, so this call can never end"); }
+    val ended: bool = sched.drive(vm, t);
+    if (vm.cut != 0) { ret refuse(vm, why_cut(vm)); }
+    if (!ended)      { ret refuse(vm, "every task is waiting, so this call can never end"); }
     if (t.failed) {
         vm.failure = t.result;
         ret 0;
@@ -318,8 +338,13 @@ pub fun call(vm: *Vm, f: Value, args: *Value, count: u32, out: *Value) bool {
 # vm: the vm whose tasks run. one that holds no program, or is running
 #     already, is left alone
 pub fun drain(vm: *Vm) {
-    if (vm.busy)           { refuse(vm, BUSY); }
-    or (vm.globals != nil) { sched.drive(vm, nil); }
+    if (vm.busy) { refuse(vm, BUSY); }
+    or (vm.globals != nil) {
+        vm.failure = V.NIL;
+        vm.message = view.of("");
+        sched.drive(vm, nil);
+        if (vm.cut != 0) { refuse(vm, why_cut(vm)); }
+    }
 }
 
 # look a top-level name up by its file's path and its own name. gives the
