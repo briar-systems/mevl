@@ -57,6 +57,8 @@ pub fun init(vm: *Vm, a: *A.Allocator, threads: u32, out: S.Output, err: S.Outpu
     vm.lock       = mutex.make();
     vm.input      = buf.init(vm.a);
     vm.input_lock = mutex.make();
+    vm.work       = condition.make();
+    vm.home       = condition.make();
     vm.wake       = condition.make();
     vm.out        = out;
     vm.err        = err;
@@ -87,7 +89,7 @@ pub fun init(vm: *Vm, a: *A.Allocator, threads: u32, out: S.Output, err: S.Outpu
 pub fun dnit(vm: *Vm) {
     mutex.lock(?vm.lock);
     vm.quit = 1;
-    condition.broadcast(?vm.wake);
+    sync.stir(vm);
     mutex.unlock(?vm.lock);
     var i: u32 = 1;
     for (i < vm.nworkers) {
@@ -192,7 +194,7 @@ pub fun interrupt(vm: *Vm) {
     if (vm.busy) {
         var none: i64 = 0;
         atomic.cas(?vm.cut, ?none, S.CUT_HOST);
-        condition.broadcast(?vm.wake);
+        sync.stir(vm);
     }
     mutex.unlock(?vm.lock);
 }

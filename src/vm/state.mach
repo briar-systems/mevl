@@ -235,8 +235,12 @@ pub val CUT_HOST:  i64 = 2;  # a host call was cut off because the host interrup
 # natives:     the natives the host supplied
 # workers:     one for each thread. the first is the host's own
 # nworkers:    how many workers there are
-# lock:        guards wake, first, last, sleepers, running, away, active and quit
-# wake:        what a thread waits on until there may be something for it to do
+# lock:        guards first, last, sleepers, running, away, active and quit, and
+#              is held to wait on work, home and wake
+# work:        what a worker other than the host's waits on while it has no task
+# home:        what the host's thread waits on in a host call: for a task, for
+#              main to end, or for the other workers to stop
+# wake:        what a thread waits on for the collector: to run it, or to see it done
 # first:       the tasks ready to run, oldest first, linked by next
 # last:        the newest of the tasks ready to run, nil when there is none
 # sleepers:    the tasks asleep, soonest first, linked by next
@@ -285,6 +289,8 @@ pub rec Vm {
     workers:     *Worker;
     nworkers:    u32;
     lock:        Mutex;
+    work:        Condition;
+    home:        Condition;
     wake:        Condition;
     first:       *Task;
     last:        *Task;
