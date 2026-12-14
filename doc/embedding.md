@@ -81,6 +81,8 @@ Tasks run only inside `load`, `call` and `drain`, on the calling thread and on t
 
 A vm that is running cannot be entered again. A native, or the `out` or `err` of the options, that calls `call` on its own vm gets 0 with a failure that says so, and `drain` there does nothing. A native that is handed a function to call keeps it with `hold`, and the host calls it once its own call has returned.
 
+A task that sleeps holds up whoever waits for it. `call` on a function that calls `time.sleep` takes as long as the sleep, and `drain` gives back only when no task is asleep, so it never does while one sleeps in a loop. A host that cannot wait takes `std.time.sleep` away with `forbid`, or supplies its own native under that name.
+
 ## Sandboxing
 
 A program reaches the outside world only through natives, and every native has a name. A host decides what a program may do by what it supplies.
