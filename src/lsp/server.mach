@@ -147,3 +147,4 @@ fun closed(c: *Call) {
 
 fwd session.Server;
 fwd session.init;
+fwd session.share;

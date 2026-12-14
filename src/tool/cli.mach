@@ -22,7 +22,6 @@ use fs: std.filesystem;
 use std.io.error.Error;
 use std.io.writer;
 use std.memory;
-use std.system.os;
 use std.types.bool.bool;
 use std.types.error.err;
 use std.types.result.res;
@@ -301,35 +300,7 @@ fun show(asked: *Asked) i64 {
 
 # the lsp command: serve an editor until it leaves
 fun serve(asked: *Asked) i64 {
-    # an editor names its files from the root down with / between their parts, and
-    # what the server finds in a shared folder must be named the same way
-    var i: u64 = 0;
-    for (i < asked.shared.len) {
-        asked.shared.items[i] = rooted(asked.a, asked.shared.items[i]);
-        i                     = i + 1;
-    }
     ret stdio.serve(asked.a, asked.shared);
-}
-
-# a folder's name from the root down, with / between its parts
-fun rooted(a: *A.Allocator, dir: View) View {
-    var b:     Buf  = buf.init(a);
-    val drive: bool = dir.len > 1 && dir.data[1] == ':';
-    if (dir.len > 0 && dir.data[0] != '/' && dir.data[0] != '\\' && !drive) {
-        var here: [4096]u8;
-        val n:    i64 = os.getcwd(?here[0], 4096);
-        if (n > 0) {
-            buf.add(?b, View{data: ?here[0], len: n::u64});
-            buf.byte(?b, '/');
-        }
-    }
-    buf.add(?b, dir);
-    var i: u64 = 0;
-    for (i < b.len) {
-        if (b.items[i] == '\\') { b.items[i] = '/'; }
-        i = i + 1;
-    }
-    ret buf.view_of(?b);
 }
 
 fun version(asked: *Asked) i64 {

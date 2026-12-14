@@ -3,6 +3,7 @@
 use mevl.build;
 use mevl.core.buf;
 use mevl.core.buf.Buf;
+use mevl.core.list;
 use mevl.core.list.List;
 use mevl.core.mem;
 use mevl.core.view;
@@ -37,8 +38,8 @@ pub val DEEPEST: u32 = 16;  # how many folders up from a file its folder of use 
 # scratch: lives for one message, and holds all that is worked out to answer it
 # docs:    the files the editor has open
 # root:    the folder the editor has open, or empty
-# shared:  folders a use path is looked up in before a file's own, set when the
-#          server is started: where a host's own files are kept
+# shared:  folders a use path is looked up in before a file's own, where a
+#          host's own files are kept. share adds one
 # out:     where the messages to the editor gather. handle sets it for each
 #          message it takes
 # closing: shutdown was asked for
@@ -74,7 +75,18 @@ pub rec Call {
 # a:       lives as long as the server, and holds the open files
 # scratch: lives for one message. the caller empties it between messages
 pub fun init(s: *Server, a: *A.Allocator, scratch: *A.Allocator) {
-    @s = Server{a: a, scratch: scratch, docs: docs.init(a)};
+    @s = Server{a: a, scratch: scratch, docs: docs.init(a), shared: list.init[View](a)};
+}
+
+# name a folder use paths are also looked up in, after those named before it
+# ---
+# s:   the server
+# dir: the folder as it was written. it is kept in the one spelling a file's
+#      name has, so what is found in it is the file the editor has open
+pub fun share(s: *Server, dir: View) {
+    var name: Buf = buf.init(s.a);
+    docs.whole(?name, dir);
+    list.push[View](?s.shared, buf.view_of(?name));
 }
 
 # add a message to what goes to the editor, under the header that gives its

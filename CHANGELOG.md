@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- The language server knows a file by one spelling of its name, so a file in a `--use` folder is the one the editor has open when the two were written differently: a drive letter in another case, or a folder given as `./decl` (#39).
+
 ## [0.3.0] - 2026-12-14
 
 ### Added
