@@ -7,6 +7,7 @@ use mevl.core.mem;
 use mevl.core.view;
 use mevl.front.diag;
 use mevl.front.diag.Diags;
+use mevl.front.program.Resolver;
 use mevl.front.program.Source;
 use F: mevl.image.format;
 use mevl.lsp.stdio;
@@ -165,7 +166,7 @@ fun image(asked: *Asked, out: *View) bool {
         @out = View{data: words::*u8, len: from.text.len};
         ret 1;
     }
-    if (build.file(asked.a, view.of(asked.file), asked.level, out, ?said)) { ret 1; }
+    if (build.file(asked.a, view.of(asked.file), Resolver{}, asked.level, out, ?said)) { ret 1; }
     put(fs.STDERR, said);
     ret 0;
 }

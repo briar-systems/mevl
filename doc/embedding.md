@@ -34,12 +34,13 @@ version = "^0.1.0"
 | `load(vm, image)` | takes in a compiled image and runs the top-level code of its files |
 | `load_image(vm, name)` | the same from a compiled file. Source is refused |
 | `load_source(vm, name)` | compiles a source file and loads the result. A compiled file is refused |
+| `load_text(vm, name, text)` | the same for source the host holds in memory, and reads no disk |
 | `failure(vm)` | why the last `load`, `call` or `set` did not go through, as text |
 | `thrown(vm)` | the `err` record a failed call threw, or `nil` |
 | `limit(vm, seconds)` | sets how long a `load`, `call` or `drain` may run from now on |
 | `interrupt(vm)` | cuts off the one under way, from any thread |
 
-`Options` has six fields, and all of them can be left out.
+`Options` has seven fields, and all of them can be left out.
 
 | Field | Means |
 |---|---|
@@ -48,6 +49,7 @@ version = "^0.1.0"
 | `ctx` | the host's own pointer. `out` and `err` are given it, and a native reads it with `host(c)` |
 | `careful` | 1 runs every instruction the long way, to test the vm against itself |
 | `limit` | how many seconds a `load`, `call` or `drain` may run before it is cut off. 0 is no limit |
+| `find` | the host's own files, asked for each file a program loaded from source uses |
 
 The rules a host keeps:
 
@@ -85,6 +87,25 @@ Tasks run only inside `load`, `call` and `drain`, on the calling thread and on t
 A vm that is running cannot be entered again. A native, or the `out` or `err` of the options, that calls `call` on its own vm gets 0 with a failure that says so, and `drain` there does nothing. A native that is handed a function to call keeps it with `hold`, and the host calls it once its own call has returned.
 
 A task that sleeps holds up whoever waits for it. `call` on a function that calls `time.sleep` takes as long as the sleep, and `drain` gives back only when no task is asleep, so it never does while one sleeps in a loop. A host that cannot wait sets a limit, takes `std.time.sleep` away with `forbid`, or supplies its own native under that name.
+
+## The host's own files
+
+A host can hold source itself: a library it carries inside it, or text it was handed from an archive or over a wire.
+
+```mach
+fun find(ctx: ptr, path: View, text: *View) u1 {
+    if (!view.is(path, "game.api")) { ret 0; }
+    @text = View{data: ?API[0], len: $length_of(API)};
+    ret 1;
+}
+
+vm.init(?script, ?allocator, vm.Options{find: find});
+vm.load_text(?script, "mods.intro", source);
+```
+
+`find` is asked for each file a program uses, by the path its `use` wrote, after `std` and before anything else. It sets the text and gives 1, or gives 0. The text must last until the load gives back, and a mistake in it is reported under the path as a file's name, `game/api.mevl`.
+
+`load_text` compiles text the host holds. `name` is the use path the text goes by: `get` finds its top-level names under it. It never reads the disk, so a program loaded with it reaches `std`, what `find` gives it, and nothing else. `load_source` asks `find` too, and then looks beside the program's first file.
 
 ## A program that does not stop
 
@@ -234,4 +255,4 @@ An image is read where it lies. Nothing is copied or patched, so it can sit in r
 
 An image lists the natives its program names, and a host that lacks one refuses it. It is otherwise trusted: `load` and `load_image` check that it is an image of this version, not that its instructions are sound. Load only images you built.
 
-Source is the other way round. `load_source` puts a file through the compiler, which lets a program do only what the language allows, so it is the one to use for files the host did not write, such as mods. No function looks at a file to decide which it is: `load_source` refuses a compiled file without running any of it, and `load_image` refuses source.
+Source is the other way round. `load_source` puts a file through the compiler, which lets a program do only what the language allows, so it and `load_text` are the ones to use for source the host did not write, such as mods. No function looks at a file to decide which it is: `load_source` and `load_text` refuse compiled bytes without running any of them, and `load_image` refuses source.

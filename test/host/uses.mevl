@@ -1,0 +1,5 @@
+use lib.help
+
+fun go(n: num) num do
+    ret help.twice(n) + 1
+end
