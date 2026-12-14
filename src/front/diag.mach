@@ -1,0 +1,64 @@
+# problems found in source, kept as data. nothing here prints
+use A: std.allocator;
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.list;
+use mevl.core.list.List;
+use std.types.string.str;
+use std.types.view.View;
+
+# one problem found in source
+# ---
+# file:    the name to show for the file it is in
+# text:    the whole text of that file
+# start:   byte offset where the problem starts
+# end:     byte offset just past where it ends
+# message: what is wrong, in words
+pub rec Diag {
+    file:    View;
+    text:    View;
+    start:   u32;
+    end:     u32;
+    message: View;
+}
+
+# the problems found so far, and the file new ones belong to
+# ---
+# a:     allocator the messages and the list are made from
+# file:  the name to show for the file new problems belong to
+# text:  the whole text of that file
+# items: the problems, in the order they were found
+pub rec Diags {
+    a:     *A.Allocator;
+    file:  View;
+    text:  View;
+    items: List[Diag];
+}
+
+# an empty list of problems
+# ---
+# a:   allocator the messages and the list are made from
+# ret: the list, with no file set yet
+pub fun init(a: *A.Allocator) Diags {
+    var d: Diags;
+    d.a     = a;
+    d.items = list.init[Diag](a);
+    ret d;
+}
+
+# record a problem over a byte span of the file new problems belong to
+# ---
+# d:     the list to add to, whose file and text the problem takes
+# start: byte offset where the problem starts
+# end:   byte offset just past where it ends
+# va:    the parts of the message, joined in order: str text, View and u64 counts
+pub fun add(d: *Diags, start: u32, end: u32, va: ...) {
+    var b: Buf = buf.init(d.a);
+    $each part in va {
+        $if ($type_of(part) == str)  { buf.text(?b, part); }
+        $or ($type_of(part) == View) { buf.add(?b, part); }
+        $or ($type_of(part) == u64)  { buf.uint(?b, part); }
+        $or                          { $error("diag.add takes text, views and u64 counts"); }
+    }
+    list.push[Diag](?d.items, Diag{file: d.file, text: d.text, start: start, end: end, message: buf.view_of(?b)});
+}

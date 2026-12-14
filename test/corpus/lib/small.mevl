@@ -1,0 +1,8 @@
+# small functions for another file to call
+fun half(n: num) num do
+    ret n / 2
+end
+
+fun first(xs: []any) any do
+    ret xs[1]
+end

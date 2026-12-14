@@ -1,0 +1,10 @@
+# clocks
+
+# seconds since the start of 1970
+fun now() num
+
+# seconds on a clock that only runs forward, for measuring how long something took
+fun clock() num
+
+# pause this task
+fun sleep(seconds: num)

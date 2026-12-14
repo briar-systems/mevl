@@ -1,0 +1,195 @@
+# the front end, held to what an editor needs: whatever the text, checking and
+# laying it out must come back, and the layout must hold the same tokens
+use A: std.allocator;
+use mevl.build;
+use mevl.core.list;
+use mevl.core.list.List;
+use mevl.core.mem;
+use mevl.core.view;
+use mevl.front.diag;
+use mevl.front.diag.Diags;
+use mevl.front.lexer;
+use mevl.front.lexer.Lexed;
+use mevl.front.program.Source;
+use T: mevl.front.token;
+use mevl.front.token.Token;
+use mevl.tool.format;
+use std.allocator.arena;
+use std.allocator.heap;
+use fs: std.filesystem;
+use std.io.writer;
+use std.memory;
+use std.types.bool.bool;
+use std.types.error.err;
+use std.types.string.str;
+use std.types.view.View;
+
+#[testing]
+val DIR: str = "test/corpus";
+
+# how far apart the cuts of a file are at the least. the step is odd so that
+# cuts land in every part of a line
+#[testing]
+val STEP: u64 = 11;
+# how many cuts a long file gets
+#[testing]
+val CUTS: u64 = 150;
+
+# the next token that is not a line's end, and whether a line ended before it
+#[testing]
+fun next(x: *Lexed, i: *u64, broke: *bool) Token {
+    @broke = 0;
+    for (x.tokens.items[@i].kind == T.NEWLINE) {
+        @broke = 1;
+        @i     = @i + 1;
+    }
+    @i = @i + 1;
+    ret x.tokens.items[@i - 1];
+}
+
+# a token's text without the spaces a comment may end in
+#[testing]
+fun trimmed(v: View) View {
+    var n: u64 = v.len;
+    for (n > 0 && (v.data[n - 1] == ' ' || v.data[n - 1] == '\t' || v.data[n - 1] == '\r')) { n = n - 1; }
+    ret View{data: v.data, len: n};
+}
+
+# whether two texts are the same tokens on the same lines: laying a text out
+# moves spaces and empty lines, and nothing else
+#[testing]
+fun same(a: *A.Allocator, one: View, two: View) bool {
+    var diags: Diags = diag.init(a);
+    var x:     Lexed = lexer.lex(a, one, ?diags);
+    var y:     Lexed = lexer.lex(a, two, ?diags);
+    var i:     u64   = 0;
+    var j:     u64   = 0;
+    for {
+        var sb:    bool;
+        var tb:    bool;
+        val first: bool  = i == 0;
+        val s:     Token = next(?x, ?i, ?sb);
+        val t:     Token = next(?y, ?j, ?tb);
+        if (s.kind != t.kind)                                                                         { ret 0; }
+        if (s.kind == T.EOF)                                                                          { ret 1; }
+        if (!view.eq(trimmed(view.cut(one, s.start, s.end)), trimmed(view.cut(two, t.start, t.end)))) { ret 0; }
+        if (!first && sb != tb)                                                                       { ret 0; }
+    }
+    ret 1;
+}
+
+# write a text to stderr
+#[testing]
+fun say(v: View) {
+    var w:     writer.Writer          = fs.writer(fs.STDERR);
+    val wrote: err[writer.WriteError] = writer.write_all(?w, v.data, v.len);
+}
+
+# check a text and lay it out. gives 1 when the layout holds the same tokens and
+# laying it out again changes nothing. the arena is reset afterward
+#[testing]
+fun survive(ar: *arena.Arena, a: *A.Allocator, text: View) bool {
+    var diags: Diags       = diag.init(a);
+    var files: build.Files = build.Files{a: a, root: view.of(DIR)};
+    build.check(?files, view.of("broken"), Source{file: view.of("broken.mevl"), text: text}, ?diags);
+    val laid: View = format.format(a, text);
+    val kept: bool = same(a, text, laid) && view.eq(format.format(a, laid), laid);
+    arena.reset(ar);
+    ret kept;
+}
+
+# whether a text survives being cut short at a place, and having the rest of
+# the line from that place taken out
+#[testing]
+fun cut(ar: *arena.Arena, a: *A.Allocator, text: View, scratch: *u8, at: u64) bool {
+    if (!survive(ar, a, View{data: text.data, len: at})) { ret 0; }
+    var end: u64 = at;
+    for (end < text.len && text.data[end] != '\n') { end = end + 1; }
+    memory.raw_copy(scratch, text.data, at);
+    memory.raw_copy(?scratch[at], ?text.data[end], text.len - end);
+    ret survive(ar, a, View{data: scratch, len: at + text.len - end});
+}
+
+# every file of the corpus survives, cut at places all along it
+test front__broken {
+    var src: heap.Source;
+    var h:   heap.Heap;
+    var a:   A.Allocator;
+    var ar:  arena.Arena;
+    var sa:  A.Allocator;
+    heap.native_source(?src);
+    val begun:  err[A.Error] = heap.init(?h, ?src, 0);
+    val made:   err[A.Error] = heap.allocator(?a, ?h);
+    val opened: err[A.Error] = arena.init(?ar, ?a, 1 << 20);
+    val wired:  err[A.Error] = arena.allocator(?sa, ?ar);
+    var all:    List[View]   = list.init[View](?a);
+    build.under(?a, view.of(DIR), 0, ?all);
+    if (all.len == 0) { ret 98; }
+    var i: u64 = 0;
+    for (i < all.len) {
+        var from: Source;
+        if (!build.read(?a, all.items[i], ?from)) { ret 97; }
+        val scratch: *u8 = mem.make[u8](?a, from.text.len + 1);
+        var step:    u64 = (from.text.len / CUTS) | 1;
+        if (step < STEP) { step = STEP; }
+        var at: u64 = 0;
+        for (at <= from.text.len) {
+            if (!cut(?ar, ?sa, from.text, scratch, at)) {
+                say(all.items[i]);
+                ret 1;
+            }
+            at = at + step;
+        }
+        i = i + 1;
+    }
+    ret 0;
+}
+
+# the layout is the one this repo's own files are written in
+test front__layout {
+    var src: heap.Source;
+    var h:   heap.Heap;
+    var a:   A.Allocator;
+    heap.native_source(?src);
+    val begun: err[A.Error] = heap.init(?h, ?src, 0);
+    val made:  err[A.Error] = heap.allocator(?a, ?h);
+    var all:   List[View]   = list.init[View](?a);
+    build.under(?a, view.of("."), 0, ?all);
+    if (all.len == 0) { ret 98; }
+    var off: i32 = 0;
+    var i:   u64 = 0;
+    for (i < all.len) {
+        var from: Source;
+        if (!build.read(?a, all.items[i], ?from)) { ret 97; }
+        if (!view.eq(format.format(?a, from.text), from.text)) {
+            say(all.items[i]);
+            say(view.of("\n"));
+            off = 1;
+        }
+        i = i + 1;
+    }
+    ret off;
+}
+
+# the sketch of the language at the root of the repo is a program with no problems
+test front__sketch {
+    var src: heap.Source;
+    var h:   heap.Heap;
+    var a:   A.Allocator;
+    heap.native_source(?src);
+    val begun: err[A.Error] = heap.init(?h, ?src, 0);
+    val made:  err[A.Error] = heap.allocator(?a, ?h);
+    var from:  Source;
+    if (!build.read(?a, view.of("syntax.mevl"), ?from)) { ret 99; }
+    var diags: Diags       = diag.init(?a);
+    var files: build.Files = build.Files{a: ?a, root: view.of("test/sketch")};
+    build.check(?files, view.of("syntax"), from, ?diags);
+    var i: u64 = 0;
+    for (i < diags.items.len) {
+        say(diags.items.items[i].message);
+        say(view.of("\n"));
+        i = i + 1;
+    }
+    if (diags.items.len > 0) { ret 1; }
+    ret 0;
+}

@@ -1,0 +1,161 @@
+use std.console
+
+var p: rec = { x: 1, y: 2 }
+console.print(p)          #> {x: 1, y: 2}
+console.print(p.x + p.y)  #> 3
+p.z = 3
+p.x = nil
+console.print(p)       #> {y: 2, z: 3}
+console.print(p.x)     #> nil
+console.print(p["y"])  #> 2
+p["w"]  = "four"
+p[5]    = "five"
+p[true] = "yes"
+console.print(p[5])     #> five
+console.print(p[true])  #> yes
+console.print(p)        #> {y: 2, z: 3, w: "four", 5: "five", true: "yes"}
+p.y = nil
+p.y = 9
+console.print(p.y)  #> 9
+
+var empty: rec = {}
+console.print(empty)           #> {}
+console.print(empty.anything)  #> nil
+
+for v in { a: 1, b: 2 } do
+    console.write("{v}.")
+end
+console.print("")  #> 1.2.
+for k, v in { a: 1, b: 2 } do
+    console.write("{k}={v}.")
+end
+console.print("")  #> a=1.b=2.
+
+var big: rec = {}
+for i in 1..200 do
+    big[i] = i * i
+end
+console.print(big[200])  #> 40000
+var count: num = 0
+for k, v in big do
+    count = count + 1
+end
+console.print(count)  #> 200
+for i in 1..200 do
+    if i % 2 == 0 do
+        big[i] = nil
+    end
+end
+count = 0
+for k in big do
+    count = count + 1
+end
+console.print(count)   #> 100
+console.print(big[7])  #> 49
+console.print(big[8])  #> nil
+
+def point as {
+    x:     num = 0
+    y:     num = 0
+    label: str
+}
+
+fun point.length2() num do
+    ret this.x * this.x + this.y * this.y
+end
+
+fun point.move(dx: num, dy: num = 0) do
+    this.x = this.x + dx
+    this.y = this.y + dy
+end
+
+var a: point = point{ x: 3, y: 4 }
+console.print(a)            #> point{x: 3, y: 4, label: ""}
+console.print(a.length2())  #> 25
+a.move(1)
+a.move(0, 2)
+console.print(a.x)  #> 4
+console.print(a.y)  #> 6
+a.label = "here"
+console.print(a.label)  #> here
+var b: point = point{}
+console.print(b.x)  #> 0
+
+def line as {
+    from: point
+    to:   point
+}
+var l: line = line{ from: a, to: point{ x: 10 } }
+console.print(l.to.x - l.from.x)  #> 6
+l.to.move(5)
+console.print(l.to.x)  #> 15
+
+def id as num
+var who: id = 7
+console.print(who + 1)  #> 8
+
+console.print(a is point)  #> true
+console.print(p is point)  #> false
+console.print(p is rec)    #> true
+console.print(a is rec)    #> false
+var loose: any = a
+console.print(loose is point)      #> true
+console.print((loose as point).x)  #> 4
+console.print(loose as line)       #> nil
+console.print(loose.x)             #> 4
+console.print(loose.length2())     #> 52
+loose.x = 1
+console.print(a.x)  #> 1
+
+# a default is a value the type holds. an array or a record is each record's own
+def crate as {
+    label:  str   = "crate"
+    weight: num   = -1.5
+    shut:   bool  = true
+    items:  []str = []
+    notes:  rec   = {}
+    owner:  str
+}
+var first:  crate = crate{}
+var second: crate = crate{ label: nil, weight: 2 }
+console.print(first)   #> crate{label: "crate", weight: -1.5, shut: true, items: [], notes: {}, owner: ""}
+console.print(second)  #> crate{label: nil, weight: 2, shut: true, items: [], notes: {}, owner: ""}
+first.items.push("nail")
+first.notes.seen = 1
+console.print(first.items.len + second.items.len)  #> 1
+console.print(second.notes.seen)                   #> nil
+
+# an array or a record can be written out in full, and a name in capitals is
+# read as it stands when the record is made
+var HEAVY: str = "heavy"
+def cargo as {
+    tags:  []str   = ["wood", HEAVY]
+    sizes: [][]num = [[1, 2], []]
+    spot:  rec     = { x: 1, at: { deck: 2 } }
+    kind:  str     = HEAVY
+}
+var one: cargo = cargo{}
+var two: cargo = cargo{}
+console.print(one)  #> cargo{tags: ["wood", "heavy"], sizes: [[1, 2], []], spot: {x: 1, at: {deck: 2}}, kind: "heavy"}
+one.tags.push("wet")
+one.sizes[1].push(3)
+one.spot.at.deck = 9
+console.print(two)  #> cargo{tags: ["wood", "heavy"], sizes: [[1, 2], []], spot: {x: 1, at: {deck: 2}}, kind: "heavy"}
+
+var holder: rec = { double: fun(n: num) num do
+    ret n * 2
+end }
+console.print(holder.double(4))  #> 8
+
+var same: rec = p
+same.shared = 1
+console.print(p.shared)   #> 1
+console.print(p == same)  #> true
+console.print({} == {})   #> false
+
+var box: rec = { inner: { a: 1, b: 2 } }
+console.print("{box.inner.a} and {box.inner.b}")  #> 1 and 2
+fun three(a: num, b: num, c: num) num do
+    ret a * 100 + b * 10 + c
+end
+console.print(three(box.inner.a, box.inner.b, box.inner.a + box.inner.b))  #> 123

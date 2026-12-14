@@ -1,0 +1,339 @@
+# the layout of an image: one block of bytes holding a compiled program.
+# everything in it is found by offset from its start, so it holds no pointers
+# and runs from wherever it sits, read-only memory included.
+# the compiler writes this layout and the vm reads it. neither knows the other.
+# open checks that an image is whole and of this version. past that it is trusted:
+# only run images this compiler wrote
+use std.types.bool.bool;
+
+pub val MAGIC:   u32 = 0x4c56454d;  # "MEVL" read as a little-endian number
+pub val VERSION: u32 = 1;           # the version of this layout, which an image must carry to be opened
+
+pub val NONE: u32 = 0xffffffff;  # no type, where a type index is expected
+
+# a run of records in an image
+# ---
+# at:    where it starts, counted in bytes from the image's start
+# count: how many records it holds
+pub rec Span {
+    at:    u32;
+    count: u32;
+}
+
+# the first bytes of an image: what it is, and where each of its sections lies
+# ---
+# magic:   MAGIC
+# version: VERSION
+# size:    the whole image in bytes
+# globals: how many globals the program has
+# err:     the type of the built-in err record, as a type index. it and the
+#          three after it are the types the vm makes values of on its own
+# num:     the type num, as a type index
+# str:     the type str, as a type index
+# any:     the type any, as a type index
+# nums:    the program's numbers, an f64 each
+# strs:    a u32 for each text: the offset of its Str from the image's start
+# text:    bytes: the Str objects themselves
+# types:   a TypeRec for each type
+# links:   u32 words: the lists that types and modules point into
+# funs:    a FunRec for each function
+# code:    u32 instructions, those of every function
+# lines:   the LineRecs of every function
+# inlines: an InlineRec for each call the optimizer replaced
+# natives: a NativeRec for each function the host supplies
+# modules: a ModuleRec for each file, in the order they run
+# values:  one Fn object per function, for a function used as a value
+pub rec Header {
+    magic:   u32;
+    version: u32;
+    size:    u32;
+    globals: u32;
+    err:     u32;
+    num:     u32;
+    str:     u32;
+    any:     u32;
+    nums:    Span;
+    strs:    Span;
+    text:    Span;
+    types:   Span;
+    links:   Span;
+    funs:    Span;
+    code:    Span;
+    lines:   Span;
+    inlines: Span;
+    natives: Span;
+    modules: Span;
+    values:  Span;
+}
+
+# what a type is, in TypeRec.kind
+pub val T_NUM:    u8 = 1;
+pub val T_STR:    u8 = 2;
+pub val T_BOOL:   u8 = 3;
+pub val T_ANY:    u8 = 4;
+pub val T_REC:    u8 = 5;
+pub val T_TASK:   u8 = 6;
+pub val T_ARRAY:  u8 = 7;
+pub val T_CHAN:   u8 = 8;
+pub val T_FUN:    u8 = 9;
+pub val T_STRICT: u8 = 10;
+pub val T_NEVER:  u8 = 11;  # a type no value has
+
+pub val D_NIL:    u32 = 0;  # a default that is nil, as a field with none is
+pub val D_NUM:    u32 = 1;  # a default that is a number: above the kind, its index in nums
+pub val D_STR:    u32 = 2;  # a default that is a text: above the kind, its index in strs
+pub val D_BOOL:   u32 = 3;  # a default that is true or false: above the kind, 1 or 0
+pub val D_ARRAY:  u32 = 4;  # a default that is a new array: above the kind, where in links its item type, its count and a default for each item are
+pub val D_REC:    u32 = 5;  # a default that is a new plain record: above the kind, where in links its count and a key's text and a default for each pair are
+pub val D_GLOBAL: u32 = 6;  # a default that is a top-level variable as it stands: above the kind, its slot
+pub val D_BITS:   u32 = 3;  # how many low bits of a default say its kind
+
+# one type of the program
+# ---
+# kind:     what the type is: one of T_NUM to T_NEVER
+# spare:    not used
+# elem:     an array's or channel's item type, a function's result, or NONE
+# name:     a strict record's name, as a text index
+# count:    how many parameters a function has, or fields a strict record
+# links:    where its list starts in links. a function's is its parameter types. a strict
+#           record's is its field names, then its field types, then a name and a function
+#           for each member
+# members:  how many members a strict record has
+# defaults: where a strict record's defaults start in links, one for each field: a kind
+#           from D_NIL to D_GLOBAL in the low D_BITS bits, and what it names above them.
+#           NONE when no field has one
+pub rec TypeRec {
+    kind:     u8;
+    spare:    [3]u8;
+    elem:     u32;
+    name:     u32;
+    count:    u32;
+    links:    u32;
+    members:  u32;
+    defaults: u32;
+}
+
+# one function of the program, a file's top-level code included
+# ---
+# code:    where its instructions start in code, counted in instructions
+# ncode:   how many instructions it has
+# lines:   where its LineRecs start in lines
+# nlines:  how many LineRecs it has
+# name:    its name, as a text index
+# module:  the file it was written in, as an index into modules
+# type:    its type as a type index. NONE for a file's top-level code
+# nregs:   how many registers it needs
+# nparams: how many of its registers are its parameters, which come first
+# ncells:  how many cells it is closed over
+pub rec FunRec {
+    code:    u32;
+    ncode:   u32;
+    lines:   u32;
+    nlines:  u32;
+    name:    u32;
+    module:  u32;
+    type:    u32;
+    nregs:   u16;
+    nparams: u8;
+    ncells:  u8;
+}
+
+# a place in the code where the line changes: from instruction pc on, the code
+# comes from this line
+# ---
+# pc:     the first instruction the line holds for, as an index into code
+# line:   the line of the source
+# inline: when the code was written in another function and put here in place of a
+#         call to it: that call's InlineRec, counted from 1. else 0
+pub rec LineRec {
+    pc:     u32;
+    line:   u32;
+    inline: u32;
+}
+
+# a call the optimizer replaced with the called function's own code. a failure
+# in that code is told as it would be had the call been made
+# ---
+# fn:    the function that was called
+# line:  the line of the call
+# outer: the InlineRec of the call this call's own code was put in place of,
+#        counted from 1. else 0
+pub rec InlineRec {
+    fn:    u32;
+    line:  u32;
+    outer: u32;
+}
+
+# a function the host supplies. the program reaches it through an ordinary
+# function that passes its own parameters on
+# ---
+# name: its full name as a text index, like std.console.print
+# fun:  the function that wraps it, which has its type
+pub rec NativeRec {
+    name: u32;
+    fun:  u32;
+}
+
+# one file of the program
+# ---
+# path:     the dotted path it is used by, as a text index
+# file:     its file name, as a text index
+# init:     the function that is its top-level code
+# exports:  where its top-level names start in links, four words each: the name as a
+#           text index, what it is, its index among those, and its type
+# nexports: how many top-level names it has there
+pub rec ModuleRec {
+    path:     u32;
+    file:     u32;
+    init:     u32;
+    exports:  u32;
+    nexports: u32;
+}
+
+# what a top-level name is, in the second word of a module's export
+pub val EXPORT_GLOBAL: u32 = 0;
+pub val EXPORT_FUN:    u32 = 1;
+pub val EXPORT_TYPE:   u32 = 2;
+
+# the first word of every heap object, static ones in an image included
+# ---
+# kind:  what the object is: one of K_FREE to K_TABLE
+# flags: STATIC, MARKED and HASHED, each set or not
+# spare: how many fields a strict record has. other objects do not use it
+# aux:   a text's hash, a strict record's type, an array's or channel's item type, a function's index
+pub rec Head {
+    kind:  u8;
+    flags: u8;
+    spare: u16;
+    aux:   u32;
+}
+
+# what a heap object is, in Head.kind
+pub val K_FREE:   u8 = 0;
+pub val K_STR:    u8 = 1;
+pub val K_FN:     u8 = 2;
+pub val K_CELL:   u8 = 3;
+pub val K_ARRAY:  u8 = 4;
+pub val K_REC:    u8 = 5;
+pub val K_STRICT: u8 = 6;
+pub val K_CHAN:   u8 = 7;
+pub val K_TASK:   u8 = 8;
+pub val K_ITEMS:  u8 = 9;   # the values behind an array or a channel
+pub val K_TABLE:  u8 = 10;  # the entries behind a plain record
+
+pub val STATIC: u8 = 1;  # in Head.flags, part of an image: never marked, never freed
+pub val MARKED: u8 = 2;  # in Head.flags, found reachable by the collection under way
+pub val HASHED: u8 = 4;  # in Head.flags, a text whose hash is in aux
+
+# text. its bytes follow, then one zero byte
+# ---
+# head: its kind is K_STR, and its aux the hash once HASHED is set
+# len:  how many bytes the text has, the zero byte not counted
+pub rec Str {
+    head: Head;
+    len:  u64;
+}
+
+# a function value. its cells follow, one pointer each
+# ---
+# head:   its kind is K_FN, and its aux the function's index
+# ncells: how many cells follow
+pub rec Fn {
+    head:   Head;
+    ncells: u64;
+}
+
+# an image found in memory, with each section located
+# ---
+# base:    the image's first byte
+# head:    its Header, which lies at base
+# nums:    the numbers
+# strs:    for each text, the offset of its Str from base
+# types:   the types
+# links:   the lists that types and modules point into
+# funs:    the functions
+# code:    the instructions of every function
+# lines:   the LineRecs of every function
+# inlines: the calls the optimizer replaced
+# natives: the functions the host supplies
+# modules: the files, in the order they run
+# values:  one Fn per function, for a function used as a value
+pub rec Image {
+    base:    *u8;
+    head:    *Header;
+    nums:    *f64;
+    strs:    *u32;
+    types:   *TypeRec;
+    links:   *u32;
+    funs:    *FunRec;
+    code:    *u32;
+    lines:   *LineRec;
+    inlines: *InlineRec;
+    natives: *NativeRec;
+    modules: *ModuleRec;
+    values:  *Fn;
+}
+
+# what open says of an image: OK, or why it was refused
+pub val OK:          u8 = 0;
+pub val BAD_MAGIC:   u8 = 1;
+pub val BAD_VERSION: u8 = 2;
+pub val BAD_SIZE:    u8 = 3;
+pub val BAD_ALIGN:   u8 = 4;
+
+# whether a section of records width bytes each ends inside the image and
+# starts on an 8-byte boundary
+fun inside(h: *Header, s: Span, width: u64) bool {
+    ret s.at::u64 + s.count::u64 * width <= h.size::u64 && s.at % 8 == 0;
+}
+
+# locate the sections of an image in memory, once it is seen to be whole and
+# of this version
+# ---
+# bytes: the image's first byte, which must sit on an 8-byte boundary
+# len:   how many bytes are there, no fewer than the image says it has
+# out:   filled in when the image is taken, else left as it was. it points into
+#        the image and owns nothing
+# ret:   OK, or why the image was refused: BAD_ALIGN, BAD_SIZE, BAD_MAGIC or
+#        BAD_VERSION
+pub fun open(bytes: *u8, len: u64, out: *Image) u8 {
+    if (bytes::u64 % 8 != 0)    { ret BAD_ALIGN; }
+    if (len < $size_of(Header)) { ret BAD_SIZE; }
+    val h: *Header = bytes::*Header;
+    if (h.magic != MAGIC)     { ret BAD_MAGIC; }
+    if (h.version != VERSION) { ret BAD_VERSION; }
+    if (h.size::u64 > len)    { ret BAD_SIZE; }
+    val fits: bool = inside(h, h.nums, 8) && inside(h, h.strs, 4) && inside(h, h.text, 1) && inside(h, h.types, $size_of(TypeRec)) && inside(h, h.links, 4) && inside(h, h.funs, $size_of(FunRec)) && inside(h, h.code, 4) && inside(h, h.lines, $size_of(LineRec)) && inside(h, h.inlines, $size_of(InlineRec)) && inside(h, h.natives, $size_of(NativeRec)) && inside(h, h.modules, $size_of(ModuleRec)) && inside(h, h.values, $size_of(Fn));
+    if (!fits) { ret BAD_SIZE; }
+    out.base    = bytes;
+    out.head    = h;
+    out.nums    = (?bytes[h.nums.at])::*f64;
+    out.strs    = (?bytes[h.strs.at])::*u32;
+    out.types   = (?bytes[h.types.at])::*TypeRec;
+    out.links   = (?bytes[h.links.at])::*u32;
+    out.funs    = (?bytes[h.funs.at])::*FunRec;
+    out.code    = (?bytes[h.code.at])::*u32;
+    out.lines   = (?bytes[h.lines.at])::*LineRec;
+    out.inlines = (?bytes[h.inlines.at])::*InlineRec;
+    out.natives = (?bytes[h.natives.at])::*NativeRec;
+    out.modules = (?bytes[h.modules.at])::*ModuleRec;
+    out.values  = (?bytes[h.values.at])::*Fn;
+    ret OK;
+}
+
+# text k of an image
+# ---
+# i:   an opened image
+# k:   a text index, which is not checked
+# ret: the text, which lies in the image
+pub fun text(i: *Image, k: u32) *Str {
+    ret (?i.base[i.strs[k]])::*Str;
+}
+
+# the bytes of a text
+# ---
+# s:   the text
+# ret: its first byte. the rest follow it, then one zero byte
+pub fun bytes_of(s: *Str) *u8 {
+    ret (s::u64 + $size_of(Str))::*u8;
+}

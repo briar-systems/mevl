@@ -1,0 +1,321 @@
+# the records the parts of the vm share: the vm, its worker threads, and a task
+# with the frames, registers and open blocks it carries
+use A: std.allocator;
+use mevl.core.buf.Buf;
+use mevl.core.list.List;
+use mevl.core.shared.Shared;
+use F: mevl.image.format;
+use mevl.vm.heap.Heap;
+use mevl.vm.heap.Local;
+use mevl.vm.object.Items;
+use mevl.vm.value.Handle;
+use mevl.vm.value.Value;
+use std.sync.condition.Condition;
+use std.sync.mutex.Mutex;
+use std.sync.thread.Thread;
+use std.types.bool.bool;
+use std.types.string.str;
+use std.types.view.View;
+
+# a function that is running, or waiting for one it called
+# ---
+# pc:    the instruction it goes on at
+# fn:    the function value it runs
+# base:  its first register, counted from the start of the task's stack
+# spare: unused
+pub rec Frame {
+    pc:    *u32;
+    fn:    *F.Fn;
+    base:  u32;
+    spare: u32;
+}
+
+# Handler.kind
+pub val H_TRY:  u8 = 0;
+pub val H_LOCK: u8 = 1;
+
+# a try or lock block a task is inside of
+# ---
+# kind:  H_TRY or H_LOCK
+# reg:   for a try: the register its err goes to
+# depth: how deep the task's frames were when the block began
+# pc:    for a try: the instruction a failure goes on at
+# key:   for a lock: the value that is locked
+pub rec Handler {
+    kind:  u8;
+    reg:   u8;
+    depth: u32;
+    pc:    *u32;
+    key:   Value;
+}
+
+# why running a task stopped
+pub val DONE:    u8 = 1;
+pub val FAILED:  u8 = 2;
+pub val YIELD:   u8 = 3;
+pub val BLOCKED: u8 = 4;
+
+# Task.state
+pub val READY:   u8 = 0;
+pub val PARKED:  u8 = 1;
+pub val ENDED:   u8 = 2;
+pub val STOPPED: u8 = 3;
+
+# a task of a program, which is an object of the heap
+#
+# its stack, frames and handlers come from the vm's allocator, and go back to
+# it once the task will not run again
+# ---
+# head:     the object's first word
+# state:    READY, PARKED, ENDED or STOPPED
+# failed:   1 once it ended with a failure nothing in it caught
+# taken:    1 once a wait has taken its failure, so that nobody need be told of it
+# depth:    the frame that is running: frames[depth]
+# nstack:   how many registers stack has room for
+# nframes:  how many frames there is room for
+# stack:    its registers, those of every frame in one run. the function it
+#           was made to run is in the first
+# frames:   its frames, outermost first
+# handlers: the try and lock blocks it is inside of, innermost last
+# open:     how many handlers there are
+# room:     how many handlers there is room for
+# result:   what it gave back, or its err when it failed
+# thrown:   a failure on its way to a try: a value, or when that is nil a plain message
+# why:      the plain message of such a failure, nil when a value was thrown
+# stop:     not 0 once it was asked to stop
+# next:     the next task in whichever line this one stands in
+# wait:     which kind of line it is parked in, one of the W_ values, so that
+#           stopping it can take it out of that line
+# on:       the channel or task it is parked on, or the value whose lock it waits for
+# wake:     when a sleeping task goes on, in nanoseconds on the steady clock
+# guard:    held while it ends, or its line of waiters changes
+# waiters:  the tasks waiting for it to end, linked by next
+# parking:  held while it parks, or is asked to stop, so that neither misses the other
+pub rec Task {
+    head:     F.Head;
+    state:    u8;
+    failed:   bool;
+    taken:    bool;
+    depth:    u32;
+    nstack:   u32;
+    nframes:  u32;
+    stack:    *Value;
+    frames:   *Frame;
+    handlers: *Handler;
+    open:     u32;
+    room:     u32;
+    result:   Value;
+    thrown:   Value;
+    why:      str;
+    stop:     i64;
+    next:     *Task;
+    wait:     u8;
+    on:       Value;
+    wake:     i64;
+    guard:    i64;
+    waiters:  *Task;
+    parking:  i64;
+}
+
+# Task.wait
+pub val W_NONE:  u8 = 0;
+pub val W_CHAN:  u8 = 1;
+pub val W_TASK:  u8 = 2;
+pub val W_LOCK:  u8 = 3;
+pub val W_SLEEP: u8 = 4;
+
+# a channel: the values sent to it and not yet taken, and the tasks waiting for one
+# ---
+# head:    the object's first word. its aux is the item type
+# guard:   held while the channel is read or changed
+# items:   the values waiting to be taken, a ring that starts at first
+# first:   the place in items of the oldest value
+# count:   how many values are waiting
+# closed:  not 0 once the channel is done, and takes no more values
+# waiters: the tasks parked until a value comes, linked by next
+pub rec Chan {
+    head:    F.Head;
+    guard:   i64;
+    items:   *Items;
+    first:   u64;
+    count:   u64;
+    closed:  u64;
+    waiters: *Task;
+}
+
+# a lock some task holds
+# ---
+# key:     the value that is locked
+# owner:   the task that holds it. nil once it was let go and the next task
+#          waiting has not yet taken it
+# depth:   how many times the owner has taken it
+# waiters: the tasks parked until it is free, linked by next
+pub rec Lock {
+    key:     Value;
+    owner:   *Task;
+    depth:   u32;
+    waiters: *Task;
+}
+
+# what a native is handed: the values it was called with and the means to answer
+# ---
+# vm:     the vm the call is made in, for making values
+# worker: the thread the native runs on
+# task:   the task that called the native
+# args:   the values it was called with, one for each parameter it declares
+# count:  how many values there are
+# failed: 1 once the native failed. the reason is with the task
+# parked: 1 once the native parked the task. its registers are no longer this thread's
+pub rec Call {
+    vm:     *Vm;
+    worker: *Worker;
+    task:   *Task;
+    args:   *Value;
+    count:  u32;
+    failed: bool;
+    parked: bool;
+}
+
+# a function of the host that a program calls: it reads its values from the
+# call and gives one back
+pub def Native: fun(*Call) Handle;
+
+# a native the host supplied, by its full name
+# ---
+# name: the full name, in bytes the vm keeps
+# call: the host's function
+pub rec Named {
+    name: View;
+    call: Native;
+}
+
+# a native of the loaded image, joined to the function that supplies it
+# ---
+# call:    the host's function
+# nparams: how many parameters the program declares for it
+# result:  the type its result must have, F.NONE for no result
+# loose:   1 when the result needs no check: nothing, or an any
+pub rec Bound {
+    call:    Native;
+    nparams: u32;
+    result:  u32;
+    loose:   bool;
+}
+
+# what a call needs of a function, gathered where the interpreter finds it in one step
+# ---
+# pc:      its first instruction
+# fn:      the function value the image holds for it
+# nregs:   how many registers it needs
+# nparams: how many parameters it has
+pub rec Proto {
+    pc:      *u32;
+    fn:      *F.Fn;
+    nregs:   u32;
+    nparams: u32;
+}
+
+pub def Output: fun(ptr, View);  # where text the vm writes goes: it is given the host's own pointer, and the text
+
+# a vm: one program, its heap, its threads and the tasks they run
+# ---
+# shared:      the host's allocator behind a lock, so that every thread can use it
+# a:           the allocator of shared, which everything the vm takes comes from
+# heap:        the objects the program makes
+# image:       the loaded image, with each section located
+# protos:      one for each function of the image
+# texts:       each text of the image as a value
+# globals:     the top-level variables. nil until an image is loaded
+# careful:     1 to run every instruction the long way, to test that both ways agree
+# bound:       one for each native the image asks for
+# natives:     the natives the host supplied
+# workers:     one for each thread. the first is the host's own
+# nworkers:    how many workers there are
+# lock:        guards wake, first, last, sleepers, running, away, active and quit
+# wake:        what a thread waits on until there may be something for it to do
+# first:       the tasks ready to run, oldest first, linked by next
+# last:        the newest of the tasks ready to run, nil when there is none
+# sleepers:    the tasks asleep, soonest first, linked by next
+# running:     how many workers are running a task right now
+# away:        how many more are away in a native that waits on the outside world
+# active:      1 while a host call is under way. between calls no task runs
+# quit:        1 once the vm is ending, which ends its threads
+# main:        the task whose end the host is waiting for, nil when it waits for none
+# locks:       the locks held
+# locks_guard: held while locks is read or changed
+# held:        values the host asked to keep
+# out:         where console output goes
+# err:         where problems go
+# ctx:         the host's own pointer, which out and err are given
+# out_guard:   held while out or err is written to, so one writer at a time
+# input:       what console.read has taken from its input and not yet handed out
+# input_at:    how many bytes of input were handed out already
+# input_lock:  held while console.read takes from input
+# unclaimed:   tasks that failed with nobody waiting for them, linked by next
+# owned:       an image the vm compiled for itself, which goes when the vm does.
+#              nil when it has none
+# words:       how many 8-byte words owned takes
+# result:      what the last host call gave back, kept alive until the next
+# failure:     why the last host call failed: an err, or when that is nil a plain message
+# message:     the plain message of such a failure
+pub rec Vm {
+    shared:      Shared;
+    a:           *A.Allocator;
+    heap:        Heap;
+    image:       F.Image;
+    protos:      *Proto;
+    texts:       *Value;
+    globals:     *Value;
+    careful:     bool;
+    bound:       *Bound;
+    natives:     List[Named];
+    workers:     *Worker;
+    nworkers:    u32;
+    lock:        Mutex;
+    wake:        Condition;
+    first:       *Task;
+    last:        *Task;
+    sleepers:    *Task;
+    running:     u32;
+    away:        u32;
+    active:      i64;
+    quit:        bool;
+    main:        *Task;
+    locks:       List[Lock];
+    locks_guard: i64;
+    held:        List[Value];
+    out:         Output;
+    err:         Output;
+    ctx:         ptr;
+    out_guard:   i64;
+    input:       Buf;
+    input_at:    u64;
+    input_lock:  Mutex;
+    unclaimed:   *Task;
+    owned:       *u64;
+    words:       u64;
+    result:      Value;
+    failure:     Value;
+    message:     View;
+}
+
+# one thread of a vm, and what belongs to that thread alone
+# ---
+# vm:      the vm it works for
+# id:      its place in the vm's workers. 0 is the host's own thread
+# local:   its own free cells of the heap
+# task:    the task it is running, nil when it runs none
+# thread:  the thread itself. the host's worker has none
+# call:    what it hands a native it calls
+# scratch: scratch space for building text
+# random:  where its random numbers stand
+pub rec Worker {
+    vm:      *Vm;
+    id:      u32;
+    local:   Local;
+    task:    *Task;
+    thread:  Thread;
+    call:    Call;
+    scratch: Buf;
+    random:  u64;
+}

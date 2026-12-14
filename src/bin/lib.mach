@@ -1,0 +1,3 @@
+# the static library: all of mevl a host reaches
+
+fwd mevl.vm;

@@ -1,0 +1,42 @@
+# the standard library's mevl source, carried inside the compiler
+use mevl.core.view;
+use mevl.front.program.Source;
+use std.types.bool.bool;
+use std.types.view.View;
+
+#[embed("bits.mevl")]
+val BITS:    [_]u8;
+#[embed("console.mevl")]
+val CONSOLE: [_]u8;
+#[embed("file.mevl")]
+val FILE:    [_]u8;
+#[embed("list.mevl")]
+val LIST:    [_]u8;
+#[embed("math.mevl")]
+val MATH:    [_]u8;
+#[embed("parse.mevl")]
+val PARSE:   [_]u8;
+#[embed("text.mevl")]
+val TEXT:    [_]u8;
+#[embed("time.mevl")]
+val TIME:    [_]u8;
+
+# the source of a std module, by its use path
+# ---
+# path: the use path, such as std.text
+# out:  where the source goes. its file is the path, and its text is embedded
+#       in the program and not allocated
+# ret:  1 when std has the module, 0 when it has none of that name
+pub fun find(path: View, out: *Source) bool {
+    out.file = path;
+    if (view.is(path, "std.bits"))    { out.text = View{data: ?BITS[0], len: $length_of(BITS)}; }
+    or (view.is(path, "std.console")) { out.text = View{data: ?CONSOLE[0], len: $length_of(CONSOLE)}; }
+    or (view.is(path, "std.file"))    { out.text = View{data: ?FILE[0], len: $length_of(FILE)}; }
+    or (view.is(path, "std.list"))    { out.text = View{data: ?LIST[0], len: $length_of(LIST)}; }
+    or (view.is(path, "std.math"))    { out.text = View{data: ?MATH[0], len: $length_of(MATH)}; }
+    or (view.is(path, "std.parse"))   { out.text = View{data: ?PARSE[0], len: $length_of(PARSE)}; }
+    or (view.is(path, "std.text"))    { out.text = View{data: ?TEXT[0], len: $length_of(TEXT)}; }
+    or (view.is(path, "std.time"))    { out.text = View{data: ?TIME[0], len: $length_of(TIME)}; }
+    or                                { ret 0; }
+    ret 1;
+}

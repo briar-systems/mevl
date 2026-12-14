@@ -1,0 +1,22 @@
+# every native of std, put in place in a vm
+use mevl.std.bits;
+use mevl.std.console;
+use mevl.std.file;
+use mevl.std.math;
+use mevl.std.parse;
+use mevl.std.text;
+use mevl.std.time;
+use mevl.vm.state.Vm;
+
+# supply every native of std to a vm
+# ---
+# vm: the vm they are bound in
+pub fun all(vm: *Vm) {
+    bits.install(vm);
+    console.install(vm);
+    file.install(vm);
+    math.install(vm);
+    parse.install(vm);
+    text.install(vm);
+    time.install(vm);
+}

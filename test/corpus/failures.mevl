@@ -1,0 +1,126 @@
+use std.console
+
+fun risky(n: num) num do
+    if n > 2 do
+        fail "too big: {n}"
+    end
+    ret n
+end
+
+fun outer(n: num) num do
+    ret risky(n) + 1
+end
+
+var e: err = try do
+    console.print(outer(1))  #> 2
+end
+console.print(e)  #> nil
+
+e = try do
+    console.print(outer(5))
+    console.print("never")
+end
+console.print(e.message)        #> too big: 5
+console.print(e.line)           #> 5
+console.print(e.name)           #> risky
+console.print(e.file)           #> test/corpus/failures.mevl
+console.print(e.trace.len)      #> 3
+console.print(e.trace[1].name)  #> risky
+console.print(e.trace[2].name)  #> outer
+console.print(e.trace[2].line)  #> 11
+console.print(e.trace[3].name)  #> failures
+console.print(e is err)         #> true
+
+var again: err = try do
+    fail e
+end
+console.print(again == e)  #> true
+console.print(again.line)  #> 5
+
+var inner: err = nil
+var outer_err: err = try do
+    inner = try do
+        fail "inside"
+    end
+    fail "outside"
+end
+console.print(inner.message)      #> inside
+console.print(outer_err.message)  #> outside
+
+fun cleanup() str do
+    var problem: err = try do
+        risky(9)
+    end
+    if problem != nil do
+        ret "handled {problem.message}"
+    end
+    ret "fine"
+end
+console.print(cleanup())  #> handled too big: 9
+
+var thrown: any = 42
+e = try do
+    fail thrown
+end
+console.print(e.message)  #> 42
+thrown = { code: 7 }
+e = try do
+    fail thrown
+end
+console.print(e.message)  #> {code: 7}
+
+var count: num = 0
+for i in 1..5 do
+    var each: err = try do
+        if i % 2 == 0 do
+            fail "even"
+        end
+        count = count + 1
+    end
+end
+console.print(count)  #> 3
+
+fun leaves_loop() num do
+    for i in 1..10 do
+        var problem: err = try do
+            if i == 3 do
+                ret i * 100
+            end
+        end
+    end
+    ret 0
+end
+console.print(leaves_loop())  #> 300
+
+fun breaks() num do
+    var n: num = 0
+    for i in 1..10 do
+        try do
+            n = i
+            if i == 4 do
+                brk
+            end
+        end
+    end
+    ret n
+end
+console.print(breaks())  #> 4
+e = try do
+    console.print("still works")  #> still works
+end
+
+fun forever(n: num) num do
+    ret forever(n + 1) + 1
+end
+e = try do
+    forever(0)
+end
+console.print(e.message)    #> the calls go too deep
+console.print(e.trace.len)  #> 32
+
+e = try do
+    var xs: []num = [1]
+    xs[5] = 1
+end
+console.print(e.message)  #> there is no item 5 in an array of 1
+console.print(e.name)     #> failures

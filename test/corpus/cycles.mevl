@@ -1,0 +1,2 @@
+use cycle.a
+#! cycle/b.mevl:1:11: two files cannot use each other

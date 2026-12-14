@@ -1,0 +1,1504 @@
+# checked tree to image. the emitter picks each instruction from the static type
+# of what it works on, gives every local a register, and lays the image out
+use A: std.allocator;
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.list;
+use mevl.core.list.List;
+use mevl.core.mem;
+use mevl.core.view;
+use mevl.front.diag;
+use mevl.front.diag.Diags;
+use mevl.front.program.Module;
+use mevl.front.program.Program;
+use T: mevl.front.token;
+use N: mevl.front.tree;
+use mevl.front.tree.Node;
+use mevl.front.tree.Type;
+use C: mevl.image.code;
+use F: mevl.image.format;
+use std.types.bool.bool;
+use std.types.view.View;
+
+val NONE: u32 = 0xffffffff;  # no register, index or jump, where one is expected
+
+# a for being emitted: the jumps waiting for its end and for its next turn
+# ---
+# brk:      the last of the jumps waiting for its end, or NONE
+# cnt:      the last of the jumps waiting for its next turn, or NONE
+# handlers: how many try and lock blocks were open where it began
+# outer:    the for around it, or nil
+rec Loop {
+    brk:      u32;
+    cnt:      u32;
+    handlers: u32;
+    outer:    *Loop;
+}
+
+# a table that finds the index of a number or a text already in the image
+# ---
+# cells: one more than an index in each cell that is taken, 0 in an empty one.
+#        an entry lies in the first empty cell from where its hash points
+# cap:   how many cells there are: 0 or a power of two
+rec Slots {
+    cells: *u32;
+    cap:   u64;
+}
+
+# a function's code, handed to each code pass in turn. a pass rewrites words in
+# place and leaves a NOP where it takes one out
+# ---
+# a:     for what a pass needs while it works
+# code:  the function's instructions
+# count: how many instructions there are
+pub rec Function {
+    a:     *A.Allocator;
+    code:  *u32;
+    count: u32;
+}
+
+pub def CodePass: fun(*Function);  # a pass over one function's code, which it rewrites in place
+
+# what the emitter holds while it turns a program into an image. the fields
+# from fn on are those of the function being emitted
+# ---
+# p:          the checked program
+# a:          what everything here is allocated from: the program's own allocator
+# diags:      where problems are added
+# passes:     the passes to run over each function's code, nil for none
+# npasses:    how many passes there are
+# code:       the instructions of every function emitted so far
+# chain:      for a jump not yet bound: the jump before it that is headed for the same
+#             place, or NONE. it has an entry for each word of code
+# lines:      the LineRecs of every function emitted so far
+# inlines:    the inlined calls emitted so far
+# nums:       the numbers of the image
+# num_slots:  finds a number in nums
+# texts:      the texts of the image
+# text_slots: finds a text in texts
+# links:      the lists that types and modules point into
+# natives:    the functions the host supplies
+# funs:       a record for each function of the program, filled in as it is emitted
+# native_of:  for each function, the native it passes its parameters on to, or NONE
+# fn:         the function being emitted
+# top:        the next free register
+# max:        the most registers it has needed at once so far
+# free:       registers from here up belong to no name, so a value may be built in one
+# handlers:   how many try and lock blocks are open here
+# loop:       the innermost for being emitted, or nil
+# line:       the line of the LineRec added last, so that a line is told once
+# inline:     the inlined call whose code is being emitted, counted from 1. else 0
+# full:       set once it has been told that it needs too many registers
+pub rec Emitter {
+    p:          *Program;
+    a:          *A.Allocator;
+    diags:      *Diags;
+    passes:     *CodePass;
+    npasses:    u64;
+    code:       List[u32];
+    chain:      List[u32];
+    lines:      List[F.LineRec];
+    inlines:    List[F.InlineRec];
+    nums:       List[f64];
+    num_slots:  Slots;
+    texts:      List[View];
+    text_slots: Slots;
+    links:      List[u32];
+    natives:    List[F.NativeRec];
+    funs:       *F.FunRec;
+    native_of:  *u32;
+    fn:         *Node;
+    top:        u32;
+    max:        u32;
+    free:       u32;
+    handlers:   u32;
+    loop:       *Loop;
+    line:       u32;
+    inline:     u32;
+    full:       bool;
+}
+
+# add a problem at a node, in the file of the function being emitted
+fun error(e: *Emitter, n: *Node, va: ...) {
+    val m: *Module = e.p.modules.items[e.fn.owner];
+    e.diags.file = m.file;
+    e.diags.text = m.text;
+    diag.add(e.diags, n.start, n.end, va...);
+}
+
+# the hash of a number, from its bits
+fun mix(bits: u64) u64 {
+    ret ((bits ^ (bits >> 32)) * 0x9E3779B97F4A7C15) >> 32;
+}
+
+# make room for one more entry. gives 1 when the table was emptied to do it
+fun widen(e: *Emitter, s: *Slots, count: u64) bool {
+    if (count * 2 < s.cap) { ret 0; }
+    var want: u64 = s.cap * 2;
+    if (want < 64) { want = 64; }
+    mem.free[u32](e.a, s.cells, s.cap);
+    s.cells = mem.make[u32](e.a, want);
+    s.cap   = want;
+    ret 1;
+}
+
+# put an index into a table that has room, without looking for it there first
+fun place(s: *Slots, hash: u64, index: u32) {
+    var at: u64 = hash & (s.cap - 1);
+    for (s.cells[at] != 0) { at = (at + 1) & (s.cap - 1); }
+    s.cells[at] = index + 1;
+}
+
+# the index of a number in the image, added on first use
+fun number(e: *Emitter, n: f64) u32 {
+    val bits: u64 = n:~u64;
+    if (widen(e, ?e.num_slots, e.nums.len)) {
+        var i: u64 = 0;
+        for (i < e.nums.len) {
+            place(?e.num_slots, mix(e.nums.items[i]:~u64), i::u32);
+            i = i + 1;
+        }
+    }
+    var at: u64 = mix(bits) & (e.num_slots.cap - 1);
+    for (e.num_slots.cells[at] != 0) {
+        val i: u32 = e.num_slots.cells[at] - 1;
+        if (e.nums.items[i]:~u64 == bits) { ret i; }
+        at = (at + 1) & (e.num_slots.cap - 1);
+    }
+    e.num_slots.cells[at] = e.nums.len::u32 + 1;
+    list.push[f64](?e.nums, n);
+    ret e.nums.len::u32 - 1;
+}
+
+# the index of a text in the image, added on first use
+fun text(e: *Emitter, v: View) u32 {
+    if (widen(e, ?e.text_slots, e.texts.len)) {
+        var i: u64 = 0;
+        for (i < e.texts.len) {
+            place(?e.text_slots, view.hash(e.texts.items[i])::u64, i::u32);
+            i = i + 1;
+        }
+    }
+    var at: u64 = view.hash(v)::u64 & (e.text_slots.cap - 1);
+    for (e.text_slots.cells[at] != 0) {
+        val i: u32 = e.text_slots.cells[at] - 1;
+        if (view.eq(e.texts.items[i], v)) { ret i; }
+        at = (at + 1) & (e.text_slots.cap - 1);
+    }
+    e.text_slots.cells[at] = e.texts.len::u32 + 1;
+    list.push[View](?e.texts, v);
+    ret e.texts.len::u32 - 1;
+}
+
+# add a word to the code. gives its index
+fun word(e: *Emitter, w: u32) u32 {
+    list.push[u32](?e.code, w);
+    list.push[u32](?e.chain, NONE);
+    ret e.code.len::u32 - 1;
+}
+
+# add an instruction of the ABC form
+fun ins(e: *Emitter, op: u8, a: u32, b: u32, c: u32) {
+    word(e, C.make(op, a, b, c));
+}
+
+# add an instruction of the ABX form. a bx too large for it is a problem, told at n
+fun ins_bx(e: *Emitter, n: *Node, op: u8, a: u32, bx: u32) {
+    if (bx > C.MAX_BX) { error(e, n, "this program is too large: an instruction cannot count past ", C.MAX_BX::u64); }
+    word(e, C.make_bx(op, a, bx & C.MAX_BX));
+}
+
+# an instruction whose wide operand rides in the word after it
+fun ins_arg(e: *Emitter, op: u8, a: u32, b: u32, arg: u32) {
+    ins(e, op, a, b, 0);
+    word(e, C.make_ax(C.ARG, arg));
+}
+
+# a jump with nowhere to go yet, added to the jumps waiting on list
+fun jump(e: *Emitter, op: u8, a: u32, list: *u32) {
+    var at: u32 = 0;
+    if (op == C.JMP) { at = word(e, C.make_sax(op, 0)); }
+    or               { at = word(e, C.make_sbx(op, a, 0)); }
+    e.chain.items[at] = @list;
+    @list             = at;
+}
+
+# send one jump to a target
+fun aim(e: *Emitter, at: u32, target: u32) {
+    val by: i32 = target::i32 - at::i32 - 1;
+    if (C.INFO[C.op(e.code.items[at])].form != C.SAX && (by > C.MAX_SBX || by < 0 - C.MAX_SBX)) {
+        error(e, e.fn, "this function is too long for one of its jumps. split it up");
+        ret;
+    }
+    e.code.items[at] = C.with_jump(e.code.items[at], by);
+}
+
+# send every jump waiting on list to the next instruction
+fun bind(e: *Emitter, list: *u32) {
+    bind_to(e, list, e.code.len::u32);
+}
+
+# send every jump waiting on list to a target, which leaves the list empty
+fun bind_to(e: *Emitter, list: *u32, target: u32) {
+    var at: u32 = @list;
+    for (at != NONE) {
+        val next: u32 = e.chain.items[at];
+        aim(e, at, target);
+        at = next;
+    }
+    @list = NONE;
+}
+
+# a jump back to an instruction already emitted
+fun jump_back(e: *Emitter, target: u32) {
+    val at: u32 = word(e, C.make_sax(C.JMP, 0));
+    aim(e, at, target);
+}
+
+# note the line the next instructions come from
+fun mark(e: *Emitter, n: *Node) {
+    if (n.line == e.line) { ret; }
+    e.line = n.line;
+    list.push[F.LineRec](?e.lines, F.LineRec{pc: e.code.len::u32, line: n.line, inline: e.inline});
+}
+
+# the code from here on stands in for a call, or with 0 for no call any more
+fun within(e: *Emitter, inline: u32, n: *Node) {
+    e.inline = inline;
+    e.line   = NONE;
+    mark(e, n);
+}
+
+# work a value out into the next free register and leave nothing above it, so
+# that a run of these fills registers side by side
+fun settle(e: *Emitter, n: *Node) {
+    val at: u32 = alloc(e, n);
+    expr_to(e, n, at);
+    e.top = at + 1;
+}
+
+# the next free register
+fun alloc(e: *Emitter, n: *Node) u32 {
+    if (e.top > C.MAX_REG) {
+        if (!e.full) { error(e, n, "this function needs too many values at once. split it up"); }
+        e.full = 1;
+        ret C.MAX_REG;
+    }
+    e.top = e.top + 1;
+    if (e.top > e.max) { e.max = e.top; }
+    ret e.top - 1;
+}
+
+# where a captured variable sits among the cells of the function being emitted, or NONE
+fun cell_of(e: *Emitter, d: *Node) u32 {
+    var at: u32   = 0;
+    var k:  *Node = e.fn.c;
+    for (k != nil) {
+        if (k.decl == d) { ret at; }
+        at = at + 1;
+        k  = k.peer;
+    }
+    ret NONE;
+}
+
+# the register a name already lives in, when reading it needs no instruction
+fun home(n: *Node) u32 {
+    if ((n.kind == N.NAME || n.kind == N.THIS) && n.home == N.HOME_LOCAL && n.decl.kind != N.FUN && !N.has(n.decl, N.CAPTURED)) {
+        ret n.decl.slot;
+    }
+    ret NONE;
+}
+
+# a register holding the value of the first operand of an instruction that
+# writes to. it is built in to itself when no name could read to meanwhile
+fun first(e: *Emitter, n: *Node, to: u32) u32 {
+    if (home(n) != NONE || to < e.free) { ret expr(e, n); }
+    expr_to(e, n, to);
+    ret to;
+}
+
+# a register holding the value of an expression
+fun expr(e: *Emitter, n: *Node) u32 {
+    val at: u32 = home(n);
+    if (at != NONE) { ret at; }
+    val r: u32 = alloc(e, n);
+    expr_to(e, n, r);
+    ret r;
+}
+
+# whether an expression can be emitted straight into a register that a live
+# variable owns: one that reads everything it needs before it writes
+fun direct(n: *Node) bool {
+    val k: u8 = n.kind;
+    if (k == N.BINARY) { ret n.op != T.AND && n.op != T.OR; }
+    ret k == N.NUM || k == N.STR || k == N.BOOL || k == N.NIL || k == N.NAME || k == N.THIS || k == N.UNARY || k == N.MEMBER || k == N.INDEX || k == N.CALL || k == N.IS || k == N.AS;
+}
+
+# copy a register into another, unless they are the same one
+fun move(e: *Emitter, to: u32, from: u32) {
+    if (to != from) { ins(e, C.MOVE, to, from, 0); }
+}
+
+# how the two sides of + or an order test are read
+val SIDE_NUM: u8 = 0;
+val SIDE_STR: u8 = 1;
+val SIDE_ANY: u8 = 2;
+
+# how the two sides of a binary node are read, from their types
+fun side(n: *Node) u8 {
+    if (n.a.type.kind == N.T_STR || n.b.type.kind == N.T_STR) { ret SIDE_STR; }
+    if (n.a.type.kind == N.T_ANY && n.b.type.kind == N.T_ANY) { ret SIDE_ANY; }
+    ret SIDE_NUM;
+}
+
+# emit an expression so that its value ends up in a register
+fun expr_to(e: *Emitter, n: *Node, to: u32) {
+    val k: u8 = n.kind;
+    if (k == N.NUM) {
+        if (n.num == n.num::i32::f64 && n.num > -32000.0 && n.num < 32000.0 && (n.num != 0.0 || n.num:~u64 == 0)) {
+            word(e, C.make_sbx(C.LOADI, to, n.num::i32));
+        }
+        or { ins_bx(e, n, C.LOADK, to, number(e, n.num)); }
+    }
+    or (k == N.STR)                 { ins_bx(e, n, C.LOADS, to, text(e, n.name)); }
+    or (k == N.BOOL)                { ins(e, C.LOADBOOL, to, n.num::u32, 0); }
+    or (k == N.NIL)                 { ins(e, C.LOADNIL, to, 0, 0); }
+    or (k == N.NAME || k == N.THIS) { name(e, n, n.decl, to); }
+    or (k == N.MEMBER)              { member(e, n, to); }
+    or (k == N.INDEX) {
+        val o:  u32 = expr(e, n.a);
+        val i:  u32 = expr(e, n.b);
+        val tk: u8  = n.a.type.kind;
+        var op: u8  = C.GETX;
+        if (tk == N.T_ARRAY) { op = C.GETI; }
+        or (tk == N.T_STR)   { op = C.GETS; }
+        or (tk == N.T_REC)   { op = C.GETV; }
+        ins(e, op, to, o, i);
+    }
+    or (k == N.SLICE) {
+        val o:  u32 = expr(e, n.a);
+        val lo: u32 = alloc(e, n);
+        val hi: u32 = alloc(e, n);
+        if (n.b != nil) { expr_to(e, n.b, lo); }
+        or              { ins(e, C.LOADNIL, lo, 0, 0); }
+        if (n.c != nil) { expr_to(e, n.c, hi); }
+        or              { ins(e, C.LOADNIL, hi, 0, 0); }
+        ins(e, C.SLICE, to, o, lo);
+    }
+    or (k == N.CALL) { call(e, n, to, 0); }
+    or (k == N.RUN)  { call(e, n.a, to, 1); }
+    or (k == N.UNARY) {
+        val o: u32 = expr(e, n.a);
+        if (n.op == T.NOT) { ins(e, C.NOT, to, o, 0); }
+        or                 { ins(e, C.NEG, to, o, 0); }
+    }
+    or (k == N.BINARY) { binary(e, n, to); }
+    or (k == N.RANGE) {
+        val lo: u32 = expr(e, n.a);
+        val hi: u32 = expr(e, n.b);
+        ins(e, C.RANGE, to, lo, hi);
+    }
+    or (k == N.IS || k == N.AS) {
+        val o:  u32 = expr(e, n.a);
+        var op: u8  = C.IS;
+        if (k == N.AS) { op = C.AS; }
+        ins_arg(e, op, to, o, n.b.type.id);
+    }
+    or (k == N.CHECK) {
+        expr_to(e, n.a, to);
+        ins_bx(e, n, C.CHECK, to, n.type.id);
+    }
+    or (k == N.ARRAY)  { array(e, n, to); }
+    or (k == N.RECORD) { record(e, n, to); }
+    or (k == N.TEXT) {
+        val first: u32   = e.top;
+        var count: u32   = 0;
+        var part:  *Node = n.list;
+        for (part != nil) {
+            settle(e, part);
+            count = count + 1;
+            part  = part.next;
+        }
+        ins(e, C.TEXT, to, first, count);
+    }
+    or (k == N.FUN) { closure(e, n, to); }
+    or (k == N.TRY) {
+        var caught: u32 = NONE;
+        jump(e, C.TRY, to, ?caught);
+        e.handlers = e.handlers + 1;
+        block(e, n.a);
+        e.handlers = e.handlers - 1;
+        ins(e, C.LEAVE, 1, 0, 0);
+        ins(e, C.LOADNIL, to, 0, 0);
+        bind(e, ?caught);
+    }
+    or (k == N.INLINE) {
+        # what the call was given is worked out here, as the caller's own code
+        var q: *Node = n.list;
+        for (q != nil) {
+            # a variable given as it is can be read where it lives: nothing in a value can change it
+            q.slot = home(q.b);
+            # one with a default may yet be written, so it gets a register of its own
+            if (q.slot == NONE || q.c != nil) {
+                q.slot = alloc(e, q);
+                expr_to(e, q.b, q.slot);
+                e.top = q.slot + 1;
+            }
+            q = q.next;
+        }
+        # the rest is the called function's: its defaults, then its value
+        val outer: u32 = e.inline;
+        list.push[F.InlineRec](?e.inlines, F.InlineRec{fn: n.decl.slot, line: n.line, outer: outer});
+        within(e, e.inlines.len::u32, n.a);
+        q = n.list;
+        for (q != nil) {
+            if (q.c != nil) {
+                var given: u32 = NONE;
+                jump(e, C.JNN, q.slot, ?given);
+                expr_to(e, q.c, q.slot);
+                bind(e, ?given);
+            }
+            q = q.next;
+        }
+        expr_to(e, n.a, to);
+        within(e, outer, n);
+    }
+}
+
+# read what a name refers to into a register
+fun name(e: *Emitter, n: *Node, d: *Node, to: u32) {
+    if (d.kind == N.FUN)         { ins_bx(e, n, C.LOADFN, to, d.slot); }
+    or (d.home == N.HOME_GLOBAL) { ins_bx(e, n, C.GETG, to, d.slot); }
+    or (n.home == N.HOME_UPPER)  { ins(e, C.UPGET, to, cell_of(e, d), 0); }
+    or (N.has(d, N.CAPTURED))    { ins(e, C.CELLGET, to, d.slot, 0); }
+    or                           { move(e, to, d.slot); }
+}
+
+# a text of the image as an operand: its index when that fits in a byte, else NONE
+fun key(e: *Emitter, v: View) u32 {
+    val at: u32 = text(e, v);
+    if (at > 255) { ret NONE; }
+    ret at;
+}
+
+# read a member into a register: a name of a module, a length, or a field
+fun member(e: *Emitter, n: *Node, to: u32) {
+    val tk: u8 = n.a.type.kind;
+    if (tk == N.T_MODULE) {
+        name(e, n, n.decl, to);
+        ret;
+    }
+    val o: u32 = expr(e, n.a);
+    if (n.op == N.B_LEN) {
+        if (tk == N.T_STR) { ins(e, C.SLEN, to, o, 0); }
+        or                 { ins(e, C.LEN, to, o, 0); }
+    }
+    or (tk == N.T_STRICT) { ins(e, C.GETF, to, o, n.slot); }
+    or {
+        val at: u32 = key(e, n.name);
+        if (tk == N.T_REC && at != NONE) { ins(e, C.GETK, to, o, at); }
+        or {
+            val t: u32 = alloc(e, n);
+            ins_bx(e, n, C.LOADS, t, text(e, n.name));
+            if (tk == N.T_REC) { ins(e, C.GETV, to, o, t); }
+            or                 { ins(e, C.GETX, to, o, t); }
+        }
+    }
+}
+
+# the instruction for an order test: below, or with equal set at most
+fun order(s: u8, equal: bool) u8 {
+    if (s == SIDE_STR) {
+        if (equal) { ret C.LES; }
+        ret C.LTS;
+    }
+    if (s == SIDE_ANY) {
+        if (equal) { ret C.LEX; }
+        ret C.LTX;
+    }
+    if (equal) { ret C.LE; }
+    ret C.LT;
+}
+
+# the test of a register against a number of the image
+fun order_k(less: bool, equal: bool) u8 {
+    if (less && equal) { ret C.JLEK; }
+    if (less)          { ret C.JLTK; }
+    if (equal)         { ret C.JGEK; }
+    ret C.JGTK;
+}
+
+# the instruction for an arithmetic operator, and the one that takes a number of the image
+fun arith(op: u8, with_k: *u8) u8 {
+    @with_k = C.NOP;
+    if (op == T.PLUS) {
+        @with_k = C.ADDK;
+        ret C.ADD;
+    }
+    if (op == T.MINUS) {
+        @with_k = C.SUBK;
+        ret C.SUB;
+    }
+    if (op == T.STAR) {
+        @with_k = C.MULK;
+        ret C.MUL;
+    }
+    if (op == T.SLASH) {
+        @with_k = C.DIVK;
+        ret C.DIV;
+    }
+    if (op == T.SLASH2) {
+        @with_k = C.IDIVK;
+        ret C.IDIV;
+    }
+    @with_k = C.MODK;
+    ret C.MOD;
+}
+
+# the index of a number literal when it fits the operand of an instruction, else NONE
+fun small(e: *Emitter, n: *Node) u32 {
+    if (n.kind != N.NUM) { ret NONE; }
+    val at: u32 = number(e, n.num);
+    if (at > 255) { ret NONE; }
+    ret at;
+}
+
+# whether a value is a test, which gives true or false and nothing else
+fun decides(n: *Node) bool {
+    if (n.kind == N.UNARY) { ret n.op == T.NOT; }
+    ret n.kind == N.BINARY && (n.op == T.LT || n.op == T.LE || n.op == T.GT || n.op == T.GE || n.op == T.EQ || n.op == T.NE);
+}
+
+# emit a binary operation so that its value ends up in a register
+fun binary(e: *Emitter, n: *Node, to: u32) {
+    val op: u8 = n.op;
+    if (op == T.OR && n.a.kind == N.BINARY && n.a.op == T.AND && decides(n.a.a)) {
+        # test and this or that: the way to pick one of two values
+        var other: u32 = NONE;
+        var done:  u32 = NONE;
+        test(e, n.a.a, 0, ?other);
+        expr_to(e, n.a.b, to);
+        val this: u8 = n.a.b.kind;
+        if (this == N.NUM || this == N.STR || (this == N.BOOL && n.a.b.num != 0.0)) { jump(e, C.JMP, 0, ?done); }
+        or                                                                          { jump(e, C.JT, to, ?done); }
+        bind(e, ?other);
+        expr_to(e, n.b, to);
+        bind(e, ?done);
+        ret;
+    }
+    if ((op == T.AND || op == T.OR) && decides(n.a)) {
+        # a test gives a plain true or false, so when it decides alone that is the value
+        var decided: u32 = NONE;
+        var done:    u32 = NONE;
+        test(e, n.a, op == T.OR, ?decided);
+        expr_to(e, n.b, to);
+        jump(e, C.JMP, 0, ?done);
+        bind(e, ?decided);
+        ins(e, C.LOADBOOL, to, (op == T.OR)::u32, 0);
+        bind(e, ?done);
+        ret;
+    }
+    if (op == T.AND || op == T.OR) {
+        var done: u32 = NONE;
+        expr_to(e, n.a, to);
+        if (op == T.AND) { jump(e, C.JF, to, ?done); }
+        or               { jump(e, C.JT, to, ?done); }
+        expr_to(e, n.b, to);
+        bind(e, ?done);
+        ret;
+    }
+    val s: u8 = side(n);
+    if (op == T.EQ || op == T.NE) {
+        val l: u32 = first(e, n.a, to);
+        val r: u32 = expr(e, n.b);
+        if (op == T.EQ) { ins(e, C.EQ, to, l, r); }
+        or              { ins(e, C.NE, to, l, r); }
+        ret;
+    }
+    if (op == T.LT || op == T.LE || op == T.GT || op == T.GE) {
+        var l: u32 = first(e, n.a, to);
+        var r: u32 = expr(e, n.b);
+        if (op == T.GT || op == T.GE) {
+            val swap: u32 = l;
+            l = r;
+            r = swap;
+        }
+        ins(e, order(s, op == T.LE || op == T.GE), to, l, r);
+        ret;
+    }
+    if (op == T.PLUS && s != SIDE_NUM) {
+        val l: u32 = first(e, n.a, to);
+        val r: u32 = expr(e, n.b);
+        if (s == SIDE_STR) { ins(e, C.CAT, to, l, r); }
+        or                 { ins(e, C.ADDX, to, l, r); }
+        ret;
+    }
+    var with_k: u8  = C.NOP;
+    val code:   u8  = arith(op, ?with_k);
+    val k:      u32 = small(e, n.b);
+    if (k != NONE) {
+        ins(e, with_k, to, first(e, n.a, to), k);
+        ret;
+    }
+    # a number on the left of + or * can change sides
+    if ((op == T.PLUS || op == T.STAR) && small(e, n.a) != NONE) {
+        ins(e, with_k, to, expr(e, n.b), small(e, n.a));
+        ret;
+    }
+    val l: u32 = first(e, n.a, to);
+    val r: u32 = expr(e, n.b);
+    ins(e, code, to, l, r);
+}
+
+# emit a test that jumps when the expression comes out as sense, adding the jump to list
+fun test(e: *Emitter, n: *Node, sense: bool, list: *u32) {
+    val top: u32 = e.top;
+    if (n.kind == N.UNARY && n.op == T.NOT) { test(e, n.a, !sense, list); }
+    or (n.kind == N.BINARY && (n.op == T.AND || n.op == T.OR)) {
+        # and jumps on no as soon as either side is no. or is the same, turned around
+        val early: bool = n.op == T.OR;
+        if (sense == early) {
+            test(e, n.a, sense, list);
+            test(e, n.b, sense, list);
+        }
+        or {
+            var skip: u32 = NONE;
+            test(e, n.a, !sense, ?skip);
+            test(e, n.b, sense, list);
+            bind(e, ?skip);
+        }
+    }
+    or (n.kind == N.BINARY && (n.op == T.EQ || n.op == T.NE) && (n.a.kind == N.NIL || n.b.kind == N.NIL)) {
+        # against nil there is one instruction, which goes on when a value is there
+        var side: *Node = n.a;
+        if (side.kind == N.NIL) { side = n.b; }
+        val r: u32 = expr(e, side);
+        if (sense == (n.op == T.NE)) { jump(e, C.JNN, r, list); }
+        or {
+            word(e, C.make_sbx(C.JNN, r, 1));
+            jump(e, C.JMP, 0, list);
+        }
+    }
+    or (n.kind == N.BINARY && (n.op == T.EQ || n.op == T.NE)) {
+        # the jump word is skipped when the test matches a, so a is what must not jump
+        var a: u32 = 0;
+        if (sense == (n.op == T.NE)) { a = 1; }
+        if (small(e, n.b) != NONE)   { ins(e, C.JEQK, a, expr(e, n.a), small(e, n.b)); }
+        or (small(e, n.a) != NONE)   { ins(e, C.JEQK, a, expr(e, n.b), small(e, n.a)); }
+        or {
+            val l: u32 = expr(e, n.a);
+            val r: u32 = expr(e, n.b);
+            ins(e, C.JEQ, a, l, r);
+        }
+        jump(e, C.JMP, 0, list);
+    }
+    or (n.kind == N.BINARY && (n.op == T.LT || n.op == T.LE || n.op == T.GT || n.op == T.GE) && side(n) == SIDE_NUM) {
+        var a: u32 = 1;
+        if (sense) { a = 0; }
+        val less:  bool = n.op == T.LT || n.op == T.LE;
+        val equal: bool = n.op == T.LE || n.op == T.GE;
+        if (small(e, n.b) != NONE) { ins(e, order_k(less, equal), a, expr(e, n.a), small(e, n.b)); }
+        or (small(e, n.a) != NONE) { ins(e, order_k(!less, equal), a, expr(e, n.b), small(e, n.a)); }
+        or {
+            var l: u32 = expr(e, n.a);
+            var r: u32 = expr(e, n.b);
+            if (!less) {
+                val swap: u32 = l;
+                l = r;
+                r = swap;
+            }
+            if (equal) { ins(e, C.JLE, a, l, r); }
+            or         { ins(e, C.JLT, a, l, r); }
+        }
+        jump(e, C.JMP, 0, list);
+    }
+    or (n.kind == N.BOOL) {
+        if ((n.num != 0.0) == sense) { jump(e, C.JMP, 0, list); }
+    }
+    or {
+        val r: u32 = expr(e, n);
+        if (sense) { jump(e, C.JT, r, list); }
+        or         { jump(e, C.JF, r, list); }
+    }
+    e.top = top;
+}
+
+# an array or a channel written out: made empty, then given its items one by one
+fun array(e: *Emitter, n: *Node, to: u32) {
+    var make: u8 = C.NEWARR;
+    var add:  u8 = C.PUSH;
+    if (N.has(n, N.CHANNEL)) {
+        make = C.NEWCHAN;
+        add  = C.SEND;
+    }
+    ins_bx(e, n, make, to, n.type.elem.id);
+    var item: *Node = n.list;
+    for (item != nil) {
+        val top: u32 = e.top;
+        ins(e, add, to, expr(e, item), 0);
+        e.top = top;
+        item  = item.next;
+    }
+}
+
+# a record written out: a plain one key by key, a strict one field by field
+fun record(e: *Emitter, n: *Node, to: u32) {
+    var pair: *Node = n.list;
+    if (n.a == nil) {
+        ins(e, C.NEWREC, to, N.count(n.list) & 0xff, 0);
+        for (pair != nil) {
+            val top: u32 = e.top;
+            val v:   u32 = expr(e, pair.a);
+            val at:  u32 = key(e, pair.name);
+            if (at != NONE) { ins(e, C.SETK, to, at, v); }
+            or {
+                val t: u32 = alloc(e, pair);
+                ins_bx(e, pair, C.LOADS, t, text(e, pair.name));
+                ins(e, C.SETV, to, t, v);
+            }
+            e.top = top;
+            pair  = pair.next;
+        }
+        ret;
+    }
+    # the vm makes it with its defaults in place, so only what is written is set
+    ins_bx(e, n, C.NEWS, to, n.type.id);
+    for (pair != nil) {
+        if (pair.decl != nil) { field(e, pair, to, pair.slot, pair.a); }
+        pair = pair.next;
+    }
+}
+
+# set field slot of the strict record in register o to a value
+fun field(e: *Emitter, n: *Node, o: u32, slot: u32, value: *Node) {
+    val top: u32 = e.top;
+    ins(e, C.SETF, o, slot, expr(e, value));
+    e.top = top;
+}
+
+# a function written as a value, closed over the variables it reaches
+fun closure(e: *Emitter, n: *Node, to: u32) {
+    if (n.c == nil) {
+        ins_bx(e, n, C.LOADFN, to, n.slot);
+        ret;
+    }
+    ins_bx(e, n, C.CLOSURE, to, n.slot);
+    var k: *Node = n.c;
+    for (k != nil) {
+        val own: u32 = cell_of(e, k.decl);
+        if (own != NONE) { ins(e, C.CAPTURE, 1, own, 0); }
+        or               { ins(e, C.CAPTURE, 0, k.decl.slot, 0); }
+        k = k.peer;
+    }
+}
+
+# a call, or with run set the start of a task. the function and what it is
+# given sit in a row of registers that starts where the result goes
+fun call(e: *Emitter, n: *Node, to: u32, run: bool) {
+    mark(e, n);
+    if (n.op != N.B_NONE) {
+        builtin(e, n, to);
+        ret;
+    }
+    val top:  u32 = e.top;
+    var base: u32 = to;
+    if (to + 1 != e.top) { base = alloc(e, n); }
+    val callee: *Node = n.a;
+    val d:      *Node = n.decl;
+    var count:  u32   = 0;
+    var invoke: bool  = 0;
+    if (d != nil) {
+        if (N.has(d, N.METHOD)) {
+            settle(e, callee.a);
+            count = 1;
+        }
+    }
+    or (callee.kind == N.MEMBER && callee.a.type.kind == N.T_ANY) {
+        settle(e, callee.a);
+        invoke = 1;
+    }
+    or {
+        expr_to(e, callee, base);
+        e.top = base + 1;
+    }
+    var arg: *Node = n.list;
+    for (arg != nil) {
+        settle(e, arg);
+        count = count + 1;
+        arg   = arg.next;
+    }
+    if (d != nil) {
+        # a parameter the call leaves out is passed as nil, and takes its default inside
+        val want: u32 = N.count(d.list);
+        for (count < want) {
+            ins(e, C.LOADNIL, alloc(e, n), 0, 0);
+            count = count + 1;
+        }
+        if (run) {
+            ins_bx(e, n, C.LOADFN, base, d.slot);
+            ins(e, C.RUN, base, count, 0);
+        }
+        or (N.has(d, N.NATIVE) && !defaults(d)) { ins_bx(e, n, C.CALLN, base, e.native_of[d.slot]); }
+        or                                      { ins_bx(e, n, C.CALLF, base, d.slot); }
+    }
+    or (invoke) { ins_arg(e, C.INVOKE, base, count, text(e, callee.name)); }
+    or {
+        val known: bool = callee.type.kind == N.T_FUN;
+        var op:    u8   = C.CALLX;
+        if (run && known) { op = C.RUN; }
+        or (run)          { op = C.RUNX; }
+        or (known)        { op = C.CALL; }
+        ins(e, op, base, count, 0);
+    }
+    move(e, to, base);
+    e.top = top;
+}
+
+# whether any parameter of a function has a default
+fun defaults(d: *Node) bool {
+    var q: *Node = d.list;
+    for (q != nil) {
+        if (q.b != nil) { ret 1; }
+        q = q.next;
+    }
+    ret 0;
+}
+
+# a member that comes with the language, which is one instruction
+fun builtin(e: *Emitter, n: *Node, to: u32) {
+    val top: u32 = e.top;
+    val o:   u32 = expr(e, n.a.a);
+    # through an []any or an @any the item type is only known when the program runs
+    val loose: bool = n.a.a.type.elem != nil && n.a.a.type.elem.kind == N.T_ANY;
+    if (n.op == N.B_PUSH && loose) { ins(e, C.PUSHC, o, expr(e, n.list), 0); }
+    or (n.op == N.B_PUSH)          { ins(e, C.PUSH, o, expr(e, n.list), 0); }
+    or (n.op == N.B_SEND && loose) { ins(e, C.SENDC, o, expr(e, n.list), 0); }
+    or (n.op == N.B_SEND)          { ins(e, C.SEND, o, expr(e, n.list), 0); }
+    or (n.op == N.B_POP)           { ins(e, C.POP, to, o, 0); }
+    or (n.op == N.B_TAKE)          { ins(e, C.TAKE, to, o, 0); }
+    or (n.op == N.B_WAIT)          { ins(e, C.WAIT, to, o, 0); }
+    or (n.op == N.B_DONE)          { ins(e, C.DONE, o, 0, 0); }
+    or (n.op == N.B_STOP)          { ins(e, C.STOP, o, 0, 0); }
+    e.top = top;
+}
+
+# the statements of a block. what they declare is gone at its end
+fun block(e: *Emitter, b: *Node) {
+    val top: u32   = e.top;
+    var s:   *Node = b.list;
+    for (s != nil) {
+        statement(e, s);
+        s = s.next;
+    }
+    e.top = top;
+}
+
+# give a declared name its register, in a cell when an inner function reaches it
+fun declare(e: *Emitter, d: *Node, at: u32) {
+    d.slot = at;
+    if (N.has(d, N.CAPTURED)) { ins(e, C.CELL, at, at, 0); }
+}
+
+# leave the try and lock blocks opened since a point, before jumping out of them
+fun leave(e: *Emitter, since: u32) {
+    if (e.handlers > since) { ins(e, C.LEAVE, e.handlers - since, 0, 0); }
+}
+
+# one statement. while it is emitted the registers no name holds yet are free
+fun statement(e: *Emitter, n: *Node) {
+    val free: u32 = e.free;
+    e.free = e.top;
+    simple(e, n);
+    e.free = free;
+}
+
+# the code of one statement, whatever its kind
+fun simple(e: *Emitter, n: *Node) {
+    val k: u8 = n.kind;
+    mark(e, n);
+    if (k == N.VAR) {
+        # the checker gave one with no value the default of its type, so there is always a value
+        if (n.home == N.HOME_GLOBAL) {
+            val top: u32 = e.top;
+            ins_bx(e, n, C.SETG, expr(e, n.b), n.slot);
+            e.top = top;
+            ret;
+        }
+        val at: u32 = alloc(e, n);
+        expr_to(e, n.b, at);
+        e.top = at + 1;
+        declare(e, n, at);
+        ret;
+    }
+    val top: u32 = e.top;
+    if (k == N.ASSIGN) { assign(e, n); }
+    or (k == N.EXPR)   { expr_to(e, n.a, alloc(e, n)); }
+    or (k == N.BLOCK)  { block(e, n); }
+    or (k == N.IF) {
+        var no:   u32 = NONE;
+        var done: u32 = NONE;
+        test(e, n.a, 0, ?no);
+        block(e, n.b);
+        if (n.c != nil) {
+            jump(e, C.JMP, 0, ?done);
+            bind(e, ?no);
+            if (n.c.kind == N.IF) { statement(e, n.c); }
+            or                    { block(e, n.c); }
+        }
+        bind(e, ?no);
+        bind(e, ?done);
+    }
+    or (k == N.FOR) { loop(e, n); }
+    or (k == N.RET) {
+        if (n.a == nil) {
+            leave(e, 0);
+            ins(e, C.RET0, 0, 0, 0);
+        }
+        or {
+            val r: u32 = expr(e, n.a);
+            leave(e, 0);
+            ins(e, C.RET, r, 0, 0);
+        }
+    }
+    or (k == N.BRK) {
+        leave(e, e.loop.handlers);
+        jump(e, C.JMP, 0, ?e.loop.brk);
+    }
+    or (k == N.CNT) {
+        leave(e, e.loop.handlers);
+        jump(e, C.JMP, 0, ?e.loop.cnt);
+    }
+    or (k == N.FAIL) { ins(e, C.FAIL, expr(e, n.a), 0, 0); }
+    or (k == N.LOCK) {
+        if (n.a != nil) { ins(e, C.LOCK, expr(e, n.a), 0, 0); }
+        or              { ins(e, C.LOCK, 0, 1, 0); }
+        e.handlers = e.handlers + 1;
+        block(e, n.b);
+        e.handlers = e.handlers - 1;
+        ins(e, C.LEAVE, 1, 0, 0);
+    }
+    e.top = top;
+}
+
+# an assignment to a name, to a field, or to an item at an index
+fun assign(e: *Emitter, n: *Node) {
+    val place: *Node = n.a;
+    val d:     *Node = place.decl;
+    if (place.kind == N.NAME || (place.kind == N.MEMBER && place.a.type.kind == N.T_MODULE)) {
+        if (d.home == N.HOME_GLOBAL)    { ins_bx(e, n, C.SETG, expr(e, n.b), d.slot); }
+        or (place.home == N.HOME_UPPER) { ins(e, C.UPSET, cell_of(e, d), expr(e, n.b), 0); }
+        or (N.has(d, N.CAPTURED))       { ins(e, C.CELLSET, d.slot, expr(e, n.b), 0); }
+        or (direct(n.b))                { expr_to(e, n.b, d.slot); }
+        or                              { move(e, d.slot, expr(e, n.b)); }
+        ret;
+    }
+    val o: u32 = expr(e, place.a);
+    if (place.kind == N.MEMBER) {
+        val ok: u8 = place.a.type.kind;
+        if (ok == N.T_STRICT) {
+            field(e, place, o, place.slot, n.b);
+            ret;
+        }
+        val v:  u32 = expr(e, n.b);
+        val at: u32 = key(e, place.name);
+        if (ok == N.T_REC && at != NONE) { ins(e, C.SETK, o, at, v); }
+        or {
+            val t: u32 = alloc(e, place);
+            ins_bx(e, place, C.LOADS, t, text(e, place.name));
+            if (ok == N.T_REC) { ins(e, C.SETV, o, t, v); }
+            or                 { ins(e, C.SETX, o, t, v); }
+        }
+        ret;
+    }
+    val i:  u32 = expr(e, place.b);
+    val v:  u32 = expr(e, n.b);
+    val ok: u8  = place.a.type.kind;
+    var op: u8  = C.SETX;
+    if (ok == N.T_ARRAY) {
+        op = C.SETI;
+        if (place.a.type.elem.kind == N.T_ANY) { op = C.SETIC; }
+    }
+    or (ok == N.T_REC) { op = C.SETV; }
+    ins(e, op, o, i, v);
+}
+
+# a for of any kind: without end, while a test holds, over a count, a channel or a walk
+fun loop(e: *Emitter, n: *Node) {
+    var l: Loop = Loop{brk: NONE, cnt: NONE, handlers: e.handlers, outer: e.loop};
+    e.loop = ?l;
+    if (n.op == N.FOR_EVER || n.op == N.FOR_WHILE) {
+        val again: u32 = e.code.len::u32;
+        if (n.op == N.FOR_WHILE) { test(e, n.a, 0, ?l.brk); }
+        block(e, n.b);
+        bind_to(e, ?l.cnt, again);
+        jump_back(e, again);
+    }
+    or (n.a.kind == N.RANGE) {
+        # a count lives in three registers: where it stands, its end, and the visible name
+        val at: u32 = alloc(e, n);
+        alloc(e, n);
+        alloc(e, n);
+        expr_to(e, n.a.a, at);
+        expr_to(e, n.a.b, at + 1);
+        e.top = at + 3;
+        var none: u32 = NONE;
+        jump(e, C.FORPREP, at, ?none);
+        val body: u32 = e.code.len::u32;
+        loop_name(e, n.list, at + 2);
+        block(e, n.b);
+        bind(e, ?l.cnt);
+        aim(e, word(e, C.make_sbx(C.FORLOOP, at, 0)), body);
+        bind(e, ?none);
+    }
+    or (n.a.type.kind == N.T_CHAN) {
+        val ch:    u32 = expr(e, n.a);
+        val at:    u32 = alloc(e, n);
+        val again: u32 = e.code.len::u32;
+        var body:  u32 = NONE;
+        ins(e, C.TAKE, at, ch, 0);
+        jump(e, C.JNN, at, ?body);
+        jump(e, C.JMP, 0, ?l.brk);
+        bind(e, ?body);
+        loop_name(e, n.list, at);
+        block(e, n.b);
+        bind_to(e, ?l.cnt, again);
+        jump_back(e, again);
+    }
+    or {
+        # a walk lives in four registers: what is walked, the place in it, the key and the value
+        val at: u32 = alloc(e, n);
+        alloc(e, n);
+        alloc(e, n);
+        alloc(e, n);
+        expr_to(e, n.a, at);
+        e.top = at + 4;
+        word(e, C.make_sbx(C.LOADI, at + 1, 0));
+        var step: u32 = NONE;
+        jump(e, C.JMP, 0, ?step);
+        val body: u32 = e.code.len::u32;
+        if (n.list.next != nil) {
+            loop_name(e, n.list, at + 2);
+            loop_name(e, n.list.next, at + 3);
+        }
+        or { loop_name(e, n.list, at + 3); }
+        block(e, n.b);
+        bind(e, ?l.cnt);
+        bind(e, ?step);
+        var op: u8 = C.ITER;
+        if (n.a.type.kind == N.T_ARRAY) { op = C.ITERA; }
+        aim(e, word(e, C.make_sbx(op, at, 0)), body);
+    }
+    bind(e, ?l.brk);
+    e.loop = l.outer;
+}
+
+# a loop's name reads the register the loop fills. when an inner function
+# reaches it, each turn gets a cell of its own
+fun loop_name(e: *Emitter, d: *Node, at: u32) {
+    d.slot = at;
+    if (N.has(d, N.CAPTURED)) {
+        d.slot = alloc(e, d);
+        ins(e, C.CELL, d.slot, at, 0);
+    }
+}
+
+# one function: a FUN, or a FILE for its top-level code
+fun function(e: *Emitter, n: *Node) {
+    val start: u32 = e.code.len::u32;
+    val lines: u32 = e.lines.len::u32;
+    e.fn       = n;
+    e.top      = 0;
+    e.max      = 0;
+    e.handlers = 0;
+    e.loop     = nil;
+    e.line     = 0;
+    e.inline   = 0;
+    e.full     = 0;
+    var nparams: u32   = 0;
+    var ncells:  u32   = 0;
+    var q:       *Node = nil;
+    if (n.kind == N.FUN) { q = n.list; }
+    for (q != nil) {
+        q.slot  = alloc(e, q);
+        nparams = nparams + 1;
+        q       = q.next;
+    }
+    var k: *Node = n.c;
+    for (k != nil) {
+        ncells = ncells + 1;
+        k      = k.peer;
+    }
+    if (ncells > 255) { error(e, n, "this function reaches too many outer variables"); }
+    e.free = nparams;
+    mark(e, n);
+    if (n.kind == N.FUN) {
+        q = n.list;
+        for (q != nil) {
+            if (q.b != nil) {
+                var given: u32 = NONE;
+                jump(e, C.JNN, q.slot, ?given);
+                expr_to(e, q.b, q.slot);
+                e.top = nparams;
+                bind(e, ?given);
+            }
+            if (N.has(q, N.CAPTURED)) { ins(e, C.CELL, q.slot, q.slot, 0); }
+            q = q.next;
+        }
+    }
+    if (n.kind == N.FILE) {
+        var s: *Node = n.list;
+        for (s != nil) {
+            if (s.kind != N.USE && s.kind != N.DEF && s.kind != N.FUN) { statement(e, s); }
+            s = s.next;
+        }
+    }
+    or (N.has(n, N.NATIVE)) {
+        # the host's function is given this one's parameters, moved up a row
+        val base: u32 = alloc(e, n);
+        var i:    u32 = 0;
+        for (i < nparams) {
+            ins(e, C.MOVE, alloc(e, n), i, 0);
+            i = i + 1;
+        }
+        ins_bx(e, n, C.CALLN, base, e.native_of[n.slot]);
+        ins(e, C.RET, base, 0, 0);
+    }
+    or { block(e, n.b); }
+    ins(e, C.RET0, 0, 0, 0);
+    var f: Function = Function{a: e.a, code: ?e.code.items[start], count: e.code.len::u32 - start};
+    var i: u64      = 0;
+    for (i < e.npasses) {
+        e.passes[i](?f);
+        i = i + 1;
+    }
+    squeeze(e, start, lines);
+    val r: *F.FunRec = ?e.funs[n.slot];
+    r.code   = start;
+    r.ncode  = e.code.len::u32 - start;
+    r.lines  = lines;
+    r.nlines = e.lines.len::u32 - lines;
+    r.name   = text(e, n.name);
+    r.module = n.owner;
+    r.type   = F.NONE;
+    if (n.kind == N.FUN && n.type != nil) { r.type = n.type.id; }
+    r.nregs   = e.max::u16;
+    r.nparams = nparams::u8;
+    r.ncells  = ncells::u8;
+}
+
+# the name the host knows a native by: its file's path, a dot, and its own name
+fun qualified(e: *Emitter, n: *Node) View {
+    var b: Buf = buf.init(e.a);
+    buf.add(?b, e.p.modules.items[n.owner].path);
+    buf.byte(?b, '.');
+    buf.add(?b, n.name);
+    ret buf.view_of(?b);
+}
+
+# take the NOPs out of a function's code, moving its jumps and lines to match
+fun squeeze(e: *Emitter, start: u32, lines: u32) {
+    val count: u32  = e.code.len::u32 - start;
+    val code:  *u32 = ?e.code.items[start];
+    # where each word ends up, counted from the function's start
+    val to:   *u32 = mem.make[u32](e.a, count::u64 + 1);
+    var kept: u32  = 0;
+    var i:    u32  = 0;
+    for (i < count) {
+        to[i] = kept;
+        if (C.op(code[i]) != C.NOP) { kept = kept + 1; }
+        i = i + 1;
+    }
+    to[count] = kept;
+    if (kept != count) {
+        i = 0;
+        for (i < count) {
+            val w: u32 = code[i];
+            if (C.op(w) != C.NOP) {
+                var out: u32 = w;
+                if (C.INFO[C.op(w)].jump != 0) {
+                    val target: u32 = (i::i32 + 1 + C.jump_of(w))::u32;
+                    out = C.with_jump(w, to[target]::i32 - to[i]::i32 - 1);
+                }
+                code[to[i]] = out;
+            }
+            i = i + 1;
+        }
+        var l: u64 = lines::u64;
+        for (l < e.lines.len) {
+            e.lines.items[l].pc = start + to[e.lines.items[l].pc - start];
+            l                   = l + 1;
+        }
+        e.code.len  = (start + kept)::u64;
+        e.chain.len = e.code.len;
+    }
+    # a line no instruction is left on is told by the one that follows it
+    var keep: u64 = lines::u64;
+    var l:    u64 = lines::u64;
+    for (l < e.lines.len) {
+        if (l + 1 == e.lines.len || e.lines.items[l + 1].pc != e.lines.items[l].pc) {
+            e.lines.items[keep] = e.lines.items[l];
+            keep                = keep + 1;
+        }
+        l = l + 1;
+    }
+    e.lines.len = keep;
+    mem.free[u32](e.a, to, count::u64 + 1);
+}
+
+# add zero bytes up to the next 8-byte boundary
+fun align(b: *Buf) {
+    for (b.len % 8 != 0) { buf.byte(b, 0); }
+}
+
+# add the bytes of count values to the image, and say where they went
+fun put[T](b: *Buf, items: *T, count: u64) F.Span {
+    align(b);
+    val at: u32 = b.len::u32;
+    buf.add(b, View{data: items::*u8, len: count * $size_of(T)});
+    ret F.Span{at: at, count: count::u32};
+}
+
+# what a type is, as an image tells it in TypeRec.kind
+fun kind_of(t: *Type) u8 {
+    val k: u8 = t.kind;
+    if (k == N.T_NUM)    { ret F.T_NUM; }
+    if (k == N.T_STR)    { ret F.T_STR; }
+    if (k == N.T_BOOL)   { ret F.T_BOOL; }
+    if (k == N.T_ANY)    { ret F.T_ANY; }
+    if (k == N.T_REC)    { ret F.T_REC; }
+    if (k == N.T_TASK)   { ret F.T_TASK; }
+    if (k == N.T_ARRAY)  { ret F.T_ARRAY; }
+    if (k == N.T_CHAN)   { ret F.T_CHAN; }
+    if (k == N.T_FUN)    { ret F.T_FUN; }
+    if (k == N.T_STRICT) { ret F.T_STRICT; }
+    ret F.T_NEVER;
+}
+
+# add a word to the lists that types and modules point into
+fun link(e: *Emitter, w: u32) {
+    list.push[u32](?e.links, w);
+}
+
+# move a list of words that was gathered apart onto the end of links
+fun gathered(e: *Emitter, words: *List[u32]) {
+    var i: u64 = 0;
+    for (i < words.len) {
+        link(e, words.items[i]);
+        i = i + 1;
+    }
+    list.dnit[u32](words);
+}
+
+# a default as an image tells it: a kind and above it what the kind names
+fun default_of(e: *Emitter, n: *Node) u32 {
+    if (n.kind == N.NIL)                        { ret F.D_NIL; }
+    if (n.kind == N.NUM)                        { ret F.D_NUM | (number(e, n.num) << F.D_BITS); }
+    if (n.kind == N.UNARY)                      { ret F.D_NUM | (number(e, -n.a.num) << F.D_BITS); }
+    if (n.kind == N.STR)                        { ret F.D_STR | (text(e, n.name) << F.D_BITS); }
+    if (n.kind == N.BOOL)                       { ret F.D_BOOL | (n.num::u32 << F.D_BITS); }
+    if (n.kind == N.NAME || n.kind == N.MEMBER) { ret F.D_GLOBAL | (n.decl.slot << F.D_BITS); }
+    # what is inside is gathered first, since any of it may add a list of its own
+    var words: List[u32] = list.init[u32](e.a);
+    var item:  *Node     = n.list;
+    for (item != nil) {
+        if (n.kind == N.RECORD) {
+            list.push[u32](?words, text(e, item.name));
+            list.push[u32](?words, default_of(e, item.a));
+        }
+        or { list.push[u32](?words, default_of(e, item)); }
+        item = item.next;
+    }
+    val at: u32 = e.links.len::u32;
+    if (n.kind == N.ARRAY) { link(e, n.type.elem.id); }
+    link(e, N.count(n.list));
+    gathered(e, ?words);
+    if (n.kind == N.ARRAY) { ret F.D_ARRAY | (at << F.D_BITS); }
+    ret F.D_REC | (at << F.D_BITS);
+}
+
+# the program's types, with the lists they point into
+fun types(e: *Emitter) *F.TypeRec {
+    val out: *F.TypeRec = mem.make[F.TypeRec](e.a, e.p.types.len);
+    var i:   u64        = 0;
+    for (i < e.p.types.len) {
+        val t: *Type      = e.p.types.items[i];
+        val r: *F.TypeRec = ?out[i];
+        r.kind     = kind_of(t);
+        r.elem     = F.NONE;
+        r.defaults = F.NONE;
+        r.links    = e.links.len::u32;
+        if (t.elem != nil) { r.elem = t.elem.id; }
+        if (t.kind == N.T_FUN) {
+            r.count = t.nparams;
+            var j: u32 = 0;
+            for (j < t.nparams) {
+                link(e, t.params[j].id);
+                j = j + 1;
+            }
+        }
+        or (t.kind == N.T_STRICT) {
+            r.name  = text(e, t.name);
+            r.count = N.count(t.def.list);
+            var f: *Node = t.def.list;
+            for (f != nil) {
+                link(e, text(e, f.name));
+                f = f.next;
+            }
+            f = t.def.list;
+            for (f != nil) {
+                link(e, f.type.id);
+                f = f.next;
+            }
+            var m: *Node = t.def.b;
+            for (m != nil) {
+                link(e, text(e, m.name));
+                link(e, m.slot);
+                r.members = r.members + 1;
+                m         = m.peer;
+            }
+            f = t.def.list;
+            # a type whose fields all start as nil needs no list
+            var words: List[u32] = list.init[u32](e.a);
+            var some:  u32       = F.D_NIL;
+            f = t.def.list;
+            for (f != nil) {
+                list.push[u32](?words, default_of(e, f.b));
+                some = some | words.items[words.len - 1];
+                f    = f.next;
+            }
+            if (some != F.D_NIL) { r.defaults = e.links.len::u32; }
+            or                   { words.len = 0; }
+            gathered(e, ?words);
+        }
+        i = i + 1;
+    }
+    ret out;
+}
+
+# the program's files, each with the names the host can reach in it
+fun modules(e: *Emitter) *F.ModuleRec {
+    val out: *F.ModuleRec = mem.make[F.ModuleRec](e.a, e.p.modules.len);
+    var i:   u64          = 0;
+    for (i < e.p.modules.len) {
+        val m: *Module      = e.p.modules.items[i];
+        val r: *F.ModuleRec = ?out[i];
+        r.path    = text(e, m.path);
+        r.file    = text(e, m.file);
+        r.init    = m.tree.slot;
+        r.exports = e.links.len::u32;
+        var j: u64 = 0;
+        for (j < m.names.len) {
+            val d:    *Node = m.names.items[j];
+            var what: u32   = F.NONE;
+            if (d.kind == N.VAR)                       { what = F.EXPORT_GLOBAL; }
+            or (d.kind == N.FUN)                       { what = F.EXPORT_FUN; }
+            or (d.kind == N.DEF && N.has(d, N.STRICT)) { what = F.EXPORT_TYPE; }
+            if (what != F.NONE) {
+                link(e, text(e, d.name));
+                link(e, what);
+                if (what == F.EXPORT_TYPE) { link(e, d.type.id); }
+                or                         { link(e, d.slot); }
+                link(e, d.type.id);
+                r.nexports = r.nexports + 1;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    ret out;
+}
+
+# lay the finished parts out as one image
+fun finish(e: *Emitter) View {
+    val trecs: *F.TypeRec   = types(e);
+    val mrecs: *F.ModuleRec = modules(e);
+    var i:     u64          = 0;
+    for (i < e.natives.len) {
+        e.natives.items[i].name = text(e, qualified(e, e.p.funs.items[e.natives.items[i].fun]));
+        i                       = i + 1;
+    }
+    var b: Buf      = buf.init(e.a);
+    var h: F.Header = F.Header{magic: F.MAGIC, version: F.VERSION, globals: e.p.globals, err: e.p.t_err.id, num: e.p.t_num.id, str: e.p.t_str.id, any: e.p.t_any.id};
+    buf.zeros(?b, $size_of(F.Header));
+    h.nums = put[f64](?b, e.nums.items, e.nums.len);
+    # every text is a finished object the vm uses where it lies
+    val offsets: *u32 = mem.make[u32](e.a, e.texts.len);
+    align(?b);
+    h.text.at = b.len::u32;
+    i         = 0;
+    for (i < e.texts.len) {
+        val v: View  = e.texts.items[i];
+        var s: F.Str = F.Str{head: F.Head{kind: F.K_STR, flags: F.STATIC | F.HASHED, aux: view.hash(v)}, len: v.len};
+        offsets[i] = put[F.Str](?b, ?s, 1).at;
+        buf.add(?b, v);
+        buf.byte(?b, 0);
+        i = i + 1;
+    }
+    align(?b);
+    h.text.count = b.len::u32 - h.text.at;
+    h.strs       = put[u32](?b, offsets, e.texts.len);
+    h.types      = put[F.TypeRec](?b, trecs, e.p.types.len);
+    h.links      = put[u32](?b, e.links.items, e.links.len);
+    h.funs       = put[F.FunRec](?b, e.funs, e.p.funs.len);
+    h.code       = put[u32](?b, e.code.items, e.code.len);
+    h.lines      = put[F.LineRec](?b, e.lines.items, e.lines.len);
+    h.inlines    = put[F.InlineRec](?b, e.inlines.items, e.inlines.len);
+    h.natives    = put[F.NativeRec](?b, e.natives.items, e.natives.len);
+    h.modules    = put[F.ModuleRec](?b, mrecs, e.p.modules.len);
+    align(?b);
+    h.values.at    = b.len::u32;
+    h.values.count = e.p.funs.len::u32;
+    i              = 0;
+    for (i < e.p.funs.len) {
+        var f: F.Fn = F.Fn{head: F.Head{kind: F.K_FN, flags: F.STATIC, aux: i::u32}};
+        put[F.Fn](?b, ?f, 1);
+        i = i + 1;
+    }
+    align(?b);
+    h.size = b.len::u32;
+    val bytes: *u8 = (?h)::*u8;
+    i = 0;
+    for (i < $size_of(F.Header)) {
+        b.items[i] = bytes[i];
+        i          = i + 1;
+    }
+    ret buf.view_of(?b);
+}
+
+# a checked program as an image. passes run over each function's code as it is made
+# ---
+# p:       the checked program. what cannot be emitted is added to its diags
+# passes:  the passes to run, in order. nil for none
+# npasses: how many passes there are
+# ret:     the image, allocated from the program's allocator. it is given back
+#          with or without problems, and one that has any is not to be run
+pub fun emit(p: *Program, passes: *CodePass, npasses: u64) View {
+    var e: Emitter = Emitter{p: p, a: p.a, diags: p.diags, passes: passes, npasses: npasses};
+    e.code      = list.init[u32](p.a);
+    e.chain     = list.init[u32](p.a);
+    e.lines     = list.init[F.LineRec](p.a);
+    e.inlines   = list.init[F.InlineRec](p.a);
+    e.nums      = list.init[f64](p.a);
+    e.texts     = list.init[View](p.a);
+    e.links     = list.init[u32](p.a);
+    e.natives   = list.init[F.NativeRec](p.a);
+    e.funs      = mem.make[F.FunRec](p.a, p.funs.len);
+    e.native_of = mem.make[u32](p.a, p.funs.len);
+    var i: u64 = 0;
+    for (i < p.funs.len) {
+        val n: *Node = p.funs.items[i];
+        e.native_of[i] = NONE;
+        if (n.kind == N.FUN && N.has(n, N.NATIVE)) {
+            e.native_of[i] = e.natives.len::u32;
+            list.push[F.NativeRec](?e.natives, F.NativeRec{fun: i::u32});
+        }
+        i = i + 1;
+    }
+    # the first file is emitted first, so its numbers and names get the short indexes
+    i = p.funs.len;
+    for (i > 0) {
+        i = i - 1;
+        function(?e, p.funs.items[i]);
+    }
+    ret finish(?e);
+}

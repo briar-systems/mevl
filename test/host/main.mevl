@@ -1,0 +1,114 @@
+use game
+
+def player as {
+    name:  str
+    score: num
+    tags:  []str
+}
+
+var LIMIT:    num    = 3
+var counter:  num    = 0
+var title:    str    = "start"
+var best:     player = nil
+var names:    []str  = []
+var settings: rec    = {}
+
+fun add(a: num, b: num) num do
+    ret a + b
+end
+
+fun greet(name: str) str do
+    ret "hello {name}"
+end
+
+fun bump() do
+    counter = counter + 1
+end
+
+fun both(yes: bool, value: any) any do
+    if yes do
+        ret value
+    end
+    ret nil
+end
+
+fun explode() do
+    fail "boom"
+end
+
+fun sound(name: str) num do
+    ret game.play(name, 2)
+end
+
+fun quiet(name: str) num do
+    ret game.play(name)
+end
+
+fun caught() str do
+    var e: err = try do
+        game.play(nil)
+    end
+    ret e.message
+end
+
+fun mistyped() str do
+    ret game.wrong()
+end
+
+fun area(shape: rec) num do
+    ret shape.size.w * shape.size.h
+end
+
+fun score(p: player) num do
+    ret p.score + p.tags.len
+end
+
+fun keep(value: any) do
+    settings.kept = value
+end
+
+# make enough garbage that the collector runs
+fun churn() num do
+    var last: num = 0
+    for round in 1..200 do
+        var xs: []num = []
+        for i in 1..500 do
+            xs.push(i)
+        end
+        last = xs.len
+    end
+    ret last
+end
+
+fun naps(count: num) num do
+    var tasks: []task = []
+    for i in 1..count do
+        tasks.push(run game.nap(i))
+    end
+    var sum: num = 0
+    for t in tasks do
+        sum = sum + t.wait()
+    end
+    ret sum
+end
+
+fun later(out: @num) do
+    out.send(game.nap(7))
+end
+
+var pending: @num = []
+fun leave_behind() do
+    run later(pending)
+end
+
+fun taken() num do
+    ret pending.take()
+end
+
+fun doomed() do
+    fail "lost"
+end
+
+fun abandon() do
+    run doomed()
+end

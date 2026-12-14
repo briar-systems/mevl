@@ -1,0 +1,89 @@
+# the language server on stdin and stdout, as an editor starts it: each message
+# comes after a header that gives its length, and each answer goes out the same way
+use A: std.allocator;
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.view;
+use mevl.lsp.server;
+use std.allocator.arena;
+use fs: std.filesystem;
+use std.io.error.Error;
+use std.io.writer;
+use std.memory;
+use std.types.error.err;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.view.View;
+
+# where a message's body starts in what has arrived, or 0 when its header has not all come
+fun framed(v: View) u64 {
+    var i: u64 = 0;
+    for (i + 4 <= v.len) {
+        if (v.data[i] == '\r' && v.data[i + 1] == '\n' && v.data[i + 2] == '\r' && v.data[i + 3] == '\n') { ret i + 4; }
+        i = i + 1;
+    }
+    ret 0;
+}
+
+# the length a header gives
+fun length(header: View) u64 {
+    val key: View = view.of("content-length:");
+    var i:   u64  = 0;
+    for (i + key.len <= header.len) {
+        var k: u64 = 0;
+        for (k < key.len && (header.data[i + k] | 32) == key.data[k]) { k = k + 1; }
+        if (k == key.len) {
+            var n: u64 = 0;
+            i = i + k;
+            for (i < header.len && header.data[i] == ' ') { i = i + 1; }
+            for (i < header.len && header.data[i] >= '0' && header.data[i] <= '9') {
+                n = n * 10 + (header.data[i] - '0')::u64;
+                i = i + 1;
+            }
+            ret n;
+        }
+        i = i + 1;
+    }
+    ret 0;
+}
+
+# serve an editor over stdin and stdout until it says exit or stdin ends
+# ---
+# a:   allocator for what lasts as long as the server. what one message needs
+#      is in an arena on it, emptied after each
+# ret: the exit code: 0 after a shutdown and then an exit, 1 when the editor
+#      left any other way, 70 when the arena could not be made
+pub fun serve(a: *A.Allocator) i64 {
+    var ar:      arena.Arena;
+    var scratch: A.Allocator;
+    val begun:   err[A.Error] = arena.init(?ar, a, 1 << 20);
+    val made:    err[A.Error] = arena.allocator(?scratch, ?ar);
+    if (sel begun.err || sel made.err) { ret 70; }
+    var s:     server.Server;
+    var inbox: Buf = buf.init(a);
+    server.init(?s, a, ?scratch);
+    for (!s.done) {
+        # a message is a header that gives its length, an empty line, and that many bytes
+        val body: u64 = framed(buf.view_of(?inbox));
+        var size: u64 = 0;
+        if (body > 0) { size = length(View{data: inbox.items, len: body}); }
+        if (body == 0 || inbox.len < body + size) {
+            var chunk: [65536]u8;
+            val got:   res[usize, Error] = fs.read(fs.STDIN, ?chunk[0], 65536);
+            if (sel got.err) { brk; }
+            if (got.ok == 0) { brk; }
+            buf.add(?inbox, View{data: ?chunk[0], len: got.ok});
+            cnt;
+        }
+        var out: Buf = buf.init(?scratch);
+        server.handle(?s, View{data: ?inbox.items[body], len: size}, ?out);
+        var w:     writer.Writer          = fs.writer(fs.STDOUT);
+        val wrote: err[writer.WriteError] = writer.write_all(?w, out.items, out.len);
+        memory.raw_move(inbox.items, ?inbox.items[body + size], inbox.len - body - size);
+        inbox.len = inbox.len - body - size;
+        arena.reset(?ar);
+    }
+    # an editor that leaves without asking to shut down first has gone wrong
+    if (s.closing && s.done) { ret 0; }
+    ret 1;
+}

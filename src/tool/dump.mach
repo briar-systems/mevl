@@ -1,0 +1,97 @@
+# an image written out for reading: each function and its instructions
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use C: mevl.image.code;
+use F: mevl.image.format;
+use O: mevl.vm.object;
+
+# add a number that may be below zero, in digits
+fun int(b: *Buf, n: i64) {
+    if (n < 0) {
+        buf.byte(b, '-');
+        buf.uint(b, (0 - n)::u64);
+        ret;
+    }
+    buf.uint(b, n::u64);
+}
+
+# pad what was written since from out to a width
+fun column(b: *Buf, from: u64, width: u64) {
+    for (b.len - from < width) { buf.byte(b, ' '); }
+}
+
+# one instruction on a line: how far into its function it is, its name, its
+# operands, and where it jumps to when it jumps
+fun word(b: *Buf, img: *F.Image, at: u32, i: u32) {
+    val info:  *C.Info = ?C.INFO[C.op(i)];
+    val start: u64     = b.len;
+    buf.text(b, "    ");
+    buf.uint(b, at::u64);
+    column(b, start, 10);
+    buf.text(b, info.name);
+    column(b, start, 20);
+    if (info.form == C.ABC) {
+        buf.uint(b, C.a(i)::u64);
+        buf.byte(b, ' ');
+        buf.uint(b, C.b(i)::u64);
+        buf.byte(b, ' ');
+        buf.uint(b, C.c(i)::u64);
+    }
+    or (info.form == C.ABX) {
+        buf.uint(b, C.a(i)::u64);
+        buf.byte(b, ' ');
+        buf.uint(b, C.bx(i)::u64);
+    }
+    or (info.form == C.ASBX) {
+        buf.uint(b, C.a(i)::u64);
+        buf.byte(b, ' ');
+        int(b, C.sbx(i)::i64);
+    }
+    or (info.form == C.AX) { buf.uint(b, C.ax(i)::u64); }
+    or                     { int(b, C.sax(i)::i64); }
+    if (info.jump != 0) {
+        buf.text(b, "  -> ");
+        int(b, at::i64 + 1 + C.jump_of(i)::i64);
+    }
+    buf.byte(b, '\n');
+}
+
+# write an image out for reading: each function with how many values it takes
+# and registers it uses, then its instructions under the lines they came from
+# ---
+# b:   buffer the text is added to
+# img: an image that F.open has opened
+pub fun dump(b: *Buf, img: *F.Image) {
+    var n: u32 = 0;
+    for (n < img.head.funs.count) {
+        val f: *F.FunRec = ?img.funs[n];
+        buf.text(b, "fun ");
+        buf.uint(b, n::u64);
+        buf.byte(b, ' ');
+        buf.add(b, O.text(F.text(img, f.name)));
+        buf.text(b, "  values ");
+        buf.uint(b, f.nparams::u64);
+        buf.text(b, "  registers ");
+        buf.uint(b, f.nregs::u64);
+        buf.byte(b, '\n');
+        var line: u32 = 0;
+        var at:   u32 = 0;
+        for (at < f.ncode) {
+            for (line < f.nlines && img.lines[f.lines + line].pc <= f.code + at) {
+                val l: *F.LineRec = ?img.lines[f.lines + line];
+                buf.text(b, "  line ");
+                buf.uint(b, l.line::u64);
+                # code put in place of a call says whose it is
+                if (l.inline != 0) {
+                    buf.text(b, " of ");
+                    buf.add(b, O.text(F.text(img, img.funs[img.inlines[l.inline - 1].fn].name)));
+                }
+                buf.byte(b, '\n');
+                line = line + 1;
+            }
+            word(b, img, at, img.code[f.code + at]);
+            at = at + 1;
+        }
+        n = n + 1;
+    }
+}

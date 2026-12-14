@@ -1,0 +1,111 @@
+use std.console
+
+var v: any = 5
+console.print(v + 1)   #> 6
+console.print(v * 2)   #> 10
+console.print(v < 10)  #> true
+v = "five"
+console.print(v + "!")    #> five!
+console.print(v < "six")  #> true
+console.print(v.len)      #> 4
+console.print(v[1])       #> f
+v = [1, 2, 3]
+console.print(v.len)  #> 3
+console.print(v[2])   #> 2
+v[2] = 20
+v.push(4)
+console.print(v)        #> [1, 20, 3, 4]
+console.print(v.pop())  #> 4
+v = { name: "rec" }
+console.print(v.name)  #> rec
+v.other = 1
+console.print(v["other"])  #> 1
+
+var n:    num = 5
+var a:    any = n
+var back: num = a
+console.print(back)  #> 5
+a = "text"
+var e: err = try do
+    var wrong: num = a
+end
+console.print(e.message)  #> a num is needed here, and this is a str
+a = nil
+var none: num = a
+console.print(none)  #> nil
+
+console.print(5 is num)      #> true
+console.print("5" is num)    #> false
+console.print("5" is str)    #> true
+console.print(true is bool)  #> true
+console.print(nil is num)    #> false
+console.print(nil is any)    #> false
+# an array written where no array type is expected takes any value
+console.print([1] is []num)  #> false
+console.print([1] is []any)  #> true
+var typed: []num = [1]
+var mixed: any   = typed
+console.print(mixed is []num)        #> true
+console.print(mixed is []str)        #> false
+console.print(mixed is []any)        #> true
+console.print(mixed as num)          #> nil
+console.print((mixed as []num).len)  #> 1
+
+fun describe(x: any) str do
+    if x is num do
+        ret "num {x}"
+    end
+    or x is str do
+        ret "str {x}"
+    end
+    or x == nil do
+        ret "nothing"
+    end
+    ret "other"
+end
+console.print(describe(1))    #> num 1
+console.print(describe("a"))  #> str a
+console.print(describe(nil))  #> nothing
+console.print(describe([]))   #> other
+
+e = try do
+    var x: any = 5
+    console.print(x + "a")
+end
+console.print(e.message)  #> a str is needed here, and this is a num
+e = try do
+    var x: any = 5
+    var y: any = "a"
+    console.print(x + y)
+end
+console.print(e.message)  #> two numbers or two texts are needed here, and these are a num and a str
+e = try do
+    var x: any = 5
+    var y: any = "a"
+    console.print(x < y)
+end
+console.print(e.message)  #> two numbers or two texts are needed here, and these are a num and a str
+e = try do
+    var x: any = 5
+    x()
+end
+console.print(e.message)  #> a num is not a function to call
+e = try do
+    var x: any = 5
+    console.print(x.name)
+end
+console.print(e.message)  #> a num has no keys to read
+e = try do
+    var x: any = fun(n: num) num do
+        ret n
+    end
+    x("no")
+end
+console.print(e.message)  #> a num is needed here, and this is a str
+e = try do
+    var x: any = fun(n: num) num do
+        ret n
+    end
+    x(1, 2)
+end
+console.print(e.message)  #> this function takes 1 values, and it was given 2

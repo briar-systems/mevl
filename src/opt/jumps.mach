@@ -1,0 +1,81 @@
+# tidy the jumps of one function's code: a jump that lands on another goes
+# straight to where that one leads, and what no path reaches is taken out
+use mevl.back.emit.Function;
+use mevl.core.mem;
+use C: mevl.image.code;
+use std.types.bool.bool;
+
+# the index of the instruction that jump w, which sits at index i, goes to
+fun target(i: u32, w: u32) u32 {
+    ret (i::i32 + 1 + C.jump_of(w))::u32;
+}
+
+# where a jump to at really ends up. a jump back is left alone: it is where a
+# loop gives other tasks their turn, so nothing may skip it
+fun lands(f: *Function, at: u32) u32 {
+    var to:    u32 = at;
+    var steps: u32 = 0;
+    for (steps < f.count && to < f.count && C.op(f.code[to]) == C.JMP && C.jump_of(f.code[to]) > 0) {
+        to    = target(to, f.code[to]);
+        steps = steps + 1;
+    }
+    ret to;
+}
+
+# send every jump that lands on another jump straight to where that one leads
+# ---
+# f: the function's code, rewritten in place
+pub fun thread(f: *Function) {
+    var i: u32 = 0;
+    for (i < f.count) {
+        val w: u32 = f.code[i];
+        if (C.INFO[C.op(w)].jump != 0) {
+            val to: u32 = lands(f, target(i, w));
+            f.code[i] = C.with_jump(w, to::i32 - i::i32 - 1);
+        }
+        i = i + 1;
+    }
+}
+
+# whether an instruction never goes on to the one after it
+fun leaves(op: u8) bool {
+    ret op == C.JMP || op == C.RET || op == C.RET0 || op == C.FAIL;
+}
+
+# mark what can be reached from the first instruction, and blank the rest
+# ---
+# f: the function's code. an instruction no path reaches becomes a NOP
+pub fun sweep(f: *Function) {
+    if (f.count == 0) { ret; }
+    val seen: *u8  = mem.make[u8](f.a, f.count::u64);
+    val todo: *u32 = mem.make[u32](f.a, f.count::u64);
+    var n:    u32  = 1;
+    todo[0] = 0;
+    seen[0] = 1;
+    for (n > 0) {
+        n = n - 1;
+        val i:    u32    = todo[n];
+        val w:    u32    = f.code[i];
+        val op:   u8     = C.op(w);
+        var next: [3]u32 = [3]u32{f.count, f.count, f.count};
+        if (!leaves(op))          { next[0] = i + 1; }
+        if (C.INFO[op].jump != 0) { next[1] = target(i, w); }
+        if (C.INFO[op].skip != 0) { next[2] = i + 2; }
+        var k: u32 = 0;
+        for (k < 3) {
+            if (next[k] < f.count && seen[next[k]] == 0) {
+                seen[next[k]] = 1;
+                todo[n]       = next[k];
+                n             = n + 1;
+            }
+            k = k + 1;
+        }
+    }
+    var i: u32 = 0;
+    for (i < f.count) {
+        if (seen[i] == 0) { f.code[i] = C.make(C.NOP, 0, 0, 0); }
+        i = i + 1;
+    }
+    mem.free[u8](f.a, seen, f.count::u64);
+    mem.free[u32](f.a, todo, f.count::u64);
+}

@@ -1,0 +1,278 @@
+# failures: recording one where it happens, and carrying it to the try that takes it
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.view;
+use F: mevl.image.format;
+use O: mevl.vm.object;
+use mevl.vm.ops;
+use S: mevl.vm.state;
+use mevl.vm.state.Task;
+use mevl.vm.state.Vm;
+use mevl.vm.state.Worker;
+use mevl.vm.sync;
+use V: mevl.vm.value;
+use mevl.vm.value.Value;
+use std.sync.atomic;
+use std.types.bool.bool;
+use std.types.string.str;
+use std.types.view.View;
+
+# the fields of the built-in err record, by index
+val MESSAGE: u32 = 0;
+val FILE:    u32 = 1;
+val LINE:    u32 = 2;
+val NAME:    u32 = 3;
+val TRACE:   u32 = 4;
+val DEEPEST: u32 = 32;  # a trace stops after this many calls
+
+# fail with a plain message
+# ---
+# t:   the task that fails
+# why: the message, kept as given and not copied
+# ret: FAILED
+pub fun raise(t: *Task, why: str) u8 {
+    t.why    = why;
+    t.thrown = V.NIL;
+    ret S.FAILED;
+}
+
+# fail with a value: an err, or anything else as the message
+# ---
+# t:   the task that fails
+# v:   the value thrown
+# ret: FAILED
+pub fun raise_value(t: *Task, v: Value) u8 {
+    t.why    = nil;
+    t.thrown = v;
+    ret S.FAILED;
+}
+
+# fail with a message joined from text, views, counts and numbers
+# ---
+# w:   the worker whose scratch space the message is built in
+# t:   the task that fails
+# va:  the parts of the message in order, each a str, a View, a u64 or an f64
+# ret: FAILED
+pub fun raise_text(w: *Worker, t: *Task, va: ...) u8 {
+    val b: *Buf = ops.scratch(w);
+    $each part in va {
+        $if ($type_of(part) == str)  { buf.text(b, part); }
+        $or ($type_of(part) == View) { buf.add(b, part); }
+        $or ($type_of(part) == u64)  { buf.uint(b, part); }
+        $or ($type_of(part) == f64)  { buf.number(b, part); }
+        $or                          { $error("raise_text takes text, views, u64 counts and f64 numbers"); }
+    }
+    ret raise_built(w, t);
+}
+
+# fail with the message built in the worker's scratch space
+# ---
+# w:   the worker whose scratch space holds the message. the thrown text comes
+#      from its memory
+# t:   the task that fails
+# ret: FAILED
+pub fun raise_built(w: *Worker, t: *Task) u8 {
+    ret raise_value(t, V.obj(O.str_of(?w.local, buf.view_of(?w.scratch))::ptr));
+}
+
+# fail because a value is not what an instruction needs: "wanted, and this is a type"
+# ---
+# w:      the worker whose scratch space the message is built in
+# t:      the task that fails
+# wanted: the words the message opens with, saying what was needed
+# v:      the value found instead, which the message tells the type of
+# ret:    FAILED
+pub fun raise_type(w: *Worker, t: *Task, wanted: str, v: Value) u8 {
+    val b: *Buf = ops.scratch(w);
+    buf.text(b, wanted);
+    buf.text(b, ", and this is ");
+    ops.what(w.vm, b, v);
+    ret raise_built(w, t);
+}
+
+# fail because a value cannot do what an instruction asks: "a type is not ..."
+# ---
+# w:    the worker whose scratch space the message is built in
+# t:    the task that fails
+# v:    the value, which the message opens by telling the type of
+# rest: the words that follow, which begin with a space
+# ret:  FAILED
+pub fun raise_what(w: *Worker, t: *Task, v: Value, rest: str) u8 {
+    val b: *Buf = ops.scratch(w);
+    ops.what(w.vm, b, v);
+    buf.text(b, rest);
+    ret raise_built(w, t);
+}
+
+# where an instruction came from. pc is the word after it. nil when nothing says
+fun origin(vm: *Vm, f: *F.FunRec, pc: *u32) *F.LineRec {
+    val at:   u64        = (pc::u64 - vm.image.code::u64) / 4 - 1;
+    var from: *F.LineRec = nil;
+    var i:    u32        = 0;
+    for (i < f.nlines && vm.image.lines[f.lines + i].pc::u64 <= at) {
+        from = ?vm.image.lines[f.lines + i];
+        i    = i + 1;
+    }
+    ret from;
+}
+
+# an err that says a place: a line of a function
+fun place(w: *Worker, fn: u32, line: u32) *O.Strict {
+    val vm: *Vm       = w.vm;
+    val f:  *F.FunRec = ?vm.image.funs[fn];
+    val e:  *O.Strict = ops.strict(vm, ?w.local, vm.image.head.err);
+    val x:  *Value    = O.fields(e);
+    x[FILE] = V.obj(F.text(?vm.image, vm.image.modules[f.module].file)::ptr);
+    x[LINE] = V.num(line::f64);
+    x[NAME] = V.obj(F.text(?vm.image, f.name)::ptr);
+    ret e;
+}
+
+# add where frame number at of a task stands to a trace. a call the optimizer
+# put the called function's code in place of is told as the call it was
+fun stands(w: *Worker, t: *Task, at: u32, trace: *O.Array) {
+    val vm:   *Vm        = w.vm;
+    val fr:   *S.Frame   = ?t.frames[at];
+    val fn:   u32        = fr.fn.head.aux;
+    val from: *F.LineRec = origin(vm, ?vm.image.funs[fn], fr.pc);
+    var line: u32        = 0;
+    var call: u32        = 0;
+    if (from != nil) {
+        line = from.line;
+        call = from.inline;
+    }
+    for (call != 0 && trace.len < DEEPEST) {
+        val c: *F.InlineRec = ?vm.image.inlines[call - 1];
+        O.array_push(?w.local, trace, V.obj(place(w, c.fn, line)::ptr));
+        line = c.line;
+        call = c.outer;
+    }
+    if (trace.len < DEEPEST) { O.array_push(?w.local, trace, V.obj(place(w, fn, line)::ptr)); }
+}
+
+# what a task threw, as an err. one is made unless an err was thrown
+fun error_of(w: *Worker, t: *Task) Value {
+    val vm: *Vm = w.vm;
+    if (V.is(t.thrown, F.K_STRICT) && V.head(t.thrown).aux == vm.image.head.err) { ret t.thrown; }
+    var message: Value = t.thrown;
+    if (t.why != nil)            { message = V.obj(O.str_of(?w.local, view.of(t.why))::ptr); }
+    or (!V.is(message, F.K_STR)) { message = ops.join(w, ?message, 1); }
+    val trace: *O.Array = O.array_new(?w.local, vm.image.head.err, t.depth::u64 + 1);
+    var at:    u32      = t.depth;
+    for (trace.len < DEEPEST) {
+        stands(w, t, at, trace);
+        if (at == 0) { brk; }
+        at = at - 1;
+    }
+    # the err itself says the innermost place
+    val e:   *O.Strict = ops.strict(vm, ?w.local, vm.image.head.err);
+    val x:   *Value    = O.fields(e);
+    val top: *Value    = O.fields(V.head(O.array_at(trace, 0))::*O.Strict);
+    x[MESSAGE] = message;
+    x[FILE]    = top[FILE];
+    x[LINE]    = top[LINE];
+    x[NAME]    = top[NAME];
+    x[TRACE]   = V.obj(trace::ptr);
+    ret V.obj(e::ptr);
+}
+
+# carry a task's failure to the innermost try, letting go of the locks on the way
+# ---
+# w:   the worker whose memory the err and its trace come from
+# t:   the task that failed
+# ret: 1 when a try took the err, and the task goes on there. 0 when none did,
+#      and then the task has ended with the err
+pub fun unwind(w: *Worker, t: *Task) bool {
+    val e: Value = error_of(w, t);
+    t.thrown = V.NIL;
+    t.why    = nil;
+    for (t.open > 0) {
+        t.open = t.open - 1;
+        val h: *S.Handler = ?t.handlers[t.open];
+        if (h.kind == S.H_LOCK) { sync.release(w.vm, t, h.key); }
+        or {
+            t.depth                                      = h.depth;
+            t.stack[t.frames[h.depth].base + h.reg::u32] = e;
+            t.frames[h.depth].pc                         = h.pc;
+            ret 1;
+        }
+    }
+    t.result = e;
+    t.failed = 1;
+    ret 0;
+}
+
+# write text where the vm's output goes, one writer at a time
+# ---
+# vm:   the vm whose output it is
+# to:   the output to write to: the vm's out or its err
+# text: the text to write
+pub fun write(vm: *Vm, to: S.Output, text: View) {
+    var free: i64 = 0;
+    for (!atomic.cas(?vm.out_guard, ?free, 1)) {
+        free = 0;
+        atomic.spin_hint();
+    }
+    to(vm.ctx, text);
+    atomic.store(?vm.out_guard, 0);
+}
+
+# an err as text: where, what, and the calls that led there
+# ---
+# vm: the vm the err belongs to
+# b:  where the text is added
+# e:  the err, a record of the built-in err type
+pub fun describe(vm: *Vm, b: *Buf, e: Value) {
+    val x: *Value = O.fields(V.head(e)::*O.Strict);
+    ops.show(vm, b, x[FILE], 0);
+    buf.byte(b, ':');
+    ops.show(vm, b, x[LINE], 0);
+    buf.text(b, ": ");
+    ops.show(vm, b, x[MESSAGE], 0);
+    buf.byte(b, '\n');
+    if (!V.is(x[TRACE], F.K_ARRAY)) { ret; }
+    val trace: *O.Array = V.head(x[TRACE])::*O.Array;
+    var i:     u64      = 0;
+    for (i < trace.len) {
+        val at: *Value = O.fields(V.head(O.array_at(trace, i))::*O.Strict);
+        buf.text(b, "    in ");
+        ops.show(vm, b, at[NAME], 0);
+        buf.text(b, " at ");
+        ops.show(vm, b, at[FILE], 0);
+        buf.byte(b, ':');
+        ops.show(vm, b, at[LINE], 0);
+        buf.byte(b, '\n');
+        i = i + 1;
+    }
+}
+
+# tell the host of a task that failed with nothing to take the failure
+# ---
+# vm: the vm whose err output is written to
+# e:  the err the task ended with
+pub fun report(vm: *Vm, e: Value) {
+    var b: Buf = buf.init(vm.a);
+    buf.text(?b, "a task failed: ");
+    describe(vm, ?b, e);
+    write(vm, vm.err, buf.view_of(?b));
+    buf.dnit(?b);
+}
+
+# tell the host of the failures nobody took, and forget them. the caller holds
+# the vm's lock
+# ---
+# vm:   the vm whose line of unclaimed failures is gone through
+# lost: 1 during a collection, after marking, to tell only of those whose task
+#       nothing can reach any more and keep the rest. 0 to tell of them all
+pub fun disclose(vm: *Vm, lost: bool) {
+    var at: **Task = ?vm.unclaimed;
+    for (@at != nil) {
+        val t: *Task = @at;
+        if (!t.taken && lost && (t.head.flags & F.MARKED) != 0) {
+            at = ?t.next;
+            cnt;
+        }
+        if (!t.taken) { report(vm, t.result); }
+        @at = t.next;
+    }
+}

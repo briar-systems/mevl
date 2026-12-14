@@ -1,0 +1,1039 @@
+# the checker of names and types. it writes what it learns onto the tree: each name's
+# declaration, each expression's type, and a CHECK node wherever an any moves
+# into a typed place
+use mevl.core.list;
+use mevl.core.list.List;
+use mevl.core.mem;
+use mevl.core.view;
+use mevl.front.diag;
+use mevl.front.diag.Diags;
+use P: mevl.front.program;
+use mevl.front.program.Module;
+use mevl.front.program.Program;
+use T: mevl.front.token;
+use N: mevl.front.tree;
+use mevl.front.tree.Node;
+use mevl.front.tree.Type;
+use std.types.bool.bool;
+use std.types.view.View;
+
+# a function being checked: a FUN, or a FILE for its top-level code
+# ---
+# node:   the FUN or FILE node
+# parent: the function this one is written in, or nil
+# result: the type it gives back, or nil for none
+# loops:  how many loops surround the statement being checked
+rec Fn {
+    node:   *Node;
+    parent: *Fn;
+    result: *Type;
+    loops:  u32;
+}
+
+# a name a function declares that is in scope
+# ---
+# decl: the node that declares it
+# fn:   the function it belongs to
+rec Local {
+    decl: *Node;
+    fn:   *Fn;
+}
+
+# the state of a check, which goes one file at a time
+# ---
+# p:      the program being checked
+# m:      the file being checked
+# diags:  where problems are recorded
+# locals: the names in scope, innermost last, those of enclosing functions included
+# fn:     the function being checked
+# block:  where the innermost block's own locals start
+rec Checker {
+    p:      *Program;
+    m:      *Module;
+    diags:  *Diags;
+    locals: List[Local];
+    fn:     *Fn;
+    block:  u64;
+}
+
+# check every file of a program, in the order they run
+# ---
+# p: the program, whose trees are written onto and whose diags take the problems
+pub fun check(p: *Program) {
+    var c: Checker = Checker{p: p, diags: p.diags};
+    c.locals = list.init[Local](p.a);
+    var i: u64 = 0;
+    for (i < p.modules.len) {
+        c.m          = p.modules.items[i];
+        p.diags.file = c.m.file;
+        p.diags.text = c.m.text;
+        declare_all(?c);
+        sign_all(?c);
+        check_all(?c);
+        i = i + 1;
+    }
+}
+
+fun error(c: *Checker, n: *Node, va: ...) {
+    diag.add(c.diags, n.start, n.end, va...);
+}
+
+# the first pass over a file: name every top-level declaration and give it its slot
+fun declare_all(c: *Checker) {
+    var n: *Node = c.m.tree.list;
+    for (n != nil) {
+        n.owner = c.m.index;
+        if (n.kind == N.USE) {
+            val target: *Module = P.find(c.p, n.name);
+            n.type = c.p.t_module;
+            if (target != nil) { n.slot = target.index; }
+            or                 { n.type = c.p.t_error; }
+            name(c, n, n.name2);
+        }
+        or (n.kind == N.DEF) {
+            if (N.has(n, N.STRICT)) {
+                n.type      = P.type(c.p, N.T_STRICT);
+                n.type.def  = n;
+                n.type.name = n.name;
+            }
+            name(c, n, n.name);
+        }
+        or (n.kind == N.FUN) {
+            n.slot = c.p.funs.len::u32;
+            list.push[*Node](?c.p.funs, n);
+            if (!N.has(n, N.METHOD)) { name(c, n, n.name); }
+        }
+        or (n.kind == N.VAR) {
+            n.home = N.HOME_GLOBAL;
+            n.slot = c.p.globals;
+            if (is_constant(n.name)) { n.flags = n.flags | N.CONSTANT; }
+            c.p.globals = c.p.globals + 1;
+            name(c, n, n.name);
+        }
+        n = n.next;
+    }
+    c.m.tree.slot  = c.p.funs.len::u32;
+    c.m.tree.owner = c.m.index;
+    c.m.tree.name  = c.m.path;
+    list.push[*Node](?c.p.funs, c.m.tree);
+    if (c.m.index == 0) { c.p.t_err = find_in(c.m, view.of("err")).type; }
+}
+
+# add a top-level name to the file
+fun name(c: *Checker, n: *Node, text: View) {
+    if (find_in(c.m, text) != nil || universe(c, text) != nil || view.is(text, "task")) {
+        error(c, n, "'", text, "' already names something else here");
+        ret;
+    }
+    list.push[*Node](?c.m.names, n);
+}
+
+# the name a top-level declaration goes by, which for a USE is its alias
+fun top_name(n: *Node) View {
+    if (n.kind == N.USE) { ret n.name2; }
+    ret n.name;
+}
+
+# the top-level declaration of a file that a name spells, or nil
+# ---
+# m:    the file to look in
+# text: the name
+# ret:  the node that declares it, or nil when the file has no such name
+pub fun find_in(m: *Module, text: View) *Node {
+    var i: u64 = 0;
+    for (i < m.names.len) {
+        if (view.eq(top_name(m.names.items[i]), text)) { ret m.names.items[i]; }
+        i = i + 1;
+    }
+    ret nil;
+}
+
+# a name every file starts with
+fun universe(c: *Checker, text: View) *Node {
+    if (c.m.index == 0) { ret nil; }
+    ret find_in(c.p.modules.items[0], text);
+}
+
+# whether a name is in capitals, so that what it names is never assigned again
+# ---
+# text: the name
+# ret:  1 when it has a capital letter and no small one
+pub fun is_constant(text: View) bool {
+    var upper: bool = 0;
+    var i:     u64  = 0;
+    for (i < text.len) {
+        if (text.data[i] >= 'a' && text.data[i] <= 'z') { ret 0; }
+        if (text.data[i] >= 'A' && text.data[i] <= 'Z') { upper = 1; }
+        i = i + 1;
+    }
+    ret upper;
+}
+
+# the second pass over a file: resolve the types its defs, functions and globals are written with
+fun sign_all(c: *Checker) {
+    var n: *Node = c.m.tree.list;
+    for (n != nil) {
+        if (n.kind == N.DEF && !N.has(n, N.STRICT)) { alias(c, n); }
+        n = n.next;
+    }
+    n = c.m.tree.list;
+    for (n != nil) {
+        if (n.kind == N.DEF && N.has(n, N.STRICT)) {
+            var f:    *Node = n.list;
+            var slot: u32   = 0;
+            for (f != nil) {
+                f.type = resolve(c, f.a);
+                f.slot = slot;
+                if (field(n, f.name) != f) { error(c, f, "this type already has a field named '", f.name, "'"); }
+                if (slot == 256)           { error(c, f, "a def can have at most 256 fields"); }
+                slot = slot + 1;
+                f    = f.next;
+            }
+        }
+        or (n.kind == N.FUN) { sign(c, n); }
+        or (n.kind == N.VAR) { n.type = resolve(c, n.a); }
+        n = n.next;
+    }
+}
+
+# work out what a def that is another name stands for
+fun alias(c: *Checker, n: *Node) *Type {
+    if (n.type == nil) {
+        # a def that leads back to itself stops here
+        n.type = c.p.t_error;
+        n.type = resolve(c, n.a);
+    }
+    ret n.type;
+}
+
+# give a FUN its parameter types and its function type
+fun sign(c: *Checker, n: *Node) {
+    if (N.has(n, N.METHOD)) {
+        val owner: *Node = find_in(c.m, n.name2);
+        val this:  *Node = N.node(c.p.a, N.PARAM, n.start, n.end, n.line);
+        this.name = view.of("this");
+        this.type = c.p.t_error;
+        this.next = n.list;
+        n.list    = this;
+        if (owner == nil || owner.kind != N.DEF || !N.has(owner, N.STRICT)) {
+            error(c, n, "a member belongs to a def with fields, declared in this file");
+        }
+        or {
+            this.type = owner.type;
+            if (field(owner, n.name) != nil || member(owner, n.name) != nil) {
+                error(c, n, "'", owner.name, "' already has a '", n.name, "'");
+            }
+            n.peer  = owner.b;
+            owner.b = n;
+        }
+    }
+    var types: [64]*Type;
+    var count: u32   = 0;
+    var q:     *Node = n.list;
+    for (q != nil) {
+        if (q.type == nil) { q.type = resolve(c, q.a); }
+        if (count < 64)    { types[count] = q.type; }
+        or (count == 64)   { error(c, q, "a function takes at most 64 parameters"); }
+        count = count + 1;
+        q     = q.next;
+    }
+    if (count > 64) { count = 64; }
+    var result: *Type = nil;
+    if (n.a != nil) { result = resolve(c, n.a); }
+    n.type = P.fun_of(c.p, ?types[0], count, result);
+    # once one parameter can be left out, the rest must be too
+    var optional: bool = 0;
+    q = n.list;
+    for (q != nil) {
+        if (q.b != nil) { optional = 1; }
+        or (optional)   { error(c, q, "a parameter with no default cannot follow one that has a default"); }
+        q = q.next;
+    }
+}
+
+# the field of a def that a name spells, or nil
+# ---
+# def:  the DEF node
+# text: the field's name
+# ret:  the FIELD node, or nil when the def has no such field
+pub fun field(def: *Node, text: View) *Node {
+    var f: *Node = def.list;
+    for (f != nil) {
+        if (view.eq(f.name, text)) { ret f; }
+        f = f.next;
+    }
+    ret nil;
+}
+
+# the member function of a def that a name spells, or nil
+# ---
+# def:  the DEF node
+# text: the member's name
+# ret:  the FUN node, or nil when the def has no such member
+pub fun member(def: *Node, text: View) *Node {
+    var f: *Node = def.b;
+    for (f != nil) {
+        if (view.eq(f.name, text)) { ret f; }
+        f = f.peer;
+    }
+    ret nil;
+}
+
+# a type as written, into the type it means
+fun resolve(c: *Checker, n: *Node) *Type {
+    n.type = c.p.t_error;
+    if (n.kind == N.TARRAY) { n.type = P.array_of(c.p, resolve(c, n.a)); }
+    or (n.kind == N.TCHAN)  { n.type = P.chan_of(c.p, resolve(c, n.a)); }
+    or (n.kind == N.TFUN) {
+        var types: [64]*Type;
+        var count: u32   = 0;
+        var q:     *Node = n.list;
+        for (q != nil && count < 64) {
+            types[count] = resolve(c, q);
+            count        = count + 1;
+            q            = q.next;
+        }
+        var result: *Type = nil;
+        if (n.a != nil) { result = resolve(c, n.a); }
+        n.type = P.fun_of(c.p, ?types[0], count, result);
+    }
+    or (n.name2.len > 0) {
+        val u: *Node = find_in(c.m, n.name2);
+        if (u == nil || u.kind != N.USE) { error(c, n, "'", n.name2, "' is not a file this one uses"); }
+        or (u.type.kind == N.T_MODULE)   { n.type = named(c, n, find_in(c.p.modules.items[u.slot], n.name)); }
+    }
+    or (view.is(n.name, "num"))  { n.type = c.p.t_num; }
+    or (view.is(n.name, "str"))  { n.type = c.p.t_str; }
+    or (view.is(n.name, "bool")) { n.type = c.p.t_bool; }
+    or (view.is(n.name, "any"))  { n.type = c.p.t_any; }
+    or (view.is(n.name, "rec"))  { n.type = c.p.t_rec; }
+    or (view.is(n.name, "task")) { n.type = c.p.t_task; }
+    or {
+        var d: *Node = find_in(c.m, n.name);
+        if (d == nil) { d = universe(c, n.name); }
+        n.type = named(c, n, d);
+    }
+    ret n.type;
+}
+
+# the type a declaration names, when it is a def
+fun named(c: *Checker, n: *Node, d: *Node) *Type {
+    if (d == nil || d.kind != N.DEF) {
+        error(c, n, "there is no type named '", n.name, "'");
+        ret c.p.t_error;
+    }
+    n.decl = d;
+    if (N.has(d, N.STRICT))   { ret d.type; }
+    if (d.owner != c.m.index) { ret d.type; }
+    ret alias(c, d);
+}
+
+# what a place of a type starts as when no value is written, as the literal that
+# would write it: 0, "", false, [] or {}, and nil for a type that has no such value.
+# it takes up no room in the text, so nothing looked up by place finds it
+fun zero(c: *Checker, at: *Node, t: *Type) *Node {
+    var kind: u8 = N.NIL;
+    if (t.kind == N.T_NUM)   { kind = N.NUM; }
+    or (t.kind == N.T_STR)   { kind = N.STR; }
+    or (t.kind == N.T_BOOL)  { kind = N.BOOL; }
+    or (t.kind == N.T_ARRAY) { kind = N.ARRAY; }
+    or (t.kind == N.T_REC)   { kind = N.RECORD; }
+    val n: *Node = N.node(c.p.a, kind, at.end, at.end, at.line);
+    n.type = t;
+    ret n;
+}
+
+# whether a field's default is a value the type can hold, with nothing to work out:
+# a literal, a top-level name in capitals that holds a number, a text or a bool, or
+# an array or a plain record of those
+fun literal(n: *Node) bool {
+    val k: u8 = n.kind;
+    if (k == N.UNARY) { ret n.op == T.MINUS && n.a.kind == N.NUM; }
+    if (k == N.NAME || k == N.MEMBER) {
+        # a name that holds an array or a record would give every record the same one
+        val d: *Node = n.decl;
+        ret d != nil && d.kind == N.VAR && d.home == N.HOME_GLOBAL && is_constant(d.name) && (d.type.kind == N.T_NUM || d.type.kind == N.T_STR || d.type.kind == N.T_BOOL);
+    }
+    if (k == N.ARRAY || k == N.RECORD) {
+        if (N.has(n, N.CHANNEL) || (k == N.RECORD && n.a != nil)) { ret 0; }
+        var item: *Node = n.list;
+        for (item != nil) {
+            if (k == N.RECORD && !literal(item.a)) { ret 0; }
+            if (k == N.ARRAY && !literal(item))    { ret 0; }
+            item = item.next;
+        }
+        ret 1;
+    }
+    ret k == N.NUM || k == N.STR || k == N.BOOL || k == N.NIL;
+}
+
+# the third pass over a file: check every default, function body and top-level statement
+fun check_all(c: *Checker) {
+    var top: Fn = Fn{node: c.m.tree};
+    c.fn = ?top;
+    var n: *Node = c.m.tree.list;
+    for (n != nil) {
+        if (n.kind == N.DEF) {
+            var f: *Node = n.list;
+            for (f != nil) {
+                if (f.b == nil) { f.b = zero(c, f, f.type); }
+                or {
+                    coerce(c, ?f.b, f.type);
+                    if (!literal(f.b)) { error(c, f.b, "a field's default is written out: a number, a text, true, false, a num, str or bool name in capitals, or an array or record of those"); }
+                }
+                f = f.next;
+            }
+        }
+        or (n.kind == N.FUN) { function(c, n); }
+        or (n.kind == N.VAR) {
+            if (n.b != nil) { coerce(c, ?n.b, n.type); }
+            or              { n.b = zero(c, n, n.type); }
+        }
+        or (n.kind != N.USE) { statement(c, n); }
+        n = n.next;
+    }
+    c.locals.len = 0;
+    c.fn         = nil;
+}
+
+# check a FUN that sign has been over: its parameters, their defaults and its body
+fun function(c: *Checker, n: *Node) {
+    var f: Fn = Fn{node: n, parent: c.fn};
+    if (n.type != nil) { f.result = n.type.elem; }
+    val base:  u64 = c.locals.len;
+    val block: u64 = c.block;
+    c.fn    = ?f;
+    c.block = base;
+    var q: *Node = n.list;
+    for (q != nil) {
+        q.home = N.HOME_LOCAL;
+        declare(c, q);
+        q = q.next;
+    }
+    q = n.list;
+    for (q != nil) {
+        if (q.b != nil) { coerce(c, ?q.b, q.type); }
+        q = q.next;
+    }
+    if (n.b != nil) {
+        statements(c, n.b);
+        if (f.result != nil && falls(n.b)) {
+            error(c, n, "this function can reach its end without giving back a ", P.shown(c.p, f.result));
+        }
+    }
+    c.locals.len = base;
+    c.block      = block;
+    c.fn         = f.parent;
+}
+
+# add a name to the block being checked
+fun declare(c: *Checker, n: *Node) {
+    if (view.is(n.name, "_")) { ret; }
+    var i: u64 = c.block;
+    for (i < c.locals.len) {
+        if (view.eq(c.locals.items[i].decl.name, n.name)) {
+            error(c, n, "'", n.name, "' is already declared in this block");
+            ret;
+        }
+        i = i + 1;
+    }
+    var taken: *Node = find_in(c.m, n.name);
+    if (taken == nil) { taken = universe(c, n.name); }
+    if ((taken != nil && taken.kind != N.VAR) || view.is(n.name, "task")) {
+        error(c, n, "'", n.name, "' already names something else in this file");
+        ret;
+    }
+    if (is_constant(n.name)) { n.flags = n.flags | N.CONSTANT; }
+    list.push[Local](?c.locals, Local{decl: n, fn: c.fn});
+}
+
+# what a name means where it is used, or nil
+fun lookup(c: *Checker, n: *Node, text: View) *Node {
+    var i: u64 = c.locals.len;
+    for (i > 0) {
+        i = i - 1;
+        val l: Local = c.locals.items[i];
+        if (view.eq(l.decl.name, text)) {
+            if (l.fn == c.fn) {
+                n.home = N.HOME_LOCAL;
+                ret l.decl;
+            }
+            # a name from an enclosing function: every function in between carries it
+            l.decl.flags = l.decl.flags | N.CAPTURED;
+            n.home       = N.HOME_UPPER;
+            var f: *Fn = c.fn;
+            for (f != l.fn) {
+                capture(c, f.node, l.decl);
+                f = f.parent;
+            }
+            ret l.decl;
+        }
+    }
+    var d: *Node = find_in(c.m, text);
+    if (d == nil)                    { d = universe(c, text); }
+    if (d != nil && d.kind == N.VAR) { n.home = N.HOME_GLOBAL; }
+    ret d;
+}
+
+# add decl to the captures of the FUN f, once
+fun capture(c: *Checker, f: *Node, decl: *Node) {
+    var last: *Node = nil;
+    var k:    *Node = f.c;
+    for (k != nil) {
+        if (k.decl == decl) { ret; }
+        last = k;
+        k    = k.peer;
+    }
+    k      = N.node(c.p.a, N.NAME, decl.start, decl.end, decl.line);
+    k.name = decl.name;
+    k.decl = decl;
+    if (last == nil) { f.c = k; }
+    or               { last.peer = k; }
+}
+
+# check a BLOCK, whose locals go out of scope at its end
+fun statements(c: *Checker, block: *Node) {
+    val base:  u64 = c.locals.len;
+    val outer: u64 = c.block;
+    c.block = base;
+    var s: *Node = block.list;
+    for (s != nil) {
+        statement(c, s);
+        s = s.next;
+    }
+    c.locals.len = base;
+    c.block      = outer;
+}
+
+fun statement(c: *Checker, n: *Node) {
+    val k: u8 = n.kind;
+    if (k == N.VAR) {
+        n.type = resolve(c, n.a);
+        if (n.b != nil) { coerce(c, ?n.b, n.type); }
+        or              { n.b = zero(c, n, n.type); }
+        n.home = N.HOME_LOCAL;
+        declare(c, n);
+    }
+    or (k == N.ASSIGN) { assign(c, n); }
+    or (k == N.EXPR)   { expr(c, n.a, nil); }
+    or (k == N.IF) {
+        value(c, n.a, nil);
+        statements(c, n.b);
+        if (n.c != nil && n.c.kind == N.IF) { statement(c, n.c); }
+        or (n.c != nil)                     { statements(c, n.c); }
+    }
+    or (k == N.FOR) { loop(c, n); }
+    or (k == N.RET) {
+        if (c.fn.node.kind == N.FILE)         { error(c, n, "ret belongs inside a function"); }
+        or (c.fn.result == nil && n.a != nil) { error(c, n, "this function gives nothing back, so ret stands alone"); }
+        or (c.fn.result != nil && n.a == nil) { error(c, n, "ret needs a ", P.shown(c.p, c.fn.result), " to give back"); }
+        or (n.a != nil)                       { coerce(c, ?n.a, c.fn.result); }
+    }
+    or (k == N.BRK || k == N.CNT) {
+        if (c.fn.loops == 0) { error(c, n, "this belongs inside a for"); }
+    }
+    or (k == N.FAIL) {
+        val t: *Type = value(c, n.a, nil);
+        if (t.kind != N.T_STR && t.kind != N.T_ANY && t != c.p.t_err && t.kind != N.T_ERROR) {
+            error(c, n.a, "fail takes a message or an err, not a ", P.shown(c.p, t));
+        }
+    }
+    or (k == N.LOCK) {
+        if (n.a != nil) {
+            val t: *Type = value(c, n.a, nil);
+            if (t.kind != N.T_REC && t.kind != N.T_ARRAY && t.kind != N.T_STRICT && t.kind != N.T_ANY && t.kind != N.T_ERROR) {
+                error(c, n.a, "lock takes a record or an array, not a ", P.shown(c.p, t));
+            }
+        }
+        statements(c, n.b);
+    }
+    or (k == N.FUN || k == N.DEF || k == N.USE) {}
+    or                                          { error(c, n, "this is not a statement"); }
+}
+
+fun assign(c: *Checker, n: *Node) {
+    val place: *Node = n.a;
+    val t:     *Type = value(c, place, nil);
+    var d:     *Node = place.decl;
+    if (place.kind == N.NAME || (place.kind == N.MEMBER && place.a.type.kind == N.T_MODULE)) {
+        if (d != nil && d.kind == N.FUN)      { error(c, place, "a function's name cannot be assigned to"); }
+        or (d != nil && N.has(d, N.CONSTANT)) { error(c, place, "'", d.name, "' is in capitals, so it can never be assigned again"); }
+    }
+    or (place.kind == N.MEMBER && place.op == N.B_LEN)         { error(c, place, "len cannot be assigned to"); }
+    or (place.kind == N.INDEX && place.a.type.kind == N.T_STR) { error(c, place, "text cannot be changed, only replaced"); }
+    coerce(c, ?n.b, t);
+}
+
+fun loop(c: *Checker, n: *Node) {
+    val base:  u64 = c.locals.len;
+    val outer: u64 = c.block;
+    c.block = base;
+    if (n.op == N.FOR_WHILE) { value(c, n.a, nil); }
+    or (n.op == N.FOR_IN) {
+        val first:  *Node = n.list;
+        val second: *Node = first.next;
+        var key:    *Type = c.p.t_num;
+        var item:   *Type = c.p.t_any;
+        if (n.a.kind == N.RANGE && n.a.b != nil) {
+            coerce(c, ?n.a.a, c.p.t_num);
+            coerce(c, ?n.a.b, c.p.t_num);
+            n.a.type = P.array_of(c.p, c.p.t_num);
+            item     = c.p.t_num;
+            if (second != nil) { error(c, second, "a count has one name: for i in 1..10"); }
+        }
+        or {
+            val t: *Type = value(c, n.a, nil);
+            if (t.kind == N.T_ARRAY)                    { item = t.elem; }
+            or (t.kind == N.T_STR)                      { item = c.p.t_str; }
+            or (t.kind == N.T_REC || t.kind == N.T_ANY) { key = c.p.t_any; }
+            or (t.kind == N.T_CHAN) {
+                item = t.elem;
+                if (second != nil) { error(c, second, "a channel gives one thing at a time: for item in channel"); }
+            }
+            or (t.kind != N.T_ERROR) { error(c, n.a, "a ", P.shown(c.p, t), " cannot be walked with for"); }
+        }
+        if (second != nil) {
+            first.type  = key;
+            second.type = item;
+            second.home = N.HOME_LOCAL;
+        }
+        or { first.type = item; }
+        first.home = N.HOME_LOCAL;
+        declare(c, first);
+        if (second != nil) { declare(c, second); }
+    }
+    c.fn.loops = c.fn.loops + 1;
+    statements(c, n.b);
+    c.fn.loops   = c.fn.loops - 1;
+    c.locals.len = base;
+    c.block      = outer;
+}
+
+# whether control can run off the end of a statement or block
+fun falls(n: *Node) bool {
+    val k: u8 = n.kind;
+    if (k == N.RET || k == N.FAIL || k == N.BRK || k == N.CNT) { ret 0; }
+    if (k == N.BLOCK) {
+        var s: *Node = n.list;
+        for (s != nil) {
+            if (!falls(s)) { ret 0; }
+            s = s.next;
+        }
+        ret 1;
+    }
+    if (k == N.IF) {
+        if (n.c == nil) { ret 1; }
+        ret falls(n.b) || falls(n.c);
+    }
+    if (k == N.LOCK)                      { ret falls(n.b); }
+    if (k == N.FOR && n.op == N.FOR_EVER) { ret breaks(n.b); }
+    ret 1;
+}
+
+# whether a brk in here leaves the loop it is checked for
+fun breaks(n: *Node) bool {
+    if (n == nil || n.kind == N.FOR || n.kind == N.FUN) { ret 0; }
+    if (n.kind == N.BRK)                                { ret 1; }
+    if (breaks(n.a) || breaks(n.b) || breaks(n.c))      { ret 1; }
+    var s: *Node = n.list;
+    for (s != nil) {
+        if (breaks(s)) { ret 1; }
+        s = s.next;
+    }
+    ret 0;
+}
+
+val NO:    u8 = 0;  # what fits answers for a value that cannot go into the place
+val YES:   u8 = 1;  # what fits answers for a value that always can go into the place
+val CHECK: u8 = 2;  # what fits answers for a value that only a run-time check can let into the place
+
+# whether a value of type from can go into a place of type to: NO, YES or CHECK
+fun fits(from: *Type, to: *Type) u8 {
+    if (from == to || to.kind == N.T_ANY || from.kind == N.T_NIL || from.kind == N.T_ERROR || to.kind == N.T_ERROR) { ret YES; }
+    if (from.kind == N.T_ANY)                                                                                       { ret CHECK; }
+    if ((from.kind == N.T_ARRAY && to.kind == N.T_ARRAY) || (from.kind == N.T_CHAN && to.kind == N.T_CHAN)) {
+        if (to.elem.kind == N.T_ANY)   { ret YES; }
+        if (from.elem.kind == N.T_ANY) { ret CHECK; }
+    }
+    ret NO;
+}
+
+# check the expression at a link of the tree as a value for a place of type want
+fun coerce(c: *Checker, at: **Node, want: *Type) {
+    val n:   *Node = @at;
+    val t:   *Type = value(c, n, want);
+    val how: u8    = fits(t, want);
+    if (how == NO) {
+        error(c, n, "a ", P.shown(c.p, want), " belongs here, and this is a ", P.shown(c.p, t));
+    }
+    or (how == CHECK) {
+        val k: *Node = N.node(c.p.a, N.CHECK, n.start, n.end, n.line);
+        k.a    = n;
+        k.type = want;
+        k.next = n.next;
+        n.next = nil;
+        @at    = k;
+    }
+}
+
+# an expression that must have a value
+fun value(c: *Checker, n: *Node, want: *Type) *Type {
+    val t: *Type = expr(c, n, want);
+    if (t.kind == N.T_NONE) {
+        error(c, n, "this call gives nothing back, so it cannot be used as a value");
+        n.type = c.p.t_error;
+    }
+    or (t.kind == N.T_MODULE) {
+        error(c, n, "a file is not a value. write a name from it, like ", n.name, ".name");
+        n.type = c.p.t_error;
+    }
+    ret n.type;
+}
+
+# the type of an expression. want is the type of the place its value is headed for, or nil
+fun expr(c: *Checker, n: *Node, want: *Type) *Type {
+    val k: u8 = n.kind;
+    n.type = c.p.t_error;
+    if (k == N.NUM)  { n.type = c.p.t_num; }
+    or (k == N.STR)  { n.type = c.p.t_str; }
+    or (k == N.BOOL) { n.type = c.p.t_bool; }
+    or (k == N.NIL)  { n.type = c.p.t_nil; }
+    or (k == N.TEXT) {
+        var part: *Node = n.list;
+        for (part != nil) {
+            value(c, part, nil);
+            part = part.next;
+        }
+        n.type = c.p.t_str;
+    }
+    or (k == N.NAME || k == N.THIS) { named_value(c, n); }
+    or (k == N.MEMBER)              { member_value(c, n); }
+    or (k == N.INDEX)               { index(c, n); }
+    or (k == N.SLICE) {
+        val t: *Type = value(c, n.a, nil);
+        if (n.b != nil)                                                    { coerce(c, ?n.b, c.p.t_num); }
+        if (n.c != nil)                                                    { coerce(c, ?n.c, c.p.t_num); }
+        if (t.kind == N.T_ARRAY || t.kind == N.T_STR || t.kind == N.T_ANY) { n.type = t; }
+        or (t.kind != N.T_ERROR)                                           { error(c, n.a, "only an array or text can be sliced, not a ", P.shown(c.p, t)); }
+    }
+    or (k == N.CALL) { call(c, n); }
+    or (k == N.UNARY) {
+        if (n.op == T.NOT) {
+            value(c, n.a, nil);
+            n.type = c.p.t_bool;
+        }
+        or {
+            coerce(c, ?n.a, c.p.t_num);
+            n.type = c.p.t_num;
+        }
+    }
+    or (k == N.BINARY) { binary(c, n, want); }
+    or (k == N.RANGE) {
+        coerce(c, ?n.a, c.p.t_num);
+        if (n.b == nil) { error(c, n, "a range needs both ends unless it is a slice"); }
+        or              { coerce(c, ?n.b, c.p.t_num); }
+        n.type = P.array_of(c.p, c.p.t_num);
+    }
+    or (k == N.IS || k == N.AS) {
+        value(c, n.a, nil);
+        val t: *Type = resolve(c, n.b);
+        n.type = c.p.t_bool;
+        if (k == N.AS) { n.type = t; }
+    }
+    or (k == N.ARRAY)  { array(c, n, want); }
+    or (k == N.RECORD) { record(c, n); }
+    or (k == N.FUN) {
+        n.owner = c.m.index;
+        n.slot  = c.p.funs.len::u32;
+        list.push[*Node](?c.p.funs, n);
+        sign(c, n);
+        function(c, n);
+    }
+    or (k == N.TRY) {
+        statements(c, n.a);
+        n.type = c.p.t_err;
+    }
+    or (k == N.RUN) {
+        expr(c, n.a, nil);
+        # the parser has spoken of a run that is no call
+        if (n.a.kind != N.CALL) {}
+        or (n.a.op != N.B_NONE) { error(c, n, "run takes a call of a function"); }
+        or (n.a.a.kind == N.MEMBER && n.a.decl == nil && n.a.a.a.type.kind == N.T_ANY) {
+            error(c, n, "run cannot start a member of an any. narrow it with as first");
+        }
+        n.type = c.p.t_task;
+    }
+    or { error(c, n, "this is not a value"); }
+    ret n.type;
+}
+
+fun named_value(c: *Checker, n: *Node) {
+    var text: View = n.name;
+    if (n.kind == N.THIS) { text = view.of("this"); }
+    val d: *Node = lookup(c, n, text);
+    if (d == nil) {
+        if (n.kind == N.THIS) { error(c, n, "this only means something inside a member"); }
+        or                    { error(c, n, "there is nothing named '", text, "' here"); }
+        ret;
+    }
+    n.decl = d;
+    if (d.kind == N.DEF) {
+        error(c, n, "'", text, "' is a type, not a value");
+        ret;
+    }
+    if (d.kind == N.VAR && d.home == N.HOME_GLOBAL && d.owner == c.m.index && c.fn.node.kind == N.FILE && d.start > n.start) {
+        error(c, n, "'", text, "' is used before the line that declares it");
+    }
+    n.type = d.type;
+    if (n.type == nil) { n.type = c.p.t_error; }
+}
+
+fun member_value(c: *Checker, n: *Node) {
+    member_of(c, n, expr(c, n.a, nil));
+}
+
+# what a name after a dot means, given the type of what stands before the dot
+fun member_of(c: *Checker, n: *Node, t: *Type) {
+    n.type = c.p.t_error;
+    if (t.kind == N.T_MODULE) {
+        val d: *Node = find_in(c.p.modules.items[n.a.decl.slot], n.name);
+        if (d == nil || d.kind == N.USE) { error(c, n, "'", n.a.name, "' has nothing named '", n.name, "'"); }
+        or (d.kind == N.DEF)             { error(c, n, "'", n.name, "' is a type, not a value"); }
+        or {
+            n.decl = d;
+            n.type = d.type;
+        }
+        ret;
+    }
+    if (t.kind == N.T_NONE) {
+        value(c, n.a, nil);
+        ret;
+    }
+    if (t.kind == N.T_STRICT) {
+        val f: *Node = field(t.def, n.name);
+        if (f != nil) {
+            n.decl = f;
+            n.slot = f.slot;
+            n.type = f.type;
+        }
+        or (member(t.def, n.name) != nil) { error(c, n, "a member can only be called: add ()"); }
+        or                                { error(c, n, "a ", t.name, " has no field named '", n.name, "'"); }
+        ret;
+    }
+    if (t.kind == N.T_REC || t.kind == N.T_ANY) {
+        n.type = c.p.t_any;
+        ret;
+    }
+    val b: *N.Builtin = N.builtin(t.kind, n.name, 0);
+    if (b != nil) {
+        n.op   = b.op;
+        n.type = given(c, b, t);
+        ret;
+    }
+    if (t.kind != N.T_ERROR) { error(c, n, "a ", P.shown(c.p, t), " has nothing named '", n.name, "'"); }
+}
+
+fun index(c: *Checker, n: *Node) {
+    val t: *Type = value(c, n.a, nil);
+    if (t.kind == N.T_ARRAY || t.kind == N.T_STR) {
+        coerce(c, ?n.b, c.p.t_num);
+        n.type = c.p.t_str;
+        if (t.kind == N.T_ARRAY) { n.type = t.elem; }
+        ret;
+    }
+    value(c, n.b, nil);
+    if (t.kind == N.T_REC || t.kind == N.T_ANY) { n.type = c.p.t_any; }
+    or (t.kind != N.T_ERROR)                    { error(c, n.a, "a ", P.shown(c.p, t), " has no items to pick with [ ]"); }
+}
+
+fun array(c: *Checker, n: *Node, want: *Type) {
+    var item: *Type = c.p.t_any;
+    if (want != nil && (want.kind == N.T_ARRAY || want.kind == N.T_CHAN)) {
+        item = want.elem;
+        if (want.kind == N.T_CHAN) { n.flags = n.flags | N.CHANNEL; }
+    }
+    var at: **Node = ?n.list;
+    for (@at != nil) {
+        coerce(c, at, item);
+        at = ?(@at).next;
+    }
+    n.type = P.array_of(c.p, item);
+    if (N.has(n, N.CHANNEL)) { n.type = P.chan_of(c.p, item); }
+}
+
+fun record(c: *Checker, n: *Node) {
+    if (n.a == nil) {
+        var pair: *Node = n.list;
+        for (pair != nil) {
+            value(c, pair.a, nil);
+            pair = pair.next;
+        }
+        n.type = c.p.t_rec;
+        ret;
+    }
+    val t: *Type = resolve(c, n.a);
+    if (t.kind != N.T_STRICT) {
+        if (t.kind != N.T_ERROR) { error(c, n.a, "only a def with fields is made this way"); }
+        ret;
+    }
+    var pair: *Node = n.list;
+    for (pair != nil) {
+        val f: *Node = field(t.def, pair.name);
+        if (f == nil) {
+            error(c, pair, "a ", t.name, " has no field named '", pair.name, "'");
+            value(c, pair.a, nil);
+        }
+        or {
+            pair.decl = f;
+            pair.slot = f.slot;
+            coerce(c, ?pair.a, f.type);
+        }
+        pair = pair.next;
+    }
+    n.type = t;
+}
+
+fun binary(c: *Checker, n: *Node, want: *Type) {
+    val op: u8 = n.op;
+    if (op == T.AND || op == T.OR) {
+        val a: *Type = value(c, n.a, want);
+        val b: *Type = value(c, n.b, want);
+        n.type = c.p.t_any;
+        if (a == b || b.kind == N.T_NIL) { n.type = a; }
+        or (a.kind == N.T_NIL)           { n.type = b; }
+        ret;
+    }
+    if (op == T.EQ || op == T.NE) {
+        val a: *Type = value(c, n.a, nil);
+        val b: *Type = value(c, n.b, nil);
+        if (fits(a, b) == NO && fits(b, a) == NO) {
+            error(c, n, "a ", P.shown(c.p, a), " and a ", P.shown(c.p, b), " are never equal");
+        }
+        n.type = c.p.t_bool;
+        ret;
+    }
+    val a:       *Type = value(c, n.a, nil);
+    val b:       *Type = value(c, n.b, nil);
+    val ordered: bool  = op == T.LT || op == T.LE || op == T.GT || op == T.GE;
+    # only + and the order tests take text as well as numbers
+    var side: *Type = c.p.t_num;
+    if (op == T.PLUS || ordered) {
+        if (a.kind == N.T_STR || b.kind == N.T_STR) { side = c.p.t_str; }
+        or (a.kind == N.T_ANY && b.kind == N.T_ANY) { side = c.p.t_any; }
+    }
+    coerce_done(c, ?n.a, side);
+    coerce_done(c, ?n.b, side);
+    n.type = side;
+    if (ordered) { n.type = c.p.t_bool; }
+}
+
+# coerce an expression whose type is already known
+fun coerce_done(c: *Checker, at: **Node, want: *Type) {
+    val n:   *Node = @at;
+    val how: u8    = fits(n.type, want);
+    if (how == NO) { error(c, n, "a ", P.shown(c.p, want), " belongs here, and this is a ", P.shown(c.p, n.type)); }
+    or (how == CHECK) {
+        val k: *Node = N.node(c.p.a, N.CHECK, n.start, n.end, n.line);
+        k.a    = n;
+        k.type = want;
+        k.next = n.next;
+        n.next = nil;
+        @at    = k;
+    }
+}
+
+fun call(c: *Checker, n: *Node) {
+    val callee: *Node = n.a;
+    if (callee.kind == N.MEMBER) {
+        val t: *Type = expr(c, callee.a, nil);
+        if (t.kind == N.T_STRICT && member(t.def, callee.name) != nil) {
+            callee.decl = member(t.def, callee.name);
+            callee.type = callee.decl.type;
+            arguments(c, n, callee.decl, 1);
+            ret;
+        }
+        if (builtin(c, n, t)) { ret; }
+        member_of(c, callee, t);
+    }
+    or { expr(c, callee, nil); }
+    val t: *Type = callee.type;
+    val d: *Node = callee.decl;
+    if (d != nil && d.kind == N.FUN && (callee.kind == N.NAME || callee.a.type.kind == N.T_MODULE)) {
+        arguments(c, n, d, 0);
+        ret;
+    }
+    if (t.kind == N.T_FUN) {
+        var at:    **Node = ?n.list;
+        var count: u32    = 0;
+        for (@at != nil) {
+            if (count < t.nparams) { coerce(c, at, t.params[count]); }
+            or                     { value(c, @at, nil); }
+            count = count + 1;
+            at    = ?(@at).next;
+        }
+        if (count != t.nparams) { error(c, n, "this takes ", t.nparams::u64, " values, and it was given ", count::u64); }
+        n.type = c.p.t_none;
+        if (t.elem != nil) { n.type = t.elem; }
+        ret;
+    }
+    var arg: *Node = n.list;
+    for (arg != nil) {
+        value(c, arg, nil);
+        arg = arg.next;
+    }
+    if (t.kind == N.T_ANY)   { n.type = c.p.t_any; }
+    or (t.kind != N.T_ERROR) { error(c, callee, "a ", P.shown(c.p, t), " cannot be called"); }
+}
+
+# a call of a function the checker can see. skip is 1 when this is passed first
+fun arguments(c: *Checker, n: *Node, d: *Node, skip: u32) {
+    n.decl = d;
+    var q: *Node = d.list;
+    if (skip == 1 && q != nil) { q = q.next; }
+    var at: **Node = ?n.list;
+    for (@at != nil) {
+        if (q == nil) {
+            error(c, @at, "'", d.name, "' takes fewer values than this");
+            value(c, @at, nil);
+        }
+        or {
+            coerce(c, at, q.type);
+            q = q.next;
+        }
+        at = ?(@at).next;
+    }
+    if (q != nil && q.b == nil) { error(c, n, "this call is missing '", q.name, "'"); }
+    n.type = c.p.t_none;
+    if (d.type != nil && d.type.elem != nil) { n.type = d.type.elem; }
+}
+
+# the type a built-in member gives back, on a value of a type
+fun given(c: *Checker, b: *N.Builtin, t: *Type) *Type {
+    if (b.gives == N.OF_ITEM) { ret t.elem; }
+    if (b.gives == N.OF_NUM)  { ret c.p.t_num; }
+    if (b.gives == N.OF_ANY)  { ret c.p.t_any; }
+    ret c.p.t_none;
+}
+
+# a call of a member that comes with the language. gives 0 when it is not one
+fun builtin(c: *Checker, n: *Node, t: *Type) bool {
+    val text: View       = n.a.name;
+    val b:    *N.Builtin = N.builtin(t.kind, text, 1);
+    if (b == nil) { ret 0; }
+    var takes: *Type = nil;
+    if (b.takes == N.OF_ITEM) { takes = t.elem; }
+    n.op   = b.op;
+    n.type = given(c, b, t);
+    var count: u32    = 0;
+    var at:    **Node = ?n.list;
+    for (@at != nil) {
+        if (takes != nil && count == 0) { coerce(c, at, takes); }
+        or                              { value(c, @at, nil); }
+        count = count + 1;
+        at    = ?(@at).next;
+    }
+    var wanted: u32 = 0;
+    if (takes != nil)    { wanted = 1; }
+    if (count != wanted) { error(c, n, "'", text, "' takes ", wanted::u64, " values, and it was given ", count::u64); }
+    ret 1;
+}

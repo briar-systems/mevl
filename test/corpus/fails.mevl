@@ -1,0 +1,17 @@
+use std.console
+
+fun inner(n: num) num do
+    fail "deliberate {n}"
+end
+
+fun outer() num do
+    ret inner(7)
+end
+
+console.print("first")  #> first
+outer()
+console.print("never")
+#! fails.mevl:4: deliberate 7
+#! in inner at
+#! in outer at test/corpus/fails.mevl:8
+#! in fails at test/corpus/fails.mevl:12

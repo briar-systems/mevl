@@ -1,0 +1,160 @@
+# the natives of std.text: the mach side of the functions text.mevl declares
+# with no body. positions count bytes from 1, as they do in the language
+use mevl.vm.native;
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use F: mevl.image.format;
+use mevl.vm.handle;
+use mevl.vm.handle.Value;
+use mevl.vm.machine;
+use O: mevl.vm.object;
+use mevl.vm.ops;
+use mevl.vm.state.Call;
+use mevl.vm.state.Vm;
+use V: mevl.vm.value;
+use std.memory;
+use std.types.bool.bool;
+use std.types.view.View;
+
+# where part first is in text at or after byte from, counted from 0, or text.len
+fun seek(text: View, part: View, from: u64) u64 {
+    var at: u64 = from;
+    for (at + part.len <= text.len) {
+        if (memory.raw_equal(?text.data[at], part.data, part.len)) { ret at; }
+        at = at + 1;
+    }
+    ret text.len;
+}
+
+# a text from byte from on, counted from 0
+fun rest(text: View, from: u64) View {
+    ret View{data: ?text.data[from], len: text.len - from};
+}
+
+fun find(c: *Call) Value {
+    val text: View = native.text(c, 0);
+    val part: View = native.text(c, 1);
+    val from: u64  = native.whole(c, 2, 9007199254740992.0);
+    if (c.failed || from == 0 || from > text.len + 1) { ret handle.NIL; }
+    val at: u64 = seek(text, part, from - 1);
+    if (at == text.len && part.len != 0) { ret handle.NIL; }
+    ret handle.num((at + 1)::f64);
+}
+
+# the call's text with each byte from low to high moved by a distance, as a new str
+fun shifted(c: *Call, low: u8, high: u8, by: u8) Value {
+    val text: View   = native.text(c, 0);
+    val made: *F.Str = O.str_new(?c.worker.local, text.len);
+    var i:    u64    = 0;
+    for (i < text.len) {
+        var b: u8 = text.data[i];
+        if (b >= low && b <= high) { b = b + by; }
+        O.bytes(made)[i] = b;
+        i                = i + 1;
+    }
+    ret V.handle(V.obj(made::ptr));
+}
+
+fun upper(c: *Call) Value {
+    ret shifted(c, 'a', 'z', 'A' - 'a');
+}
+
+fun lower(c: *Call) Value {
+    ret shifted(c, 'A', 'Z', 'a' - 'A');
+}
+
+fun blank(b: u8) bool {
+    ret b == ' ' || b == '\t' || b == '\n' || b == '\r';
+}
+
+fun trim(c: *Call) Value {
+    var text: View = native.text(c, 0);
+    for (text.len > 0 && blank(text.data[0])) { text = rest(text, 1); }
+    for (text.len > 0 && blank(text.data[text.len - 1])) { text.len = text.len - 1; }
+    ret handle.str(c.vm, text);
+}
+
+fun split(c: *Call) Value {
+    var text: View = native.text(c, 0);
+    val by:   View = native.text(c, 1);
+    if (c.failed) { ret handle.NIL; }
+    val made: *O.Array = O.array_new(?c.worker.local, c.vm.image.head.str, 0);
+    for {
+        # with nothing to split by, each byte is a piece
+        var at: u64 = seek(text, by, 0);
+        if (by.len == 0 && text.len > 0)  { at = 1; }
+        if (by.len == 0 && text.len == 0) { brk; }
+        O.array_push(?c.worker.local, made, handle.str(c.vm, View{data: text.data, len: at}).bits);
+        if (at == text.len) { brk; }
+        text = rest(text, at + by.len);
+    }
+    ret V.handle(V.obj(made::ptr));
+}
+
+fun join(c: *Call) Value {
+    val by: View = native.text(c, 1);
+    if (c.failed)                           { ret handle.NIL; }
+    if (!handle.is_array(native.arg(c, 0))) { ret native.fail(c, "value 1 of this call must be an array, and it is nil"); }
+    val parts: *O.Array = V.head(native.arg(c, 0).bits)::*O.Array;
+    val b:     *Buf     = ops.scratch(c.worker);
+    var i:     u64      = 0;
+    for (i < parts.len) {
+        if (i > 0) { buf.add(b, by); }
+        ops.show(c.vm, b, O.array_at(parts, i), 0);
+        i = i + 1;
+    }
+    ret handle.str(c.vm, buf.view_of(b));
+}
+
+fun replace(c: *Call) Value {
+    var text: View = native.text(c, 0);
+    val old:  View = native.text(c, 1);
+    val new:  View = native.text(c, 2);
+    if (c.failed)     { ret handle.NIL; }
+    if (old.len == 0) { ret native.arg(c, 0); }
+    val b: *Buf = ops.scratch(c.worker);
+    for {
+        val at: u64 = seek(text, old, 0);
+        buf.add(b, View{data: text.data, len: at});
+        if (at == text.len) { brk; }
+        buf.add(b, new);
+        text = rest(text, at + old.len);
+    }
+    ret handle.str(c.vm, buf.view_of(b));
+}
+
+fun byte(c: *Call) Value {
+    val text: View = native.text(c, 0);
+    val at:   u64  = native.whole(c, 1, 9007199254740992.0);
+    if (c.failed) { ret handle.NIL; }
+    if (at == 0 || at > text.len) {
+        val b: *Buf = ops.scratch(c.worker);
+        buf.text(b, "there is no byte ");
+        buf.uint(b, at);
+        buf.text(b, " in a text of ");
+        buf.uint(b, text.len);
+        ret native.fail_built(c);
+    }
+    ret handle.num(text.data[at - 1]::f64);
+}
+
+fun char(c: *Call) Value {
+    val code: u8 = native.whole(c, 0, 255.0)::u8;
+    if (c.failed) { ret handle.NIL; }
+    ret handle.str(c.vm, View{data: ?code, len: 1});
+}
+
+# supply the natives of std.text to a vm
+# ---
+# vm: the vm they are bound in
+pub fun install(vm: *Vm) {
+    machine.bind(vm, "std.text.find", find);
+    machine.bind(vm, "std.text.upper", upper);
+    machine.bind(vm, "std.text.lower", lower);
+    machine.bind(vm, "std.text.trim", trim);
+    machine.bind(vm, "std.text.split", split);
+    machine.bind(vm, "std.text.join", join);
+    machine.bind(vm, "std.text.replace", replace);
+    machine.bind(vm, "std.text.byte", byte);
+    machine.bind(vm, "std.text.char", char);
+}

@@ -1,0 +1,210 @@
+# Embedding mevl
+
+A host is a mach program that runs mevl inside itself. It imports one module, `mevl.vm`, and everything below is in it. `demo/embedding/` is a whole host built this way, and `src/test/host.mach` exercises every call.
+
+## The shape of a host
+
+```mach
+use mevl.vm;
+
+var script: vm.Vm;
+vm.init(?script, ?allocator, vm.Options{});
+vm.native(?script, "game.spawn", spawn);
+if (!vm.load_file(?script, "script/game.mevl")) { complain(vm.failure(?script)); }
+vm.call(?script, vm.get(?script, "game", "update"), nil, 0.016);
+vm.dnit(?script);
+```
+
+Add mevl to a project as a dependency, and the module is there:
+
+```toml
+[dep.mevl]
+git = "https://github.com/briar-systems/mevl"
+version = "^0.1.0"
+```
+
+## The vm
+
+| Call | Does |
+|---|---|
+| `init(vm, allocator, options)` | makes a vm, with every `std` native in place |
+| `dnit(vm)` | ends it and gives back all it took |
+| `native(vm, name, f)` | supplies the function behind a native, before `load` |
+| `forbid(vm, prefix)` | takes away every native whose name starts with the prefix |
+| `load(vm, image)` | takes in a compiled image and runs the top-level code of its files |
+| `load_file(vm, name)` | the same from a file, which is source or a compiled image |
+| `failure(vm)` | why the last `load`, `call` or `set` did not go through, as text |
+| `thrown(vm)` | the `err` record a failed call threw, or `nil` |
+
+`Options` has five fields, and all of them can be left out.
+
+| Field | Means |
+|---|---|
+| `threads` | how many threads run tasks, the host's own included. 0 is one for each processor |
+| `out`, `err` | where console output and problems go. Left out, they go to the process's own |
+| `ctx` | the host's own pointer. `out` and `err` are given it, and a native reads it with `host(c)` |
+| `careful` | 1 runs every instruction the long way, to test the vm against itself |
+
+The rules a host keeps:
+
+- A vm stays where it is in memory once made.
+- One host thread uses a vm at a time.
+- A vm holds one program. A second `load` is refused.
+- The bytes given to `load` outlive the vm and start on an 8-byte boundary.
+
+## Memory
+
+A vm takes every byte it uses from the allocator `init` is given, and `dnit` gives all of it back. Any allocator will do, and the vm puts a lock around it, so it need not be safe for threads.
+
+That includes an allocator that never frees, such as `std.allocator.fixed` over a buffer. For a script that runs once and is thrown away, give the vm one, and reset it after `dnit`:
+
+```mach
+var state: fixed.FixedState;
+var bump:  A.Allocator;
+fixed.make(?bump, ?state, buffer, size);
+
+vm.init(?script, ?bump, vm.Options{threads: 1});
+vm.load(?script, image);
+vm.call(?script, vm.get(?script, "job", "run"), ?out);
+vm.dnit(?script);
+fixed.reset(?state);
+```
+
+The collector still runs in such a vm, and what it frees is used again by the vm, so only what the vm asks the allocator for counts against the buffer. Memory the allocator cannot supply ends the process, so size the buffer with room to spare.
+
+Making a vm, loading an embedded image, calling a small function and dropping the vm takes about 6 microseconds with `threads: 1`. A bump allocator takes a fifth off that. It makes no difference to a script that runs for long, since the vm asks for memory in 64 KB pieces and hands out objects from those itself.
+
+## When the vm runs
+
+Tasks run only inside `load`, `call` and `drain`, on the calling thread and on the vm's own. When one of those returns, nothing in the vm is moving, so the host reads and changes values freely. With `threads: 1` there is only the caller's thread.
+
+## Sandboxing
+
+A program reaches the outside world only through natives, and every native has a name. A host decides what a program may do by what it supplies.
+
+```mach
+vm.forbid(?script, "std.file");
+vm.forbid(?script, "std.console.read");
+```
+
+A program that declares a native the host has not supplied does not load, and `failure` names the first one that is missing. Nothing of it runs.
+
+## Natives
+
+A file declares a function with no body, and the host supplies it under the file's path and the function's name.
+
+```
+# script/game.mevl
+fun spawn(kind: str, x: num, y: num) num
+```
+
+```mach
+fun spawn(c: *vm.Call) vm.Value {
+    val game: *Game = vm.host(c);
+    val kind: View  = vm.as_str(vm.arg(c, 0));
+    if (kind.len == 0) { ret vm.fail(c, "spawn needs a kind"); }
+    place(game, kind, vm.as_num(vm.arg(c, 1)), vm.as_num(vm.arg(c, 2)));
+    game.spawned = game.spawned + 1.0;
+    ret vm.num(game.spawned);
+}
+
+var game: Game;
+vm.init(?script, ?allocator, vm.Options{ctx: ?game});
+vm.native(?script, "game.spawn", spawn);
+```
+
+| Call | Does |
+|---|---|
+| `arg(c, i)` | value `i` the call was given, counted from 0 |
+| `host(c)` | the `ctx` of the vm's options |
+| `fail(c, why)` | fails the call as `fail` does in a program. Gives `nil` to return in turn |
+| `leave(c)`, `enter(c)` | steps out of the vm around a wait on the outside world, and back in |
+
+What a native can rely on:
+
+- Each value is of the type the declaration gives it, or `nil`. A default in the declaration has already been filled in.
+- What it gives back is checked against the declared result type, and a wrong one fails the call.
+- `c.vm` is the vm, for making values.
+
+A native that will block, on a file or a socket or a sleep, calls `leave` first and `enter` after, and touches no value between the two. The vm's other tasks carry on meanwhile. With more than one thread a native can run on any of them.
+
+## Values
+
+A `vm.Value` is a value of the program as the host holds it. It is a type of its own, made and read only through these.
+
+| Make | Read |
+|---|---|
+| `NIL` | `is_nil(v)` |
+| `num(n)` | `is_num(v)`, `as_num(v)` |
+| `bool(b)` | `is_bool(v)`, `as_bool(v)` |
+| `str(vm, view)` | `is_str(v)`, `as_str(v)` |
+| `record(vm)` | `is_record(v)`, `at(vm, v, key)`, `put(vm, v, key, value)` |
+| `array(vm)` | `is_array(v)`, `len(v)`, `item(v, i)`, `push(vm, v, value)` |
+| `make(vm, file, name)` | a strict record of a type the program declares, as `name{}` makes it |
+| | `is_fun(v)`, `equal(a, b)` |
+
+- `as_num` of a value that is not a number is 0, and `as_str` of one that is not text is empty. Ask first when it matters.
+- `as_str` gives the vm's own bytes. A 0 follows them, so `as_str(v).data` is a `str` as well.
+- `item` counts from 0, as the host does. A program counts the same array from 1.
+- `put` and `push` hold a value to the type of the field or the array, and give 0 when it does not fit. `failure` says why.
+- `at` and `put` work on plain records and strict ones alike.
+- `make` gives each field its default, exactly as `name{}` does in the program. It runs no code of the program, so it cannot fail and a native can use it.
+- `array` gives `nil` until the vm holds a program.
+- The text given to `fail` is copied, so it can be built in a buffer of the native's own.
+
+### How long a value lasts
+
+A value the vm hands over stays good until the host's next call into the vm. To keep one longer, `hold(vm, v)` it, and `drop(vm, v)` it when done. A value held twice is dropped twice.
+
+### Records of the host
+
+`from` and `into` carry a whole record across in one call, field by field, by name.
+
+```mach
+rec Config {
+    title:  View;
+    width:  f64;
+    height: f64;
+}
+
+var settings: Config;
+vm.into[Config](?script, vm.get(?script, "game", "SETTINGS"), ?settings);
+val made: vm.Value = vm.from[Config](?script, ?settings);
+```
+
+A field is a number of any kind, a `u1`, a `View`, a `vm.Value` or another record. `from` also takes a `str` field. `into` gives 0 when a key is absent or of another kind, and leaves that field as it was. A `View` field is given the vm's own bytes, which last as long as the value does.
+
+## Reaching into a program
+
+| Call | Does |
+|---|---|
+| `get(vm, file, name)` | a top-level variable's value, or a function. `nil` when there is none |
+| `set(vm, file, name, v)` | gives a top-level variable a value of its type |
+| `call(vm, f, out, ...)` | calls a function and waits for it |
+| `drain(vm)` | runs the tasks a program left behind until none can go on |
+
+`file` is the path a `use` would name the file by: `"game"` for the program's first file `game.mevl`, `"lib.shapes"` for `lib/shapes.mevl`.
+
+`call` takes its values as they come: a `vm.Value`, an `f64`, an `f32`, an `i64`, a `u64`, an `i32`, a `u32`, a `u1`, a `str` or a `View`. Anything else does not compile. The result goes to `out` unless that is `nil`. A value the call leaves out arrives as `nil`, and takes its default if it has one.
+
+`call` gives 0 when the program failed. `failure` is then the message with its trace, and `thrown` the `err` itself. `set` refuses a name in capitals, since a program can never assign one again either.
+
+A failed task nothing waits on is written to `err` when the call that ran it returns.
+
+## Shipping a compiled program
+
+`mevl build game.mevl` writes `game.mevlc`, one file that holds the whole program: every file it uses, and no source. `load_file` takes it as it is.
+
+To carry it inside the host, embed it:
+
+```mach
+#[align(8)]
+#[embed("../../script/game.mevlc")]
+val GAME: [_]u8;
+
+vm.load(?script, View{data: ?GAME[0], len: $length_of(GAME)});
+```
+
+An image is read where it lies. Nothing is copied or patched, so it can sit in read-only memory. `demo/embedding/mach.toml` has a build step that compiles the script whenever it changes, before the host is built.
+
+An image names its natives, and a host that lacks one refuses it. It is otherwise trusted: `load` checks that it is an image of this version, not that its instructions are sound. Load only images you built.

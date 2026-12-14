@@ -1,0 +1,10 @@
+# what the host of the tests supplies
+
+# the length of a name times a volume. fails without a name
+fun play(name: str, volume: num = 1) num
+
+# waits outside the vm for a moment and gives its value back
+fun nap(value: num) num
+
+# gives back whatever the host likes, whatever this says
+fun wrong() str

@@ -1,0 +1,216 @@
+# what an editor asks of a checked program: what the name at a place means,
+# where else it is written, and which names a place can see
+use checker: mevl.front.check;
+use mevl.core.list;
+use mevl.core.list.List;
+use mevl.front.program.Module;
+use mevl.front.program.Program;
+use N: mevl.front.tree;
+use mevl.front.tree.Node;
+use std.types.bool.bool;
+use std.types.view.View;
+
+# one place a name is written, and the declaration it means there
+# ---
+# name: the name, as the view of where it is written in its file's text
+# decl: the declaration it means, or nil when it means nothing the program
+#       declares
+pub rec Mention {
+    name: View;
+    decl: *Node;
+}
+
+# whether a name is written in a text. one the checker made up is not
+# ---
+# text: a file's whole text
+# name: a name, as a view
+# ret:  1 when name is not empty and its bytes lie inside text
+pub fun within(text: View, name: View) bool {
+    ret name.len > 0 && name.data::u64 >= text.data::u64 && name.data::u64 + name.len <= text.data::u64 + text.len;
+}
+
+# how far into a text a name written in it starts
+# ---
+# text: a file's whole text
+# name: a name within text
+# ret:  byte offset of the name's first byte
+pub fun start(text: View, name: View) u32 {
+    ret (name.data::u64 - text.data::u64)::u32;
+}
+
+# the name a declaration declares
+# ---
+# d:   a declaration
+# ret: its name, as it is written. for a use that is the name the file is
+#      used by, not its path
+pub fun name_of(d: *Node) View {
+    if (d.kind == N.USE) { ret d.name2; }
+    ret d.name;
+}
+
+# the file a declaration is written in, or nil for one the checker made up
+# ---
+# p:   the program
+# d:   a declaration
+# ret: the module whose text the declaration's name lies in, or nil
+pub fun owner(p: *Program, d: *Node) *Module {
+    var i: u64 = 0;
+    for (i < p.modules.len) {
+        if (within(p.modules.items[i].text, name_of(d))) { ret p.modules.items[i]; }
+        i = i + 1;
+    }
+    ret nil;
+}
+
+# a node's b when it is written inside the node. a def's b is the run of its
+# members, which is not
+fun second(n: *Node) *Node {
+    if (n.kind == N.DEF) { ret nil; }
+    ret n.b;
+}
+
+# a node's c when it is written inside the node. a function's c is the run of
+# what it captures, which is not
+fun third(n: *Node) *Node {
+    if (n.kind == N.FUN) { ret nil; }
+    ret n.c;
+}
+
+# add a mention of a name, unless the name is not written in the file
+fun mention(m: *Module, out: *List[Mention], name: View, decl: *Node) {
+    if (within(m.text, name)) { list.push[Mention](out, Mention{name: name, decl: decl}); }
+}
+
+# add a mention of every name written in a node and inside it
+fun walk(m: *Module, n: *Node, out: *List[Mention]) {
+    if (n == nil) { ret; }
+    val k: u8 = n.kind;
+    if (k == N.NAME || k == N.MEMBER || k == N.PAIR)                                { mention(m, out, n.name, n.decl); }
+    or (k == N.THIS)                                                                { mention(m, out, View{data: ?m.text.data[n.start], len: (n.end - n.start)::u64}, n.decl); }
+    or (k == N.VAR || k == N.PARAM || k == N.LOOPVAR || k == N.FIELD || k == N.DEF) { mention(m, out, n.name, n); }
+    or (k == N.USE)                                                                 { mention(m, out, n.name2, n); }
+    or (k == N.FUN) {
+        mention(m, out, n.name, n);
+        if (N.has(n, N.METHOD)) { mention(m, out, n.name2, checker.find_in(m, n.name2)); }
+    }
+    or (k == N.TNAME) {
+        mention(m, out, n.name, n.decl);
+        mention(m, out, n.name2, checker.find_in(m, n.name2));
+    }
+    walk(m, n.a, out);
+    walk(m, second(n), out);
+    walk(m, third(n), out);
+    var child: *Node = n.list;
+    for (child != nil) {
+        walk(m, child, out);
+        child = child.next;
+    }
+}
+
+# every name written in a file
+# ---
+# m:   the file, checked
+# out: list a mention of each name is added to
+pub fun mentions(m: *Module, out: *List[Mention]) {
+    walk(m, m.tree, out);
+}
+
+# the mention a place in the file is on or just after, or nil
+# ---
+# m:      the file
+# all:    the file's mentions
+# offset: the place, as a byte offset into the file's text
+# ret:    the first mention in all that the place is on, or nil
+pub fun at(m: *Module, all: *List[Mention], offset: u32) *Mention {
+    var i: u64 = 0;
+    for (i < all.len) {
+        val from: u32 = start(m.text, all.items[i].name);
+        if (from <= offset && offset <= from + all.items[i].name.len::u32) { ret ?all.items[i]; }
+        i = i + 1;
+    }
+    ret nil;
+}
+
+# whether a place is past where a node starts and not past where it ends
+fun inside(n: *Node, offset: u32) bool {
+    ret n != nil && n.start < offset && offset <= n.end;
+}
+
+# add the declarations each block, function and for around a place shows it
+fun scope(n: *Node, offset: u32, out: *List[*Node]) {
+    if (n == nil) { ret; }
+    var child: *Node = n.list;
+    # a block shows the variables above the place, a function and a for those they name
+    val shows: bool = (n.kind == N.BLOCK && inside(n, offset)) || ((n.kind == N.FUN || n.kind == N.FOR) && inside(n.b, offset));
+    for (child != nil) {
+        val named: bool = child.kind == N.PARAM || child.kind == N.LOOPVAR || (child.kind == N.VAR && child.end < offset);
+        if (shows && named) { list.push[*Node](out, child); }
+        scope(child, offset, out);
+        child = child.next;
+    }
+    scope(n.a, offset, out);
+    scope(second(n), offset, out);
+    scope(third(n), offset, out);
+}
+
+# the declarations a name written at a place could mean: the prelude's and the
+# file's own, then those of each block and function around the place, the
+# nearest last
+# ---
+# p:      the program
+# m:      the file the place is in
+# offset: the place, as a byte offset into the file's text
+# out:    list the declarations are added to
+pub fun visible(p: *Program, m: *Module, offset: u32, out: *List[*Node]) {
+    var i: u64 = 0;
+    for (i < p.modules.items[0].names.len && m.index != 0) {
+        list.push[*Node](out, p.modules.items[0].names.items[i]);
+        i = i + 1;
+    }
+    i = 0;
+    for (i < m.names.len) {
+        list.push[*Node](out, m.names.items[i]);
+        i = i + 1;
+    }
+    scope(m.tree, offset, out);
+}
+
+# the member a place is in the name of, however little of the name is written
+# ---
+# n:      the node to look in, with all inside it. nil gives nil
+# offset: the place, as a byte offset into the file's text
+# ret:    the first member node found that the place is in, or nil
+pub fun member_at(n: *Node, offset: u32) *Node {
+    if (n == nil)                                                   { ret nil; }
+    if (n.kind == N.MEMBER && n.start <= offset && offset <= n.end) { ret n; }
+    var found: *Node = member_at(n.a, offset);
+    if (found == nil) { found = member_at(second(n), offset); }
+    if (found == nil) { found = member_at(third(n), offset); }
+    var child: *Node = n.list;
+    for (found == nil && child != nil) {
+        found = member_at(child, offset);
+        child = child.next;
+    }
+    ret found;
+}
+
+# the last byte any part of a node reaches
+# ---
+# n:   a node
+# ret: the greatest end of the node and the nodes inside it, as a byte
+#      offset, or 0 for nil
+pub fun extent(n: *Node) u32 {
+    if (n == nil) { ret 0; }
+    var end: u32 = n.end;
+    val a:   u32 = extent(n.a);
+    val b:   u32 = extent(second(n));
+    if (a > end) { end = a; }
+    if (b > end) { end = b; }
+    var child: *Node = n.list;
+    for (child != nil) {
+        val c: u32 = extent(child);
+        if (c > end) { end = c; }
+        child = child.next;
+    }
+    ret end;
+}

@@ -1,0 +1,282 @@
+# what the language server keeps between messages, and what every answer
+# starts from: the open files, and a program checked with one of them first
+use mevl.build;
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.mem;
+use mevl.core.view;
+use mevl.front.diag;
+use mevl.front.diag.Diag;
+use mevl.front.diag.Diags;
+use mevl.front.lexer;
+use mevl.front.lexer.Lexed;
+use mevl.front.program.Module;
+use mevl.front.program.Program;
+use mevl.front.program.Resolver;
+use mevl.front.program.Source;
+use T: mevl.front.token;
+use mevl.lsp.docs;
+use mevl.lsp.docs.Doc;
+use mevl.lsp.docs.Docs;
+use mevl.lsp.json;
+use mevl.std.sources;
+use A:  std.allocator;
+use fs: std.filesystem;
+use std.io.error.Error;
+use std.types.bool.bool;
+use std.types.result.res;
+use std.types.string.str;
+use std.types.view.View;
+
+pub val DEEPEST: u32 = 16;  # how many folders up from a file its folder of use paths is looked for
+
+# what the language server keeps between messages
+# ---
+# a:       lives as long as the server, and holds the open files
+# scratch: lives for one message, and holds all that is worked out to answer it
+# docs:    the files the editor has open
+# root:    the folder the editor has open, or empty
+# out:     where the messages to the editor gather. handle sets it for each
+#          message it takes
+# closing: shutdown was asked for
+# done:    exit was asked for
+pub rec Server {
+    a:       *A.Allocator;
+    scratch: *A.Allocator;
+    docs:    Docs;
+    root:    View;
+    out:     *Buf;
+    closing: bool;
+    done:    bool;
+}
+
+# one request or notice from the editor
+# ---
+# s:       the server it came to
+# params:  the message's params, as their json text
+# result:  the answer, as json. left empty it is null
+# refused: set to say why there is no answer, which goes back as an error.
+#          nil otherwise
+pub rec Call {
+    s:       *Server;
+    params:  View;
+    result:  *Buf;
+    refused: str;
+}
+
+# start a server with no file open
+# ---
+# s:       the Server to start
+# a:       lives as long as the server, and holds the open files
+# scratch: lives for one message. the caller empties it between messages
+pub fun init(s: *Server, a: *A.Allocator, scratch: *A.Allocator) {
+    @s = Server{a: a, scratch: scratch, docs: docs.init(a)};
+}
+
+# add a message to what goes to the editor, under the header that gives its
+# length
+# ---
+# s:    the server, whose out takes the message
+# body: the message's json
+pub fun send(s: *Server, body: View) {
+    buf.text(s.out, "Content-Length: ");
+    buf.uint(s.out, body.len);
+    buf.text(s.out, "\r\n\r\n");
+    buf.add(s.out, body);
+}
+
+# send the editor a notice, a message that asks for no answer
+# ---
+# s:      the server
+# method: the kind of notice, as the protocol spells it
+# params: the notice's params, as json
+pub fun notify(s: *Server, method: str, params: View) {
+    var b: Buf = buf.init(s.scratch);
+    buf.text(?b, "{\"jsonrpc\":\"2.0\",\"method\":\"");
+    buf.text(?b, method);
+    buf.text(?b, "\",\"params\":");
+    buf.add(?b, params);
+    buf.byte(?b, '}');
+    send(s, buf.view_of(?b));
+}
+
+# a string of the message, as its text
+# ---
+# c:    the request or notice
+# path: the keys from its params down to the string, with a dot between
+# ret:  the text the string spells, held in scratch. empty when there is no
+#       such string
+pub fun text(c: *Call, path: str) View {
+    var b: Buf = buf.init(c.s.scratch);
+    json.text(?b, json.get(c.params, path));
+    ret buf.view_of(?b);
+}
+
+# a program checked with one file as its first, and that file in it
+# ---
+# p:     the program
+# m:     the file, as a module of the program
+# diags: the problems found in the program, whichever file they are in
+pub rec Analysis {
+    p:     *Program;
+    m:     *Module;
+    diags: Diags;
+}
+
+# whether a name is that of a file on disk. the files of std have none
+# ---
+# file: the name a file is shown by
+# ret:  1 when the name ends in .mevl
+pub fun on_disk(file: View) bool {
+    ret view.ends(file, view.of(".mevl"));
+}
+
+# the text the editor has for a file, which is used before what is on disk.
+# it is the find of a Resolver
+# ---
+# ctx:  the Server
+# file: the file's name
+# out:  takes the file's name and text when it is open
+# ret:  1 when the file is open, and 0 with out left alone when it is not
+pub fun unsaved(ctx: ptr, file: View, out: *Source) bool {
+    val doc: *Doc = docs.by_file(?(ctx::*Server).docs, file);
+    if (doc == nil) { ret 0; }
+    @out = Source{file: doc.file, text: doc.text};
+    ret 1;
+}
+
+# whether a use path names a file: one of std, one open in the editor, or
+# one on disk
+# ---
+# s:    the server
+# dir:  the folder the path starts from
+# path: the use path, as names joined by dots
+# ret:  1 when there is such a file
+pub fun exists(s: *Server, dir: View, path: View) bool {
+    var out: Source;
+    if (sources.find(path, ?out)) { ret 1; }
+    var name: Buf = buf.init(s.scratch);
+    build.name_of(?name, dir, path);
+    if (docs.by_file(?s.docs, buf.view_of(?name)) != nil) { ret 1; }
+    buf.byte(?name, 0);
+    val found: res[bool, Error] = fs.is_file(name.items);
+    if (sel found.err) { ret 0; }
+    ret found.ok;
+}
+
+# the folder a file's use paths start from. a program's paths start from the
+# folder of its first file, and nothing says which program a file open in an
+# editor belongs to, so it is the nearest folder at or above the file where
+# every file it uses is found
+# ---
+# s:    the server
+# file: the file's name
+# text: the file's text
+# ret:  the folder, as a view of the start of file. the file's own folder
+#       when none is found DEEPEST folders up, or by the editor's folder
+pub fun home(s: *Server, file: View, text: View) View {
+    var first: View;
+    var stem:  View;
+    build.split(file, ?first, ?stem);
+    var scratch: Diags = diag.init(s.scratch);
+    val x:       Lexed = lexer.lex(s.scratch, text, ?scratch);
+    var dir:     View  = first;
+    var level:   u32   = 0;
+    for (level < DEEPEST) {
+        var all: bool = 1;
+        var i:   u64  = 0;
+        for (i + 1 < x.tokens.len) {
+            val t: *T.Token = ?x.tokens.items[i];
+            if (t.kind == T.USE && (i == 0 || t[-1].kind == T.NEWLINE) && t[1].kind == T.NAME) {
+                var last: u64 = i + 1;
+                for (last + 2 < x.tokens.len && t[last - i + 1].kind == T.DOT && t[last - i + 2].kind == T.NAME) { last = last + 2; }
+                if (!exists(s, dir, view.cut(text, t[1].start, x.tokens.items[last].end))) { all = 0; }
+            }
+            i = i + 1;
+        }
+        if (all)                  { ret dir; }
+        if (view.eq(dir, s.root)) { brk; }
+        var cut: u64 = dir.len;
+        for (cut > 0 && dir.data[cut - 1] != '/') { cut = cut - 1; }
+        if (cut <= 1) { brk; }
+        dir   = View{data: dir.data, len: cut - 1};
+        level = level + 1;
+    }
+    ret first;
+}
+
+# check the program a file is the first of. a file it uses is read as the
+# editor has it when it is open, and from disk when not
+# ---
+# s:    the server
+# file: the file's name
+# text: the file's text
+# out:  takes the program, the file in it and the problems, all held in scratch
+pub fun analyze(s: *Server, file: View, text: View, out: *Analysis) {
+    val files: *build.Files = mem.make[build.Files](s.scratch, 1);
+    var dir:   View;
+    var stem:  View;
+    build.split(file, ?dir, ?stem);
+    @files    = build.Files{a: s.scratch, root: home(s, file, text), open: Resolver{ctx: s::ptr, find: unsaved}};
+    out.diags = diag.init(s.scratch);
+    out.p     = build.check(files, stem, Source{file: file, text: text}, ?out.diags);
+    out.m     = out.p.modules.items[out.p.modules.len - 1];
+}
+
+# write a place in a file as its uri and the range of the place
+# ---
+# b:     buffer the location is added to, as json
+# file:  the file's name
+# text:  the file's whole text
+# start: byte offset of the place's first byte
+# end:   byte offset just past its last
+pub fun location(b: *Buf, file: View, text: View, start: u32, end: u32) {
+    buf.text(b, "{\"uri\":\"");
+    docs.uri_of(b, file);
+    buf.text(b, "\",\"range\":");
+    docs.range(b, text, start, end);
+    buf.byte(b, '}');
+}
+
+# tell the editor the problems of one open file. those of the files it uses
+# are told when those are open themselves
+# ---
+# s:   the server
+# doc: the open file, which is checked anew
+pub fun publish(s: *Server, doc: *Doc) {
+    var an: Analysis;
+    analyze(s, doc.file, doc.text, ?an);
+    var b: Buf = buf.init(s.scratch);
+    buf.text(?b, "{\"uri\":");
+    json.quote(?b, doc.uri);
+    buf.text(?b, ",\"diagnostics\":[");
+    var count: u64 = 0;
+    var i:     u64 = 0;
+    for (i < an.diags.items.len) {
+        val d: *Diag = ?an.diags.items.items[i];
+        if (view.eq(d.file, doc.file)) {
+            if (count > 0) { buf.byte(?b, ','); }
+            buf.text(?b, "{\"range\":");
+            docs.range(?b, doc.text, d.start, d.end);
+            buf.text(?b, ",\"severity\":1,\"source\":\"mevl\",\"message\":");
+            json.quote(?b, d.message);
+            buf.byte(?b, '}');
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    buf.text(?b, "]}");
+    notify(s, "textDocument/publishDiagnostics", buf.view_of(?b));
+}
+
+# tell the editor the problems of every open file anew. a change to one file
+# can change the problems of every file that uses it
+# ---
+# s: the server
+pub fun refresh(s: *Server) {
+    var i: u64 = 0;
+    for (i < s.docs.items.len) {
+        publish(s, ?s.docs.items.items[i]);
+        i = i + 1;
+    }
+}

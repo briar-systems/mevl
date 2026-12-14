@@ -1,0 +1,294 @@
+# the vm's memory. objects live in cells of a few fixed sizes cut from chunks,
+# and the big ones stand alone. nothing is freed until a collection, which marks
+# what can still be reached and sweeps the rest. a collection only ever runs
+# while no task does, so a pointer held across an allocation stays good
+use A: std.allocator;
+use mevl.core.list;
+use mevl.core.list.List;
+use mevl.core.mem;
+use F: mevl.image.format;
+use std.memory;
+use std.sync.mutex;
+
+val CHUNK:   u64     = 65536;
+val CLASSES: u64     = 16;
+val SIZES:   [16]u32 = [16]u32{16, 32, 48, 64, 80, 96, 112, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048};
+val BIGGEST: u64     = 2048;
+val FLOOR:   u64     = 4194304;  # a collection is never due before this many bytes were handed out
+val BATCH:   u64     = 4096;     # how many bytes of fresh cells a thread takes from a chunk at a time
+
+# a run of cells of one size. the cells follow it. it fills a cache line, so
+# its cells start on one whatever allocator it came from
+# ---
+# next:   the next chunk of the heap, of whatever class
+# spare:  the next chunk of the same class that has cells to give
+# free:   the cells a sweep found free, linked by next
+# nfree:  how many cells free holds
+# class:  which of SIZES its cells are of
+# carved: how many cells were ever handed out. the ones past them are untouched memory
+#[align(64)]
+rec Chunk {
+    next:   *Chunk;
+    spare:  *Chunk;
+    free:   *Free;
+    nfree:  u32;
+    class:  u32;
+    carved: u32;
+}
+
+# a cell that holds no object
+# ---
+# head: the cell's first word, of kind K_FREE
+# next: the next free cell of the same line
+rec Free {
+    head: F.Head;
+    next: *Free;
+}
+
+# an object too big for a cell. it follows this
+# ---
+# next: the next big object of the heap
+# size: the object's size in bytes, this not counted
+rec Big {
+    next: *Big;
+    size: u64;
+}
+
+# how many words a big object and what stands before it take
+fun words(size: u64) u64 {
+    ret (size + $size_of(Big) + 7) / 8;
+}
+
+# the memory of one vm, which all its threads share
+# ---
+# a:      the allocator chunks and big objects come from
+# lock:   held while a thread takes cells from a chunk or adds a big object
+# chunks: every chunk, linked by next
+# spare:  for each class, the chunks that have cells to give, linked by spare
+# bigs:   every big object, linked by next
+# used:   bytes handed out since the last collection
+# limit:  how many bytes handed out make a collection due
+# due:    not 0 once a collection is due. the vm reads it between instructions
+# live:   bytes found in use by the last collection
+# marks:  objects marked and not yet traced
+pub rec Heap {
+    a:      *A.Allocator;
+    lock:   mutex.Mutex;
+    chunks: *Chunk;
+    spare:  [16]*Chunk;
+    bigs:   *Big;
+    used:   u64;
+    limit:  u64;
+    due:    i64;
+    live:   u64;
+    marks:  List[*F.Head];
+}
+
+# one thread's own free cells, so that allocating takes no lock
+# ---
+# heap: the heap the cells are of
+# free: for each class, the cells this thread hands out next, linked by next
+pub rec Local {
+    heap: *Heap;
+    free: [16]*Free;
+}
+
+pub def Finalizer: fun(ptr, *F.Head);  # a function called for each object a sweep frees, with the ctx the sweep was given
+
+# make an empty heap
+# ---
+# h: the heap to make, in memory that is all zero
+# a: the allocator its chunks and big objects come from
+pub fun init(h: *Heap, a: *A.Allocator) {
+    h.a     = a;
+    h.lock  = mutex.make();
+    h.limit = FLOOR;
+    h.marks = list.init[*F.Head](a);
+}
+
+# the first cell of a chunk
+fun cells_of(c: *Chunk) *u8 {
+    ret (c::u64 + $size_of(Chunk))::*u8;
+}
+
+# how many cells a chunk of a class holds
+fun count_of(class: u32) u64 {
+    ret (CHUNK - $size_of(Chunk)) / SIZES[class]::u64;
+}
+
+# take cells of one class for a thread: the ones a sweep freed in a chunk, or
+# a batch of that chunk's untouched ones
+fun refill(l: *Local, class: u64) *Free {
+    val h:     *Heap = l.heap;
+    val size:  u64   = SIZES[class]::u64;
+    val count: u32   = count_of(class::u32)::u32;
+    mutex.lock(?h.lock);
+    var c: *Chunk = h.spare[class];
+    if (c == nil) {
+        c              = mem.raw[Chunk](h.a, CHUNK / $size_of(Chunk));
+        @c             = Chunk{class: class::u32, next: h.chunks};
+        h.chunks       = c;
+        h.spare[class] = c;
+    }
+    var first: *Free = c.free;
+    var taken: u32   = c.nfree;
+    if (first == nil) {
+        taken = (BATCH / size)::u32;
+        if (taken > count - c.carved) { taken = count - c.carved; }
+        val cells: *u8 = cells_of(c);
+        var i:     u32 = c.carved + taken;
+        for (i > c.carved) {
+            i = i - 1;
+            val f: *Free = (?cells[i::u64 * size])::*Free;
+            f.head = F.Head{};
+            f.next = first;
+            first  = f;
+        }
+        c.carved = c.carved + taken;
+    }
+    c.free  = nil;
+    c.nfree = 0;
+    if (c.carved == count) { h.spare[class] = c.spare; }
+    h.used = h.used + taken::u64 * size;
+    if (h.used > h.limit) { h.due = 1; }
+    mutex.unlock(?h.lock);
+    ret first;
+}
+
+# a new object too big for a cell, every byte zero but its kind
+fun big(h: *Heap, kind: u8, size: u64) *F.Head {
+    val b: *Big = mem.make[u64](h.a, words(size))::*Big;
+    b.size = size;
+    mutex.lock(?h.lock);
+    b.next = h.bigs;
+    h.bigs = b;
+    h.used = h.used + size;
+    if (h.used > h.limit) { h.due = 1; }
+    mutex.unlock(?h.lock);
+    val p: *F.Head = (b::u64 + $size_of(Big))::*F.Head;
+    p.kind = kind;
+    ret p;
+}
+
+# a new object of size bytes, every byte zero but its kind
+# ---
+# l:    the calling thread's own free cells
+# kind: the kind of object, one of the format's K_ values
+# size: the object's whole size in bytes, its head included
+# ret:  the object, never nil
+pub fun alloc(l: *Local, kind: u8, size: u64) *F.Head {
+    if (size > BIGGEST) { ret big(l.heap, kind, size); }
+    var class: u64 = (size + 15) / 16 - 1;
+    if (class > 7) {
+        class = 8;
+        for (SIZES[class]::u64 < size) { class = class + 1; }
+    }
+    var f: *Free = l.free[class];
+    if (f == nil) { f = refill(l, class); }
+    l.free[class] = f.next;
+    memory.raw_zero(f::ptr, SIZES[class]::u64);
+    val p: *F.Head = f::*F.Head;
+    p.kind = kind;
+    ret p;
+}
+
+# note that an object can be reached. it is traced later, from the mark list
+# ---
+# h: the heap the object is of
+# p: the object. nil, a static object and one marked already are left alone
+pub fun mark(h: *Heap, p: ptr) {
+    val o: *F.Head = p::*F.Head;
+    if (o == nil || (o.flags & (F.STATIC | F.MARKED)) != 0) { ret; }
+    o.flags = o.flags | F.MARKED;
+    list.push[*F.Head](?h.marks, o);
+}
+
+# free everything not marked, and clear the marks. every Local must be emptied first
+# ---
+# h:        the heap to sweep
+# ctx:      the caller's own pointer, which finalize is given
+# finalize: called for each object that is freed, before its memory goes
+pub fun sweep(h: *Heap, ctx: ptr, finalize: Finalizer) {
+    var live: u64 = 0;
+    var kept: u64 = 0;
+    var i:    u64 = 0;
+    for (i < CLASSES) {
+        h.spare[i] = nil;
+        i          = i + 1;
+    }
+    var link: **Chunk = ?h.chunks;
+    for (@link != nil) {
+        val c:     *Chunk = @link;
+        val size:  u64    = SIZES[c.class]::u64;
+        val count: u64    = count_of(c.class);
+        val cells: *u8    = cells_of(c);
+        c.free  = nil;
+        c.nfree = 0;
+        i       = c.carved::u64;
+        for (i > 0) {
+            i = i - 1;
+            val o: *F.Head = (?cells[i * size])::*F.Head;
+            if (o.kind != F.K_FREE && (o.flags & F.MARKED) != 0) {
+                o.flags = o.flags & ~F.MARKED;
+                live    = live + size;
+            }
+            or {
+                if (o.kind != F.K_FREE) { finalize(ctx, o); }
+                o.kind = F.K_FREE;
+                val f: *Free = o::*Free;
+                f.next  = c.free;
+                c.free  = f;
+                c.nfree = c.nfree + 1;
+            }
+        }
+        # an empty chunk is given back once enough empty room is kept
+        if (c.nfree == c.carved && kept > h.live / 2 + FLOOR / 4) {
+            @link = c.next;
+            mem.free[Chunk](h.a, c, CHUNK / $size_of(Chunk));
+        }
+        or {
+            val room: u64 = count - c.carved::u64 + c.nfree::u64;
+            if (room > 0) {
+                c.spare          = h.spare[c.class];
+                h.spare[c.class] = c;
+                kept             = kept + room * size;
+            }
+            link = ?c.next;
+        }
+    }
+    var blink: **Big = ?h.bigs;
+    for (@blink != nil) {
+        val b: *Big    = @blink;
+        val o: *F.Head = (b::u64 + $size_of(Big))::*F.Head;
+        if ((o.flags & F.MARKED) != 0) {
+            o.flags = o.flags & ~F.MARKED;
+            live    = live + b.size;
+            blink   = ?b.next;
+        }
+        or {
+            finalize(ctx, o);
+            @blink = b.next;
+            mem.free[u64](h.a, b::*u64, words(b.size));
+        }
+    }
+    h.live  = live;
+    h.used  = 0;
+    h.limit = live;
+    if (h.limit < FLOOR) { h.limit = FLOOR; }
+    h.due = 0;
+}
+
+# free everything a heap holds. nothing may be marked, so that every object goes
+# ---
+# h:        the heap to end
+# ctx:      the caller's own pointer, which finalize is given
+# finalize: called for each object, before its memory goes
+pub fun dnit(h: *Heap, ctx: ptr, finalize: Finalizer) {
+    sweep(h, ctx, finalize);
+    for (h.chunks != nil) {
+        val c: *Chunk = h.chunks;
+        h.chunks = c.next;
+        mem.free[Chunk](h.a, c, CHUNK / $size_of(Chunk));
+    }
+    list.dnit[*F.Head](?h.marks);
+}

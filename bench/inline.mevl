@@ -1,0 +1,19 @@
+use std.console
+
+fun lerp(a: num, b: num, t: num) num do
+    ret a + (b - a) * t
+end
+
+fun clamp01(x: num) num do
+    ret x < 0 and 0 or (x > 1 and 1 or x)
+end
+
+fun work() num do
+    var total: num = 0
+    for i in 1..20000000 do
+        total = total + lerp(0, 10, clamp01(i / 20000000))
+    end
+    ret total
+end
+
+console.print(work())

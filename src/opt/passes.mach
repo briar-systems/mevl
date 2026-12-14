@@ -1,0 +1,67 @@
+# the optimizer: a table of passes, each with the level it comes in at. a tree
+# pass changes the checked program before any code is made, and a code pass
+# changes one function's instructions. adding a pass is adding a row
+use mevl.back.emit.CodePass;
+use mevl.front.program.Program;
+use mevl.opt.fold;
+use mevl.opt.inline;
+use mevl.opt.jumps;
+use std.types.string.str;
+
+pub def TreePass: fun(*Program);  # a pass over a whole checked program, which it changes in place
+
+# one row of the table: a pass and the level it comes in at. one of tree and
+# code is set
+# ---
+# name:  what the pass is called
+# level: the lowest level that runs it
+# tree:  the pass, when it works on the checked program. else nil
+# code:  the pass, when it works on one function's instructions. else nil
+pub rec Pass {
+    name:  str;
+    level: u8;
+    tree:  TreePass;
+    code:  CodePass;
+}
+
+pub val FULL: u8 = 2;  # the level that runs every pass. level 0 runs none
+
+# every pass. the tree passes run in the order of their rows, and so do the code passes
+pub val PASSES: [5]Pass = [5]Pass{
+    Pass{name: "fold", level: 1, tree: fold.fold},
+    Pass{name: "inline", level: 2, tree: inline.inline},
+    # once more, for what the literals a call was given make known
+    Pass{name: "refold", level: 2, tree: fold.fold},
+    Pass{name: "thread", level: 1, code: jumps.thread},
+    Pass{name: "sweep", level: 1, code: jumps.sweep}
+};
+
+# run the tree passes of a level over a checked program
+# ---
+# p:     the checked program, changed in place
+# level: how much the optimizer does: 0 for nothing, FULL for everything
+pub fun tree(p: *Program, level: u8) {
+    var i: u64 = 0;
+    for (i < $length_of(PASSES)) {
+        if (PASSES[i].tree != nil && PASSES[i].level <= level) { PASSES[i].tree(p); }
+        i = i + 1;
+    }
+}
+
+# the code passes of a level, in the order they run
+# ---
+# level: how much the optimizer does: 0 for nothing, FULL for everything
+# out:   where the passes are written. it has room for one per row of PASSES
+# ret:   how many passes were written
+pub fun code(level: u8, out: *CodePass) u64 {
+    var n: u64 = 0;
+    var i: u64 = 0;
+    for (i < $length_of(PASSES)) {
+        if (PASSES[i].code != nil && PASSES[i].level <= level) {
+            out[n] = PASSES[i].code;
+            n      = n + 1;
+        }
+        i = i + 1;
+    }
+    ret n;
+}

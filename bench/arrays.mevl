@@ -1,0 +1,20 @@
+use std.console
+
+fun work() num do
+    var total: num = 0
+    for round in 1..20 do
+        var xs: []num = []
+        for i in 1..500000 do
+            xs.push(i)
+        end
+        for i in 1..xs.len do
+            total = total + xs[i]
+        end
+        for x in xs do
+            total = total - x * 0.5
+        end
+    end
+    ret total
+end
+
+console.print(work())

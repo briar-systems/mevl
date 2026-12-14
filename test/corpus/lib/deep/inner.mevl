@@ -1,0 +1,9 @@
+use lib.shapes
+
+fun double(n: num) num do
+    ret n * 2 * shapes.UNIT
+end
+
+fun num(n: num) num do
+    ret n
+end

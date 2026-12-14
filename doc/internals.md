@@ -1,0 +1,190 @@
+# How mevl is built
+
+Source goes through one pipeline. Every tool is a consumer of some prefix of it.
+
+```
+text -> lexer -> parser -> checker -> tree passes -> emitter -> code passes -> image -> vm
+        tokens   tree      typed tree                bytecode                  bytes
+```
+
+| Consumer | Uses |
+|---|---|
+| formatter | lexer |
+| language server | lexer, parser, checker |
+| `mevl check` | lexer, parser, checker |
+| `mevl build` | everything up to the image |
+| `mevl run`, an embedding host | the image and the vm |
+
+Compiling always produces an image, and the vm only ever loads an image. Running from source is compiling to an image in memory and loading it, so the image path is the only path.
+
+## Layout
+
+| Directory | Holds |
+|---|---|
+| `src/core` | memory helpers, growable lists, byte buffers and views. No mevl knowledge |
+| `src/front` | lexer, parser, tree, checker, diagnostics, and the program: its files and types |
+| `src/opt` | the pass table, tree passes and code passes |
+| `src/back` | the emitter |
+| `src/image` | the instruction set and the image format |
+| `src/vm` | values, heap, objects, interpreter, scheduler, failures, and the two modules a native is written against |
+| `src/vm.mach` | `mevl.vm`, what a host imports: the vm put together with std and the compiler |
+| `src/std` | the standard library: `.mevl` declarations and their natives |
+| `src/lsp` | the language server |
+| `src/tool` | formatter, disassembler, problem printer, command line |
+| `src/test` | the test harnesses |
+| `src/build.mach` | source to image: the one place the pipeline is put together |
+
+Nothing in `front`, `opt` or `back` knows about the vm, and nothing under `src/vm` knows about source text. They meet only at `image`. `src/vm.mach` is the one place that reaches both, for `load_file`, and a host that never calls it carries no compiler: mach leaves out what is not reached.
+
+`src/bin` holds the entries of what is built: `main.mach` for the command and `lib.mach` for the static library.
+
+## Front end rules
+
+- The lexer keeps comments and line breaks as tokens. The parser skips what it does not need.
+- Every tree node carries a byte span.
+- Nothing in the front end prints or aborts. Problems are returned as a list of diagnostics, each a span and a message, and the parser carries on after one.
+- There is no global state. One compile owns one arena, and everything it builds is freed with it.
+- The checker writes each name's declaration and each expression's type onto the tree. Hover, definition, references and rename read them from there.
+
+## Values
+
+A value is 8 bytes. A number is its own float bits. Everything else lives in the top of the NaN space, which no float arithmetic produces.
+
+| Bits | Value |
+|---|---|
+| below `0xFFFC_0000_0000_0000` | a number |
+| `0xFFFC_0000_0000_0000` | `nil` |
+| `0xFFFC_0000_0000_0001`, `..._0002` | `false`, `true` |
+| `0xFFFD` in the top 16 bits | a pointer to a heap object in the low 48 |
+
+`nil` is a NaN, so arithmetic on typed numbers runs unchecked and only a NaN result takes the slow path, which tells `nil` apart from a real NaN. Numbers that enter from the host are made canonical first.
+
+## Types make the fast path
+
+Mandatory types let the emitter pick the instruction, so nothing is rewritten at run time and an image can sit in read-only memory.
+
+- Arithmetic on `num` is a float instruction and a NaN test.
+- A field of a strict record is a slot load at an offset known when compiling.
+- A call to a named function or a member of a strict type is a direct call.
+- Only `any` takes the dynamic instructions, which look at the value.
+
+The types must stay true at run time. Every way a wrong value could enter a typed place is checked: an `any` moving into a typed place, a write through `[]any` into an array of another type, and arguments of a call made through an `any`.
+
+## Heap
+
+Objects are cells in size-classed chunks, collected by a stop-the-world mark and sweep. A chunk's cells are handed out a batch at a time and the rest is left untouched, so a vm that allocates little pays for little. Collection only happens at a safepoint between instructions, never inside an allocation, so nothing is ever half built when the collector looks.
+
+Each worker thread allocates from its own free lists and takes whole chunks from the shared heap under its lock.
+
+### Staying safe under races
+
+Tasks share the heap with no isolation, so every object keeps these rules. They are what "a race can lose a change but never breaks the vm" rests on.
+
+- A value is one word and is read and written whole.
+- A strict record has a fixed number of slots for its whole life.
+- An array or plain record points at one buffer. The buffer carries its own capacity and never changes size. Growing makes a new buffer and swaps the pointer.
+- A reader loads the buffer pointer once and checks its index against that buffer's own capacity.
+- An old buffer is left for the collector and is never freed early. Since the collector only runs at safepoints, no reader can be holding one when it goes.
+- A probe through a record's index stops after one pass of the index.
+- Adding a key or an item takes the object's guard. Changing or removing an existing one is a single word store and takes nothing.
+
+A removed key keeps its entry with a `nil` value, which reads the same as absent. Dead entries are dropped when the buffer is next rebuilt.
+
+## Tasks
+
+The vm owns every frame, so a call in mevl is never a call in mach and a waiting task is only an object. Worker threads take tasks from one shared queue. A task that waits is parked on what it waits for and the worker takes another.
+
+The vm runs only inside a call from the host. When that call returns every worker is parked, so the host can read and change values with nothing moving under it. Stopping the workers for the host and for the collector is the same mechanism.
+
+## Image
+
+An image is one block of bytes with a header and sections found by offset. It holds no pointers, so it loads with no parsing and no patching, straight from an embedded array.
+
+Constant text is stored as finished objects marked static. The collector never marks or frees a static object, which is what lets them sit in read-only memory.
+
+A strict type carries a default for every field as data, in `TypeRec.defaults`: a number, a text, a bool, a top-level variable to read, or an array or record to make new. The checker writes the default of the type where the source writes none, so the emitter and the vm never see a field or a variable without a value. `ops.strict` is the one place a strict record is made, for `name{}`, for `vm.make` and for the vm's own `err`, and it copies the defaults in with no code of the program run.
+
+Natives are imported by name and bound when the image loads. A host that has not supplied a name refuses the image, and the import list is readable before anything runs.
+
+Every word of code is an instruction, so a pass can walk a function without knowing any instruction's shape. One that needs more room than a word has is followed by an `arg` word.
+
+## Interpreter
+
+There are two of them, and they must agree.
+
+`wide.step` runs one instruction, whole: every case, every failure, every wait. It is the definition of what an instruction does.
+
+`exec.quickly` is a loop over the common instructions when they go the plain way: numbers that are numbers, items that exist, keys that are there, calls with room on the stack. It keeps where the task stands in locals. Anything it does not finish it hands to `wide.step` untouched, so it never fails and never waits.
+
+A vm made `careful` skips the loop and runs every instruction through `wide.step`. The corpus runs every program both ways and demands the same output, which is what holds the two together. An instruction is added to `wide.step` first, and to the loop only when a measurement says it is worth it.
+
+A task looks whether it should yield at backward jumps, loop turns and calls, so a loop with no call in it still makes way for the collector.
+
+## Passes
+
+A pass is one row of `PASSES` in `src/opt/passes.mach`: a name, the level it turns on at, and a function. A tree pass takes the checked program. A code pass takes one function's instructions as the emitter finishes it. Adding a pass is adding a row.
+
+| Pass | Kind | Level | Does |
+|---|---|---|---|
+| `fold` | tree | 1 | works out operators on literals with the vm's own formulas, reads constants whose value is known, removes branches that cannot run and statements after a `ret` |
+| `inline` | tree | 2 | puts a function that only gives back one small value in place of a call to it |
+| `refold` | tree | 2 | `fold` again, for what the literals a call was given make known |
+| `thread` | code | 1 | points a jump at where a chain of jumps ends |
+| `sweep` | code | 1 | removes instructions nothing reaches |
+
+A pass must not change what a program does or says. Three things keep that honest:
+
+- A constant is known only when its declaration is a literal that has surely run before any code could read it. A function can run before the line that declares a top-level name, and must then see `nil`.
+- A backward jump is where a task yields, so `thread` never skips one.
+- Code put in place of a call still fails as the called function. Each instruction's line record names the chain of calls it was inlined through, and a failure rebuilds the trace from it. `test/corpus/inlined.mevl` holds the trace of an inlined failure to that of a real call.
+
+## Language server
+
+`src/lsp` is a consumer of the front end and nothing else.
+
+| File | Holds |
+|---|---|
+| `json.mach` | a reader that finds a value where it lies in the message, and a writer of text |
+| `docs.mach` | the open files, uris, and places counted in UTF-16 units |
+| `query.mach` | questions of a checked tree: every name written in a file with what it means, the names a place can see |
+| `session.mach` | the server's state, and a program checked with one open file as its first |
+| `answers.mach` | one function for each thing an editor asks about a place |
+| `server.mach` | the table of methods, and `handle`: one message in, the answers out |
+| `stdio.mach` | the loop that reads framed messages from stdin |
+
+Hover, definition, references and rename all read one list: every place a name is written, paired with the declaration the checker tied it to. A new question of that kind is a filter over the list.
+
+Every message is answered from a fresh check of the file as the editor has it, in memory that is dropped when the answer is sent. The front end is fast enough that nothing is cached, so nothing can be stale.
+
+The front end is held to an editor's needs by `src/test/front.mach`, which cuts every corpus file short at many places and takes lines out of it, and demands that checking and formatting come back each time.
+
+## Formatter
+
+`src/tool/format.mach` works on tokens alone, which is why it lays out a file the parser would refuse. It cuts the tokens into lines where the text has them, gives each line an indent from the brackets and blocks open above it, writes the tokens of a line with one spacing, and then lines up columns between neighbours: the types and values of declarations, the values of assignments, and the comments that follow lines.
+
+## Where a change goes
+
+| To add | Touch |
+|---|---|
+| a function of `std` | its declaration in `src/std/<module>.mevl`, and for a native its function and its line of `install` in `src/std/<module>.mach` |
+| a module of `std` | the two files, a line in `src/std/sources.mach` and one in `src/std/install.mach` |
+| a built-in member, like `.len` or `.push()` | a row of `BUILTINS` in `src/front/tree.mach`, and its instruction |
+| an instruction | a row of `INFO` in `src/image/code.mach`, its case in `wide.step`, and the emitter. The fast loop only if a measurement asks for it |
+| an optimization | a row of `PASSES` in `src/opt/passes.mach` |
+| a command | a row of `COMMANDS` in `src/tool/cli.mach` |
+| something an editor asks | a row of `METHODS` in `src/lsp/server.mach`, and a function in `src/lsp/answers.mach` |
+| a call for hosts | `src/vm.mach`, or `src/vm/handle.mach` and `src/vm/native.mach` forwarded from it |
+| a case of the language | a line in a file of `test/corpus` |
+
+## Tests
+
+| Test | Checks |
+|---|---|
+| `corpus__plain`, `corpus__careful`, `corpus__image` | every file of `test/corpus` prints what its `#>` comments say, or fails as its `#!` comments say. Three ways: optimized on every thread, optimized through `wide.step` alone on one thread, and unoptimized through an image built and loaded |
+| `front__broken` | the front end and the formatter on broken text |
+| `front__sketch` | `syntax.mevl` at the root is a program with no problems |
+| `front__layout` | every `.mevl` file in the repo is in the one layout |
+| `host__*` | the host's side: calls, failures, natives, values, records, collecting, tasks, a vm in a bump allocator |
+| `lsp__*` | the language server, a session at a time |
+
+A corpus file is a program with its expected output beside each line, so adding a case is adding a line.

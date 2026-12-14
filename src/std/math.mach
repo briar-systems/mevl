@@ -1,0 +1,283 @@
+# the natives of std.math: the mach side of the functions math.mevl declares
+# with no body. exp, log, the trig functions and atan are worked out here, after
+# the methods of fdlibm, so that they give the same answers on every machine
+use mevl.vm.native;
+use mevl.vm.handle;
+use mevl.vm.handle.Value;
+use mevl.vm.machine;
+use mevl.vm.state.Call;
+use mevl.vm.state.Vm;
+use V: mevl.vm.value;
+use std.math.float;
+use std.types.bool.bool;
+
+val PI:      f64 = 3.141592653589793;
+val LN2_HI:  f64 = 0.6931471803691238;
+val LN2_LO:  f64 = 1.9082149292705877e-10;
+val INV_LN2: f64 = 1.4426950408889634;
+
+# two to the power k, for k of an ordinary float
+fun two_to(k: i64) f64 {
+    ret ((k + 1023)::u64 << 52):~f64;
+}
+
+# e to the power x
+# ---
+# x:   the power
+# ret: e^x. infinity when that is past the largest float, 0 when it is under the smallest
+pub fun exp(x: f64) f64 {
+    if (x > 709.782712893384)   { ret 1.0 / 0.0; }
+    if (x < -745.1332191019411) { ret 0.0; }
+    # x = k ln2 + r with r small, so that e^x = 2^k e^r
+    val k:  i64 = (INV_LN2 * x + float.copysign_f64(0.5, x))::i64;
+    val hi: f64 = x - k::f64 * LN2_HI;
+    val lo: f64 = k::f64 * LN2_LO;
+    val r:  f64 = hi - lo;
+    val t:  f64 = r * r;
+    val c:  f64 = r - t * (0.16666666666666602 + t * (-0.0027777777777015593 + t * (6.613756321437934e-05 + t * (-1.6533902205465252e-06 + t * 4.1381367970572385e-08))));
+    val y:  f64 = 1.0 - ((lo - (r * c) / (2.0 - c)) - hi);
+    # past either end of the ordinary floats the power is taken in two steps
+    if (k > 1023)  { ret y * two_to(1023) * two_to(k - 1023); }
+    if (k < -1022) { ret y * two_to(-1022) * two_to(k + 1022); }
+    ret y * two_to(k);
+}
+
+# the natural logarithm of x
+# ---
+# x:   the number
+# ret: ln x. nan when x is negative or nan, and -infinity when x is 0
+pub fun log(x: f64) f64 {
+    if (x != x || x < 0.0) { ret 0.0 / 0.0; }
+    if (x == 0.0)          { ret -1.0 / 0.0; }
+    if (x == 1.0 / 0.0)    { ret x; }
+    # x = 2^k (1 + f) with 1 + f between sqrt(2) / 2 and sqrt(2)
+    var bits: u64 = x:~u64;
+    var k:    i64 = 0;
+    if (bits < 0x0010_0000_0000_0000) {
+        bits = (x * 1.8014398509481984e+16):~u64;
+        k    = -54;
+    }
+    val high: u64 = (bits >> 32) + 0x3ff00000 - 0x3fe6a09e;
+    k = k + (high >> 20)::i64 - 1023;
+    val m:    f64 = ((((high & 0x000fffff) + 0x3fe6a09e) << 32) | (bits & 0xffffffff)):~f64;
+    val f:    f64 = m - 1.0;
+    val hfsq: f64 = 0.5 * f * f;
+    val s:    f64 = f / (2.0 + f);
+    val z:    f64 = s * s;
+    val w:    f64 = z * z;
+    val t1:   f64 = w * (0.3999999999940942 + w * (0.22222198432149784 + w * 0.15313837699209373));
+    val t2:   f64 = z * (0.6666666666666735 + w * (0.2857142874366239 + w * (0.1818357216161805 + w * 0.14798198605116586)));
+    val dk:   f64 = k::f64;
+    ret s * (hfsq + t2 + t1) + dk * LN2_LO - hfsq + f + dk * LN2_HI;
+}
+
+fun odd(n: f64) bool {
+    ret n - 2.0 * V.floor(n / 2.0) == 1.0;
+}
+
+# x to the power y
+# ---
+# x:   the base
+# y:   the power
+# ret: x^y. nan when x is negative and y is not whole
+pub fun pow(x: f64, y: f64) f64 {
+    if (y == 0.0 || x == 1.0) { ret 1.0; }
+    val whole: bool = V.floor(y) == y;
+    if (whole && float.abs_f64(y) <= 1024.0) {
+        # a small whole power is multiplied out, which keeps whole numbers exact
+        var n:    u64 = float.abs_f64(y)::u64;
+        var base: f64 = x;
+        var r:    f64 = 1.0;
+        for (n != 0) {
+            if ((n & 1) != 0) { r = r * base; }
+            base = base * base;
+            n    = n >> 1;
+        }
+        if (y < 0.0) { ret 1.0 / r; }
+        ret r;
+    }
+    if (x < 0.0 && !whole) { ret 0.0 / 0.0; }
+    val r: f64 = exp(y * log(float.abs_f64(x)));
+    if (x < 0.0 && odd(y)) { ret 0.0 - r; }
+    ret r;
+}
+
+# the sine of a small angle
+fun small_sin(x: f64) f64 {
+    val z: f64 = x * x;
+    val r: f64 = 0.00833333333332249 + z * (-0.0001984126982985795 + z * (2.7557313707070068e-06 + z * (-2.5050760253406863e-08 + z * 1.58969099521155e-10)));
+    ret x + z * x * (-0.16666666666666632 + z * r);
+}
+
+# the cosine of a small angle
+fun small_cos(x: f64) f64 {
+    val z: f64 = x * x;
+    val r: f64 = z * (0.0416666666666666 + z * (-0.001388888888887411 + z * (2.480158728947673e-05 + z * (-2.7557314351390663e-07 + z * (2.087572321298175e-09 + z * -1.1359647557788195e-11)))));
+    ret 1.0 - (0.5 * z - z * r);
+}
+
+# an angle as a count of quarter turns and what is left over, which is small
+fun quarters(x: f64, left: *f64) i64 {
+    val n: f64 = V.floor(x * 0.6366197723675814 + 0.5);
+    @left = (x - n * 1.5707963267341256) - n * 6.077100506506192e-11;
+    ret n::i64 & 3;
+}
+
+# the sine of an angle
+# ---
+# x:   the angle in radians
+# ret: its sine
+pub fun sin(x: f64) f64 {
+    var r: f64 = 0.0;
+    val q: i64 = quarters(x, ?r);
+    if (q == 0) { ret small_sin(r); }
+    if (q == 1) { ret small_cos(r); }
+    if (q == 2) { ret 0.0 - small_sin(r); }
+    ret 0.0 - small_cos(r);
+}
+
+# the cosine of an angle
+# ---
+# x:   the angle in radians
+# ret: its cosine
+pub fun cos(x: f64) f64 {
+    var r: f64 = 0.0;
+    val q: i64 = quarters(x, ?r);
+    if (q == 0) { ret small_cos(r); }
+    if (q == 1) { ret 0.0 - small_sin(r); }
+    if (q == 2) { ret 0.0 - small_cos(r); }
+    ret small_sin(r);
+}
+
+# the angle whose tangent is x
+fun arctan(x: f64) f64 {
+    if (x != x) { ret x; }
+    val a: f64 = float.abs_f64(x);
+    # the angle is one of four known ones plus the angle of something small
+    var known: f64 = 0.0;
+    var spare: f64 = 0.0;
+    var t:     f64 = a;
+    if (a >= 2.4375) {
+        known = 1.5707963267948966;
+        spare = 6.123233995736766e-17;
+        t     = -1.0 / a;
+    }
+    or (a >= 1.1875) {
+        known = 0.982793723247329;
+        spare = 1.3903311031230998e-17;
+        t     = (a - 1.5) / (1.0 + 1.5 * a);
+    }
+    or (a >= 0.6875) {
+        known = 0.7853981633974483;
+        spare = 3.061616997868383e-17;
+        t     = (a - 1.0) / (a + 1.0);
+    }
+    or (a >= 0.4375) {
+        known = 0.4636476090008061;
+        spare = 2.2698777452961687e-17;
+        t     = (2.0 * a - 1.0) / (2.0 + a);
+    }
+    val z:  f64 = t * t;
+    val w:  f64 = z * z;
+    val s1: f64 = z * (0.3333333333333293 + w * (0.14285714272503466 + w * (0.09090887133436507 + w * (0.06661073137387531 + w * (0.049768779946159324 + w * 0.016285820115365782)))));
+    val s2: f64 = w * (-0.19999999999876483 + w * (-0.11111110405462356 + w * (-0.0769187620504483 + w * (-0.058335701337905735 + w * -0.036531572744216916))));
+    val r:  f64 = known - ((t * (s1 + s2) - spare) - t);
+    if (x < 0.0) { ret 0.0 - r; }
+    ret r;
+}
+
+# the angle whose tangent is y / x, taking the signs of both into account
+# ---
+# y:   how far up a point at that angle is
+# x:   how far along it is
+# ret: the angle in radians, from -pi to pi. 0 when both are 0
+pub fun atan(y: f64, x: f64) f64 {
+    if (x == 0.0 && y == 0.0) { ret 0.0; }
+    var up:   f64 = y;
+    var over: f64 = x;
+    val inf:  f64 = 1.0 / 0.0;
+    if (float.abs_f64(x) == inf && float.abs_f64(y) == inf) {
+        up   = float.copysign_f64(1.0, y);
+        over = float.copysign_f64(1.0, x);
+    }
+    if (over > 0.0)              { ret arctan(up / over); }
+    if (over < 0.0 && up >= 0.0) { ret arctan(up / over) + PI; }
+    if (over < 0.0)              { ret arctan(up / over) - PI; }
+    if (up > 0.0)                { ret PI / 2.0; }
+    ret 0.0 - PI / 2.0;
+}
+
+fun n_floor(c: *Call) Value {
+    ret handle.num(V.floor(native.num(c, 0)));
+}
+
+fun n_ceil(c: *Call) Value {
+    ret handle.num(0.0 - V.floor(0.0 - native.num(c, 0)));
+}
+
+fun n_round(c: *Call) Value {
+    val n: f64 = native.num(c, 0);
+    ret handle.num(float.copysign_f64(V.floor(float.abs_f64(n) + 0.5), n));
+}
+
+fun n_sqrt(c: *Call) Value {
+    ret handle.num(float.sqrt_f64(native.num(c, 0)));
+}
+
+fun n_pow(c: *Call) Value {
+    ret handle.num(pow(native.num(c, 0), native.num(c, 1)));
+}
+
+fun n_exp(c: *Call) Value {
+    ret handle.num(exp(native.num(c, 0)));
+}
+
+fun n_log(c: *Call) Value {
+    ret handle.num(log(native.num(c, 0)));
+}
+
+fun n_sin(c: *Call) Value {
+    ret handle.num(sin(native.num(c, 0)));
+}
+
+fun n_cos(c: *Call) Value {
+    ret handle.num(cos(native.num(c, 0)));
+}
+
+fun n_tan(c: *Call) Value {
+    val n: f64 = native.num(c, 0);
+    ret handle.num(sin(n) / cos(n));
+}
+
+fun n_atan(c: *Call) Value {
+    ret handle.num(atan(native.num(c, 0), native.num(c, 1)));
+}
+
+# a random number from 0 up to 1. each worker has numbers of its own, so tasks
+# never wait on one another for one
+fun n_random(c: *Call) Value {
+    var x: u64 = c.worker.random;
+    x               = x ^ (x >> 12);
+    x               = x ^ (x << 25);
+    x               = x ^ (x >> 27);
+    c.worker.random = x;
+    ret handle.num(((x * 0x2545F4914F6CDD1D) >> 11)::f64 / 9007199254740992.0);
+}
+
+# supply the natives of std.math to a vm
+# ---
+# vm: the vm they are bound in
+pub fun install(vm: *Vm) {
+    machine.bind(vm, "std.math.floor", n_floor);
+    machine.bind(vm, "std.math.ceil", n_ceil);
+    machine.bind(vm, "std.math.round", n_round);
+    machine.bind(vm, "std.math.sqrt", n_sqrt);
+    machine.bind(vm, "std.math.pow", n_pow);
+    machine.bind(vm, "std.math.exp", n_exp);
+    machine.bind(vm, "std.math.log", n_log);
+    machine.bind(vm, "std.math.sin", n_sin);
+    machine.bind(vm, "std.math.cos", n_cos);
+    machine.bind(vm, "std.math.tan", n_tan);
+    machine.bind(vm, "std.math.atan", n_atan);
+    machine.bind(vm, "std.math.random", n_random);
+}

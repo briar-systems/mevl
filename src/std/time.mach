@@ -1,0 +1,38 @@
+# the natives of std.time: the mach side of the functions time.mevl declares
+# with no body
+use mevl.vm.native;
+use mevl.vm.handle;
+use mevl.vm.handle.Value;
+use mevl.vm.machine;
+use mevl.vm.state.Call;
+use mevl.vm.state.Vm;
+use mevl.vm.sync;
+use V: mevl.vm.value;
+use std.chrono.time;
+
+fun now(c: *Call) Value {
+    val at: time.Clock = time.now();
+    if (sel at.err) { ret native.fail(c, "the clock cannot be read"); }
+    ret handle.num(at.ok.sec::f64 + at.ok.nsec::f64 / 1000000000.0);
+}
+
+fun clock(c: *Call) Value {
+    ret handle.num(sync.clock()::f64 / 1000000000.0);
+}
+
+fun sleep(c: *Call) Value {
+    val seconds: f64 = native.num(c, 0);
+    if (c.failed || !(seconds > 0.0)) { ret handle.NIL; }
+    # the task is parked, and whichever worker sees its time come runs it on
+    c.parked = sync.sleep(c.vm, c.task, sync.clock() + (seconds * 1000000000.0)::i64);
+    ret handle.NIL;
+}
+
+# supply the natives of std.time to a vm
+# ---
+# vm: the vm they are bound in
+pub fun install(vm: *Vm) {
+    machine.bind(vm, "std.time.now", now);
+    machine.bind(vm, "std.time.clock", clock);
+    machine.bind(vm, "std.time.sleep", sleep);
+}

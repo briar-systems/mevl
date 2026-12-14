@@ -1,0 +1,246 @@
+# work out at compile time what is already known: arithmetic on literals, a
+# name in capitals whose value is a literal, and the code that can then never
+# run. a node is changed where it stands, so nothing above it needs to know
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.view;
+use mevl.front.program.Program;
+use T: mevl.front.token;
+use N: mevl.front.tree;
+use mevl.front.tree.Node;
+use V: mevl.vm.value;
+use std.types.bool.bool;
+use std.types.view.View;
+
+# what the folding of a program carries from node to node
+# ---
+# p:    the program being folded
+# root: the function being folded. one written inside it has a turn of its own
+rec Folder {
+    p:    *Program;
+    root: *Node;
+}
+
+# whether a node is a literal: a number, a text, true, false or nil
+fun literal(n: *Node) bool {
+    ret n != nil && (n.kind == N.NUM || n.kind == N.STR || n.kind == N.BOOL || n.kind == N.NIL);
+}
+
+# whether a literal counts as yes: anything but nil and false
+fun yes(n: *Node) bool {
+    ret n.kind != N.NIL && (n.kind != N.BOOL || n.num != 0.0);
+}
+
+# turn a node into a copy of another, where it stands in its run
+fun become(n: *Node, other: *Node) {
+    val next: *Node = n.next;
+    @n     = @other;
+    n.next = next;
+}
+
+# make a node a bare one of a kind, with nothing under it
+fun clear(n: *Node, kind: u8) {
+    n.kind = kind;
+    n.op   = 0;
+    n.a    = nil;
+    n.b    = nil;
+    n.c    = nil;
+    n.list = nil;
+    n.decl = nil;
+}
+
+# turn a node into a number literal
+fun number(f: *Folder, n: *Node, value: f64) {
+    clear(n, N.NUM);
+    n.num  = value;
+    n.type = f.p.t_num;
+}
+
+# turn a node into the literal true or false
+fun truth(f: *Folder, n: *Node, value: bool) {
+    clear(n, N.BOOL);
+    n.num = 0.0;
+    if (value) { n.num = 1.0; }
+    n.type = f.p.t_bool;
+}
+
+# turn a node into a text literal
+fun string(f: *Folder, n: *Node, value: View) {
+    clear(n, N.STR);
+    n.name = value;
+    n.type = f.p.t_str;
+}
+
+# a constant whose literal value every read of it can take in its place
+fun known(d: *Node) bool {
+    ret d != nil && d.kind == N.VAR && N.has(d, N.KNOWN);
+}
+
+# a not of a literal or a minus of a number is its result
+fun unary(f: *Folder, n: *Node) {
+    if (n.op == T.NOT && literal(n.a))        { truth(f, n, !yes(n.a)); }
+    or (n.op == T.MINUS && n.a.kind == N.NUM) { number(f, n, 0.0 - n.a.num); }
+}
+
+# an operator between two numbers or two texts is its result, and so is an
+# and or an or whose left side is a literal
+fun binary(f: *Folder, n: *Node) {
+    val op: u8 = n.op;
+    # the left side decides alone when it is a literal
+    if (op == T.AND && literal(n.a)) {
+        if (yes(n.a)) { become(n, n.b); }
+        or            { become(n, n.a); }
+        ret;
+    }
+    if (op == T.OR && literal(n.a)) {
+        if (yes(n.a)) { become(n, n.a); }
+        or            { become(n, n.b); }
+        ret;
+    }
+    if (n.a.kind == N.NUM && n.b.kind == N.NUM) {
+        val x: f64 = n.a.num;
+        val y: f64 = n.b.num;
+        if (op == T.PLUS)    { number(f, n, x + y); }
+        or (op == T.MINUS)   { number(f, n, x - y); }
+        or (op == T.STAR)    { number(f, n, x * y); }
+        or (op == T.SLASH)   { number(f, n, x / y); }
+        or (op == T.SLASH2)  { number(f, n, V.floor(x / y)); }
+        or (op == T.PERCENT) { number(f, n, x - V.floor(x / y) * y); }
+        or (op == T.LT)      { truth(f, n, x < y); }
+        or (op == T.LE)      { truth(f, n, x <= y); }
+        or (op == T.GT)      { truth(f, n, x > y); }
+        or (op == T.GE)      { truth(f, n, x >= y); }
+        or (op == T.EQ)      { truth(f, n, x == y); }
+        or (op == T.NE)      { truth(f, n, x != y); }
+        ret;
+    }
+    if (n.a.kind == N.STR && n.b.kind == N.STR) {
+        if (op == T.PLUS) {
+            var b: Buf = buf.init(f.p.a);
+            buf.add(?b, n.a.name);
+            buf.add(?b, n.b.name);
+            string(f, n, buf.view_of(?b));
+        }
+        or (op == T.EQ) { truth(f, n, view.eq(n.a.name, n.b.name)); }
+        or (op == T.NE) { truth(f, n, !view.eq(n.a.name, n.b.name)); }
+    }
+}
+
+# a text whose every piece is a literal is one text
+fun text(f: *Folder, n: *Node) {
+    var part: *Node = n.list;
+    for (part != nil) {
+        if (!literal(part)) { ret; }
+        part = part.next;
+    }
+    var b: Buf = buf.init(f.p.a);
+    part = n.list;
+    for (part != nil) {
+        if (part.kind == N.STR) { buf.add(?b, part.name); }
+        or (part.kind == N.NUM) { buf.number(?b, part.num); }
+        or (part.kind == N.NIL) { buf.text(?b, "nil"); }
+        or (part.num != 0.0)    { buf.text(?b, "true"); }
+        or                      { buf.text(?b, "false"); }
+        part = part.next;
+    }
+    string(f, n, buf.view_of(?b));
+}
+
+# a read of a known constant is its value, with the type the name had
+fun read(n: *Node) {
+    val type: *N.Type = n.type;
+    val line: u32     = n.line;
+    become(n, n.decl.b);
+    n.type = type;
+    n.line = line;
+}
+
+# turn a statement into a block with nothing in it
+fun empty(n: *Node) {
+    clear(n, N.BLOCK);
+}
+
+# an if or a loop whose test is a literal
+fun branch(n: *Node) {
+    if (n.kind == N.IF && literal(n.a)) {
+        if (yes(n.a))   { become(n, n.b); }
+        or (n.c != nil) { become(n, n.c); }
+        or              { empty(n); }
+    }
+    or (n.kind == N.FOR && n.op == N.FOR_WHILE && literal(n.a)) {
+        if (yes(n.a)) {
+            n.op = N.FOR_EVER;
+            n.a  = nil;
+        }
+        or { empty(n); }
+    }
+}
+
+# nothing runs after a statement that always leaves
+fun cut(first: *Node) {
+    var s: *Node = first;
+    for (s != nil) {
+        if (s.kind == N.RET || s.kind == N.BRK || s.kind == N.CNT || s.kind == N.FAIL) { s.next = nil; }
+        s = s.next;
+    }
+}
+
+# fold everything under a node, then the node itself
+fun node(f: *Folder, n: *Node) {
+    if (n == nil || (n.kind == N.FUN && n != f.root)) { ret; }
+    node(f, n.a);
+    node(f, n.b);
+    # a function's c is the run of what it captures, which is no code
+    if (n.kind != N.FUN) { node(f, n.c); }
+    var child: *Node = n.list;
+    for (child != nil) {
+        node(f, child);
+        child = child.next;
+    }
+    val k: u8 = n.kind;
+    if (k == N.UNARY)                                                                     { unary(f, n); }
+    or (k == N.BINARY)                                                                    { binary(f, n); }
+    or (k == N.TEXT)                                                                      { text(f, n); }
+    or (k == N.NAME && known(n.decl))                                                     { read(n); }
+    or (k == N.MEMBER && n.a.type != nil && n.a.type.kind == N.T_MODULE && known(n.decl)) { read(n); }
+    or (k == N.IF || k == N.FOR)                                                          { branch(n); }
+    or (k == N.BLOCK)                                                                     { cut(n.list); }
+    or (k == N.VAR && n.home == N.HOME_LOCAL && N.has(n, N.CONSTANT) && literal(n.b))     { n.flags = n.flags | N.KNOWN; }
+}
+
+# fold a file's own code. a constant set before any of the file's code could run
+# is known wherever it is read: nothing can see it before it has its value
+fun file(f: *Folder, n: *Node) {
+    var quiet: bool  = 1;
+    var s:     *Node = n.list;
+    f.root = n;
+    for (s != nil) {
+        node(f, s);
+        val settled: bool = s.kind == N.VAR && literal(s.b);
+        if (quiet && settled && N.has(s, N.CONSTANT))                          { s.flags = s.flags | N.KNOWN; }
+        if (s.kind != N.USE && s.kind != N.DEF && s.kind != N.FUN && !settled) { quiet = 0; }
+        s = s.next;
+    }
+    cut(n.list);
+}
+
+# fold every file and function of a program. files go first and in the order
+# they run, so that a constant is known before the functions that read it are folded
+# ---
+# p: the checked program, changed in place
+pub fun fold(p: *Program) {
+    var f: Folder = Folder{p: p};
+    var i: u64    = 0;
+    for (i < p.modules.len) {
+        file(?f, p.modules.items[i].tree);
+        i = i + 1;
+    }
+    i = 0;
+    for (i < p.funs.len) {
+        if (p.funs.items[i].kind == N.FUN) {
+            f.root = p.funs.items[i];
+            node(?f, f.root);
+        }
+        i = i + 1;
+    }
+}

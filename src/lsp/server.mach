@@ -1,0 +1,149 @@
+# the language server: an editor's questions about the files it has open,
+# answered by the front end that compiles them. one row of METHODS for each
+# kind of message, and handle() takes one message and gathers what goes back
+use mevl.core.buf.Buf;
+use mevl.core.buf;
+use mevl.core.view;
+use mevl.lsp.answers;
+use mevl.lsp.docs;
+use mevl.lsp.json;
+use mevl.lsp.session;
+use mevl.lsp.session.Call;
+use std.types.bool.bool;
+use std.types.string.str;
+use std.types.view.View;
+
+val VERSION: str = $mach.project.version;
+
+# one kind of message, and what takes it
+# ---
+# name: the method a message of that kind names, as the protocol spells it
+# run:  takes the message, and for a request writes its answer
+rec Method {
+    name: str;
+    run:  fun(*Call);
+}
+
+val METHODS: [14]Method = [14]Method{
+    Method{name: "initialize", run: initialize},
+    Method{name: "shutdown", run: shutdown},
+    Method{name: "exit", run: exit},
+    Method{name: "textDocument/didOpen", run: opened},
+    Method{name: "textDocument/didChange", run: changed},
+    Method{name: "textDocument/didClose", run: closed},
+    Method{name: "textDocument/formatting", run: answers.formatting},
+    Method{name: "textDocument/hover", run: answers.hover},
+    Method{name: "textDocument/definition", run: answers.definition},
+    Method{name: "textDocument/references", run: answers.references},
+    Method{name: "textDocument/prepareRename", run: answers.renameable},
+    Method{name: "textDocument/rename", run: answers.rename},
+    Method{name: "textDocument/documentSymbol", run: answers.symbols},
+    Method{name: "textDocument/completion", run: answers.completion}
+};
+
+# take one message, and add to out every message that answers it. a request
+# of a kind not in METHODS, or one that was refused, is answered with an error
+# ---
+# s:       the server
+# message: the message's json, without its header
+# out:     buffer the answer and any notices are added to, each under its
+#          header
+pub fun handle(s: *Server, message: View, out: *Buf) {
+    s.out = out;
+    val id:     View = json.get(message, "id");
+    var name:   Buf  = buf.init(s.scratch);
+    var result: Buf  = buf.init(s.scratch);
+    json.text(?name, json.get(message, "method"));
+    var call:  Call = Call{s: s, params: json.get(message, "params"), result: ?result};
+    var known: bool = 0;
+    var i:     u64  = 0;
+    for (i < $length_of(METHODS)) {
+        if (view.is(buf.view_of(?name), METHODS[i].name)) {
+            METHODS[i].run(?call);
+            known = 1;
+        }
+        i = i + 1;
+    }
+    # a notice is never answered, and neither is an answer to something of ours
+    if (id.len == 0 || name.len == 0) { ret; }
+    var b: Buf = buf.init(s.scratch);
+    buf.text(?b, "{\"jsonrpc\":\"2.0\",\"id\":");
+    buf.add(?b, id);
+    if (!known) { buf.text(?b, ",\"error\":{\"code\":-32601,\"message\":\"mevl does not answer this\"}}"); }
+    or (call.refused != nil) {
+        buf.text(?b, ",\"error\":{\"code\":-32803,\"message\":");
+        json.quote(?b, view.of(call.refused));
+        buf.text(?b, "}}");
+    }
+    or {
+        buf.text(?b, ",\"result\":");
+        if (result.len == 0) { buf.text(?b, "null"); }
+        buf.add(?b, buf.view_of(?result));
+        buf.byte(?b, '}');
+    }
+    session.send(s, buf.view_of(?b));
+}
+
+# note the folder the editor has open, and say what the server can answer
+fun initialize(c: *Call) {
+    var root: Buf = buf.init(c.s.a);
+    docs.file_of(?root, session.text(c, "rootUri"));
+    if (root.len == 0) { docs.file_of(?root, session.text(c, "rootPath")); }
+    c.s.root = buf.view_of(?root);
+    buf.text(c.result, "{\"capabilities\":{\"textDocumentSync\":1,\"documentFormattingProvider\":true,\"hoverProvider\":true,");
+    buf.text(c.result, "\"definitionProvider\":true,\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true},");
+    buf.text(c.result, "\"documentSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},");
+    buf.text(c.result, "\"serverInfo\":{\"name\":\"mevl\",\"version\":\"");
+    buf.text(c.result, VERSION);
+    buf.text(c.result, "\"}}");
+}
+
+fun shutdown(c: *Call) {
+    c.s.closing = 1;
+}
+
+fun exit(c: *Call) {
+    c.s.done = 1;
+}
+
+# take a file's text as the editor has it, and say what is wrong now
+fun take(c: *Call, now: View) {
+    val uri: View = session.text(c, "textDocument.uri");
+    if (uri.len == 0) { ret; }
+    docs.put(?c.s.docs, uri, now);
+    session.refresh(c.s);
+}
+
+fun opened(c: *Call) {
+    take(c, session.text(c, "textDocument.text"));
+}
+
+fun changed(c: *Call) {
+    # the whole text comes each time, and the last of a run is what the file now is
+    val all:  View = json.get(c.params, "contentChanges");
+    var last: View;
+    var i:    u64  = 0;
+    for (json.item(all, i).len > 0) {
+        last = json.item(all, i);
+        i    = i + 1;
+    }
+    var now: Buf = buf.init(c.s.scratch);
+    json.text(?now, json.get(last, "text"));
+    take(c, buf.view_of(?now));
+}
+
+# forget a file the editor closed, and clear the problems it showed for it
+fun closed(c: *Call) {
+    val uri: View = session.text(c, "textDocument.uri");
+    if (docs.find(?c.s.docs, uri) == nil) { ret; }
+    var b: Buf = buf.init(c.s.scratch);
+    buf.text(?b, "{\"uri\":");
+    json.quote(?b, uri);
+    buf.text(?b, ",\"diagnostics\":[]}");
+    session.notify(c.s, "textDocument/publishDiagnostics", buf.view_of(?b));
+    docs.close(?c.s.docs, uri);
+    session.refresh(c.s);
+}
+
+fwd session.Server;
+fwd session.init;

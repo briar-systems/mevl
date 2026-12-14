@@ -1,0 +1,65 @@
+# the natives of std.file: the mach side of the functions file.mevl declares
+# with no body
+use mevl.vm.native;
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.vm.handle;
+use mevl.vm.handle.Value;
+use mevl.vm.machine;
+use mevl.vm.ops;
+use mevl.vm.state.Call;
+use mevl.vm.state.Vm;
+use V: mevl.vm.value;
+use std.collections.vector;
+use std.collections.vector.Vector;
+use fs: std.filesystem;
+use std.types.error.err;
+use std.types.result.res;
+use std.types.string.str;
+use std.types.view.View;
+
+# fail the call over a file, with a message of what went wrong and then its path
+fun trouble(c: *Call, what: str, path: View) Value {
+    val b: *Buf = ops.scratch(c.worker);
+    buf.text(b, what);
+    buf.add(b, path);
+    ret native.fail_built(c);
+}
+
+# a path with the zero byte the system wants after it, built in a buffer the caller ends
+fun named(c: *Call, path: View, into: *Buf) str {
+    buf.add(into, path);
+    buf.byte(into, 0);
+    ret into.items;
+}
+
+fun read(c: *Call) Value {
+    val path: View = native.text(c, 0);
+    if (c.failed) { ret handle.NIL; }
+    var name: Buf                         = buf.init(c.vm.a);
+    var got:  res[Vector[u8], fs.FsError] = fs.read_bytes(c.vm.a, named(c, path, ?name));
+    buf.dnit(?name);
+    if (sel got.err) { ret trouble(c, "cannot read ", path); }
+    val text: Value = handle.str(c.vm, View{data: got.ok.data, len: got.ok.len});
+    vector.dnit[u8](?got.ok);
+    ret text;
+}
+
+fun write(c: *Call) Value {
+    val path: View = native.text(c, 0);
+    val text: View = native.text(c, 1);
+    if (c.failed) { ret handle.NIL; }
+    var name:  Buf             = buf.init(c.vm.a);
+    val wrote: err[fs.FsError] = fs.write_bytes(named(c, path, ?name), text.data, text.len, 0o644);
+    buf.dnit(?name);
+    if (sel wrote.err) { ret trouble(c, "cannot write ", path); }
+    ret handle.NIL;
+}
+
+# supply the natives of std.file to a vm
+# ---
+# vm: the vm they are bound in
+pub fun install(vm: *Vm) {
+    machine.bind(vm, "std.file.read", read);
+    machine.bind(vm, "std.file.write", write);
+}

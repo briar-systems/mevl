@@ -1,0 +1,328 @@
+# the work that is too long to sit in the interpreter's loop: showing values as
+# text, testing types, and everything done on a value whose type is only known
+# once the program runs
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.view;
+use F: mevl.image.format;
+use mevl.vm.heap.Local;
+use O: mevl.vm.object;
+use S: mevl.vm.state;
+use mevl.vm.state.Vm;
+use mevl.vm.state.Worker;
+use V: mevl.vm.value;
+use mevl.vm.value.Value;
+use std.memory;
+use std.types.bool.bool;
+use std.types.string.str;
+
+# whether a value is of a type of the image. nil is of none
+# ---
+# vm:   the vm whose image holds the type
+# v:    the value to test
+# type: the type, as an index into the image's types
+# ret:  1 when the value is of the type
+pub fun conforms(vm: *Vm, v: Value, type: u32) bool {
+    val t: *F.TypeRec = ?vm.image.types[type];
+    val k: u8         = t.kind;
+    if (k == F.T_ANY)  { ret v != V.NIL; }
+    if (k == F.T_NUM)  { ret V.is_num(v); }
+    if (k == F.T_BOOL) { ret v == V.TRUE || v == V.FALSE; }
+    if (!V.is_obj(v))  { ret 0; }
+    val o: *F.Head = V.head(v);
+    if (k == F.T_STR)    { ret o.kind == F.K_STR; }
+    if (k == F.T_STRICT) { ret o.kind == F.K_STRICT && o.aux == type; }
+    if (k == F.T_REC)    { ret o.kind == F.K_REC; }
+    if (k == F.T_TASK)   { ret o.kind == F.K_TASK; }
+    if (k == F.T_FUN)    { ret o.kind == F.K_FN && vm.image.funs[o.aux].type == type; }
+    # an array or channel of any takes one of any item type
+    val loose: bool = vm.image.types[t.elem].kind == F.T_ANY;
+    if (k == F.T_ARRAY) { ret o.kind == F.K_ARRAY && (loose || o.aux == t.elem); }
+    if (k == F.T_CHAN)  { ret o.kind == F.K_CHAN && (loose || o.aux == t.elem); }
+    ret 0;
+}
+
+# a type of the image the way it is written in source
+# ---
+# vm:   the vm whose image holds the type
+# b:    where the name is added
+# type: the type, as an index into the image's types. F.NONE reads "nothing"
+pub fun type_name(vm: *Vm, b: *Buf, type: u32) {
+    if (type == F.NONE) {
+        buf.text(b, "nothing");
+        ret;
+    }
+    val t: *F.TypeRec = ?vm.image.types[type];
+    val k: u8         = t.kind;
+    if (k == F.T_NUM)    { buf.text(b, "num"); }
+    or (k == F.T_STR)    { buf.text(b, "str"); }
+    or (k == F.T_BOOL)   { buf.text(b, "bool"); }
+    or (k == F.T_ANY)    { buf.text(b, "any"); }
+    or (k == F.T_REC)    { buf.text(b, "rec"); }
+    or (k == F.T_TASK)   { buf.text(b, "task"); }
+    or (k == F.T_STRICT) { buf.add(b, O.text(F.text(?vm.image, t.name))); }
+    or (k == F.T_ARRAY) {
+        buf.text(b, "[]");
+        type_name(vm, b, t.elem);
+    }
+    or (k == F.T_CHAN) {
+        buf.byte(b, '@');
+        type_name(vm, b, t.elem);
+    }
+    or (k == F.T_FUN) {
+        buf.text(b, "fun(");
+        var i: u32 = 0;
+        for (i < t.count) {
+            if (i > 0) { buf.text(b, ", "); }
+            type_name(vm, b, vm.image.links[t.links + i]);
+            i = i + 1;
+        }
+        buf.byte(b, ')');
+        if (t.elem != F.NONE) {
+            buf.byte(b, ' ');
+            type_name(vm, b, t.elem);
+        }
+    }
+    or { buf.text(b, "nothing"); }
+}
+
+# what a value is, for a message: "nil", "a num", "a []str"
+# ---
+# vm: the vm whose image names the value's type
+# b:  where the words are added
+# v:  the value told of
+pub fun what(vm: *Vm, b: *Buf, v: Value) {
+    if (v == V.NIL) {
+        buf.text(b, "nil");
+        ret;
+    }
+    buf.text(b, "a ");
+    if (V.is_num(v))  { buf.text(b, "num"); }
+    or (!V.is_obj(v)) { buf.text(b, "bool"); }
+    or {
+        val o: *F.Head = V.head(v);
+        if (o.kind == F.K_STR)    { buf.text(b, "str"); }
+        or (o.kind == F.K_REC)    { buf.text(b, "rec"); }
+        or (o.kind == F.K_TASK)   { buf.text(b, "task"); }
+        or (o.kind == F.K_STRICT) { type_name(vm, b, o.aux); }
+        or (o.kind == F.K_FN)     { type_name(vm, b, vm.image.funs[o.aux].type); }
+        or (o.kind == F.K_ARRAY) {
+            buf.text(b, "[]");
+            type_name(vm, b, o.aux);
+        }
+        or (o.kind == F.K_CHAN) {
+            buf.byte(b, '@');
+            type_name(vm, b, o.aux);
+        }
+        or { buf.text(b, "value"); }
+    }
+}
+
+# a value as text. inside an array or a record, text is shown in quotes
+# ---
+# vm:    the vm whose image names the type and fields of a strict record
+# b:     where the text is added
+# v:     the value to show
+# depth: how many arrays and records the value is inside of, 0 for one shown by
+#        itself. past 8, any object but text reads "..."
+pub fun show(vm: *Vm, b: *Buf, v: Value, depth: u32) {
+    if (v == V.NIL)   { buf.text(b, "nil"); }
+    or (v == V.TRUE)  { buf.text(b, "true"); }
+    or (v == V.FALSE) { buf.text(b, "false"); }
+    or (V.is_num(v))  { buf.number(b, V.as_num(v)); }
+    or {
+        val o: *F.Head = V.head(v);
+        if (o.kind == F.K_STR) {
+            if (depth > 0) { buf.byte(b, '"'); }
+            buf.add(b, O.text(o::*F.Str));
+            if (depth > 0) { buf.byte(b, '"'); }
+        }
+        or (depth > 8) { buf.text(b, "..."); }
+        or (o.kind == F.K_ARRAY) {
+            val a: *O.Array = o::*O.Array;
+            buf.byte(b, '[');
+            var i: u64 = 0;
+            for (i < a.len) {
+                if (i > 0) { buf.text(b, ", "); }
+                show(vm, b, O.array_at(a, i), depth + 1);
+                i = i + 1;
+            }
+            buf.byte(b, ']');
+        }
+        or (o.kind == F.K_REC) {
+            var place: u64  = 0;
+            var first: bool = 1;
+            buf.byte(b, '{');
+            for {
+                val e: *O.Entry = O.rec_next(o::*O.Rec, ?place);
+                if (e == nil) { brk; }
+                if (!first)   { buf.text(b, ", "); }
+                first = 0;
+                show(vm, b, e.key, 0);
+                buf.text(b, ": ");
+                show(vm, b, e.value, depth + 1);
+            }
+            buf.byte(b, '}');
+        }
+        or (o.kind == F.K_STRICT) {
+            val t: *F.TypeRec = ?vm.image.types[o.aux];
+            val f: *Value     = O.fields(o::*O.Strict);
+            buf.add(b, O.text(F.text(?vm.image, t.name)));
+            buf.byte(b, '{');
+            var i: u32 = 0;
+            for (i < t.count) {
+                if (i > 0) { buf.text(b, ", "); }
+                buf.add(b, O.text(F.text(?vm.image, vm.image.links[t.links + i])));
+                buf.text(b, ": ");
+                show(vm, b, f[i], depth + 1);
+                i = i + 1;
+            }
+            buf.byte(b, '}');
+        }
+        or (o.kind == F.K_FN)   { buf.text(b, "fun"); }
+        or (o.kind == F.K_TASK) { buf.text(b, "task"); }
+        or (o.kind == F.K_CHAN) { buf.text(b, "channel"); }
+        or                      { buf.text(b, "?"); }
+    }
+}
+
+# the value a default of the image stands for. an array or a record is made new
+fun default_of(vm: *Vm, l: *Local, d: u32) Value {
+    val kind: u32 = d & ((1 << F.D_BITS) - 1);
+    val at:   u32 = d >> F.D_BITS;
+    if (kind == F.D_NUM)    { ret V.num(vm.image.nums[at]); }
+    if (kind == F.D_STR)    { ret vm.texts[at]; }
+    if (kind == F.D_BOOL)   { ret V.truth(at != 0); }
+    if (kind == F.D_GLOBAL) { ret vm.globals[at]; }
+    if (kind == F.D_NIL)    { ret V.NIL; }
+    val w: *u32 = ?vm.image.links[at];
+    var i: u32  = 0;
+    if (kind == F.D_ARRAY) {
+        val a: *O.Array = O.array_new(l, w[0], w[1]::u64);
+        for (i < w[1]) {
+            O.array_push(l, a, default_of(vm, l, w[2 + i]));
+            i = i + 1;
+        }
+        ret V.obj(a::ptr);
+    }
+    val r: *O.Rec = O.rec_new(l, w[0]);
+    for (i < w[0]) {
+        O.rec_set(l, r, vm.texts[w[1 + i * 2]], default_of(vm, l, w[2 + i * 2]));
+        i = i + 1;
+    }
+    ret V.obj(r::ptr);
+}
+
+# a new record of a strict type, each field at its default, or nil where it has none.
+# a default that is an array or a record is a new one for every record
+# ---
+# vm:   the vm whose image holds the type
+# l:    the calling thread's own free cells
+# type: the strict type, as an index into the image's types
+# ret:  the record
+pub fun strict(vm: *Vm, l: *Local, type: u32) *O.Strict {
+    val t: *F.TypeRec = ?vm.image.types[type];
+    val s: *O.Strict  = O.strict_new(l, type, t.count);
+    if (t.defaults == F.NONE) { ret s; }
+    val x: *Value = O.fields(s);
+    var i: u32    = 0;
+    for (i < t.count) {
+        x[i] = default_of(vm, l, vm.image.links[t.defaults + i]);
+        i    = i + 1;
+    }
+    ret s;
+}
+
+# the worker's scratch space, emptied
+# ---
+# w:   the worker whose scratch space it is
+# ret: the space, whose text lasts until the worker's scratch space is next asked for
+pub fun scratch(w: *Worker) *Buf {
+    w.scratch.len = 0;
+    ret ?w.scratch;
+}
+
+# count values shown and joined into one text
+# ---
+# w:     the worker whose scratch space is used, and whose memory the text comes from
+# r:     the first of the values
+# count: how many values there are
+# ret:   the new text
+pub fun join(w: *Worker, r: *Value, count: u32) Value {
+    val b: *Buf = scratch(w);
+    var i: u32  = 0;
+    for (i < count) {
+        show(w.vm, b, r[i], 0);
+        i = i + 1;
+    }
+    ret V.obj(O.str_of(?w.local, buf.view_of(b))::ptr);
+}
+
+# two texts joined into a new one
+# ---
+# l:   the calling thread's memory, which the new text comes from
+# x:   the text that comes first
+# y:   the text that follows it
+# ret: the new text
+pub fun cat(l: *Local, x: *F.Str, y: *F.Str) Value {
+    val s: *F.Str = O.str_new(l, x.len + y.len);
+    memory.raw_copy(O.bytes(s)::ptr, O.bytes(x)::ptr, x.len);
+    memory.raw_copy((?O.bytes(s)[x.len])::ptr, O.bytes(y)::ptr, y.len);
+    ret V.obj(s::ptr);
+}
+
+# a whole number from 1 up to limit as a place counted from 0
+# ---
+# n:     the value given as an index, which need not be a number
+# limit: how many places there are
+# ret:   the place, or limit when n is not a whole number from 1 up to limit
+pub fun place(n: Value, limit: u64) u64 {
+    if (!V.is_num(n)) { ret limit; }
+    val x: f64 = V.as_num(n);
+    val i: i64 = x::i64;
+    if (i::f64 != x || i < 1 || i::u64 > limit) { ret limit; }
+    ret i::u64 - 1;
+}
+
+# the index of a field of a strict record by its name
+# ---
+# vm:   the vm whose image holds the type
+# type: the strict record's type, as an index into the image's types
+# name: the field's name
+# ret:  the field's index, or the type's field count when it has no such field
+pub fun field_of(vm: *Vm, type: u32, name: *F.Str) u32 {
+    val t: *F.TypeRec = ?vm.image.types[type];
+    var i: u32        = 0;
+    for (i < t.count) {
+        if (O.str_eq(F.text(?vm.image, vm.image.links[t.links + i]), name)) { ret i; }
+        i = i + 1;
+    }
+    ret t.count;
+}
+
+# the function index of a member of a strict record by its name
+# ---
+# vm:   the vm whose image holds the type
+# type: the strict record's type, as an index into the image's types
+# name: the member's name
+# ret:  the member, as an index into the image's functions, or F.NONE when the
+#       type has no such member
+pub fun member_of(vm: *Vm, type: u32, name: *F.Str) u32 {
+    val t:  *F.TypeRec = ?vm.image.types[type];
+    val at: u32        = t.links + t.count * 2;
+    var i:  u32        = 0;
+    for (i < t.members) {
+        if (O.str_eq(F.text(?vm.image, vm.image.links[at + i * 2]), name)) { ret vm.image.links[at + i * 2 + 1]; }
+        i = i + 1;
+    }
+    ret F.NONE;
+}
+
+# whether a value is a text that reads the same as s
+# ---
+# v:   the value, of any kind
+# s:   the text to match
+# ret: 1 when v is a text with the bytes of s and no more
+pub fun is_text(v: Value, s: str) bool {
+    ret V.is(v, F.K_STR) && view.is(O.text(V.head(v)::*F.Str), s);
+}

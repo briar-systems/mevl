@@ -1,0 +1,58 @@
+# numbers
+
+var PI:  num = 3.141592653589793
+var E:   num = 2.718281828459045
+var INF: num = 1 / 0
+
+fun floor(n: num) num
+fun ceil(n: num) num
+
+# the nearest whole number. a half rounds away from zero
+fun round(n: num) num
+fun sqrt(n: num) num
+fun pow(base: num, power: num) num
+fun exp(n: num) num
+
+# the natural logarithm
+fun log(n: num) num
+fun sin(n: num) num
+fun cos(n: num) num
+fun tan(n: num) num
+
+# the angle whose tangent is y / x, taking the signs of both into account
+fun atan(y: num, x: num = 1) num
+
+# a number from 0 up to but not including 1
+fun random() num
+
+fun abs(n: num) num do
+    if n < 0 do
+        ret -n
+    end
+    ret n
+end
+
+fun min(a: num, b: num) num do
+    if a < b do
+        ret a
+    end
+    ret b
+end
+
+fun max(a: num, b: num) num do
+    if a > b do
+        ret a
+    end
+    ret b
+end
+
+# n, held between low and high
+fun clamp(n: num, low: num, high: num) num do
+    if n < low do
+        ret low
+    end
+    if n > high do
+        ret high
+    end
+    ret n
+end

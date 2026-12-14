@@ -1,0 +1,256 @@
+# the language server, asked what an editor asks. each test is a session: the
+# files of test/lsp are opened, and the answers are read for what they must say
+use A: std.allocator;
+use mevl.build;
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.view;
+use mevl.front.program.Source;
+use mevl.lsp.docs;
+use mevl.lsp.json;
+use mevl.lsp.server;
+use std.allocator.arena;
+use std.allocator.heap;
+use fs: std.filesystem;
+use std.io.writer;
+use std.memory;
+use std.types.bool.bool;
+use std.types.error.err;
+use std.types.string.str;
+use std.types.view.View;
+
+#[testing]
+val MAIN:   str = "test/lsp/main.mevl";
+#[testing]
+val SHAPES: str = "test/lsp/lib/shapes.mevl";
+
+# a server, the memory under it, and the last answer it gave
+# ---
+# src:     where the heap's memory comes from
+# h:       the heap under a
+# a:       allocator for what lasts the session
+# ar:      the arena under scratch, reset after every message
+# scratch: allocator for the work of one message
+# s:       the server
+# said:    what the server answered the last message with, empty when it gave no answer
+# next:    the id the next request is sent with
+#[testing]
+rec Session {
+    src:     heap.Source;
+    h:       heap.Heap;
+    a:       A.Allocator;
+    ar:      arena.Arena;
+    scratch: A.Allocator;
+    s:       server.Server;
+    said:    Buf;
+    next:    u64;
+}
+
+# start a session: its memory, its server, and the initialize request
+#[testing]
+fun begin(x: *Session) {
+    heap.native_source(?x.src);
+    val begun:  err[A.Error] = heap.init(?x.h, ?x.src, 0);
+    val made:   err[A.Error] = heap.allocator(?x.a, ?x.h);
+    val opened: err[A.Error] = arena.init(?x.ar, ?x.a, 1 << 20);
+    val wired:  err[A.Error] = arena.allocator(?x.scratch, ?x.ar);
+    server.init(?x.s, ?x.a, ?x.scratch);
+    x.said = buf.init(?x.a);
+    x.next = 1;
+    ask(x, "initialize", view.of("{\"rootUri\":\"file://test/lsp\",\"capabilities\":{}}"));
+}
+
+# send one message, and keep what comes back. a method that starts with
+# textDocument/did is a notice, and anything else a request
+#[testing]
+fun ask(x: *Session, method: str, params: View) {
+    var b: Buf = buf.init(?x.a);
+    buf.text(?b, "{\"jsonrpc\":\"2.0\",");
+    if (!memory.raw_equal(method, "textDocument/did", 16)) {
+        buf.text(?b, "\"id\":");
+        buf.uint(?b, x.next);
+        buf.byte(?b, ',');
+        x.next = x.next + 1;
+    }
+    buf.text(?b, "\"method\":\"");
+    buf.text(?b, method);
+    buf.text(?b, "\",\"params\":");
+    buf.add(?b, params);
+    buf.byte(?b, '}');
+    x.said.len = 0;
+    var out: Buf = buf.init(?x.scratch);
+    server.handle(?x.s, buf.view_of(?b), ?out);
+    buf.add(?x.said, buf.view_of(?out));
+    arena.reset(?x.ar);
+    buf.dnit(?b);
+}
+
+# the text of a file on disk, or an empty view when it cannot be read
+#[testing]
+fun read(x: *Session, file: str) View {
+    var from: Source;
+    if (!build.read(?x.a, view.of(file), ?from)) { ret View{}; }
+    ret from.text;
+}
+
+# tell the server a file is open with a text, or that its text is now another
+#[testing]
+fun show(x: *Session, method: str, file: str, text: View) {
+    var b: Buf = buf.init(?x.a);
+    buf.text(?b, "{\"textDocument\":{\"uri\":\"file://");
+    buf.text(?b, file);
+    buf.text(?b, "\",\"text\":");
+    json.quote(?b, text);
+    buf.text(?b, "},\"contentChanges\":[{\"text\":");
+    json.quote(?b, text);
+    buf.text(?b, "}]}");
+    ask(x, method, buf.view_of(?b));
+    buf.dnit(?b);
+}
+
+# where a part first is in a text, counted from 0, or text.len when it is not there
+#[testing]
+fun index(text: View, part: str) u64 {
+    val want: View = view.of(part);
+    var at:   u64  = 0;
+    for (at + want.len <= text.len) {
+        if (memory.raw_equal(?text.data[at], want.data, want.len)) { ret at; }
+        at = at + 1;
+    }
+    ret text.len;
+}
+
+# ask about the place in a file's text a few bytes into where a part of it is first written
+# ---
+# x:      the session
+# method: the request's method
+# file:   path of the file asked about
+# text:   the text the server has for the file
+# part:   what to find the place by
+# into:   how many bytes past the start of part the place is
+# more:   json to follow the position in the params, a comma first, or "" for none
+#[testing]
+fun point(x: *Session, method: str, file: str, text: View, part: str, into: u64, more: str) {
+    var b: Buf = buf.init(?x.a);
+    buf.text(?b, "{\"textDocument\":{\"uri\":\"file://");
+    buf.text(?b, file);
+    buf.text(?b, "\"},\"position\":");
+    docs.position(?b, text, (index(text, part) + into)::u32);
+    buf.text(?b, more);
+    buf.byte(?b, '}');
+    ask(x, method, buf.view_of(?b));
+    buf.dnit(?b);
+}
+
+# whether the last answer holds a text. an answer that does not is written to stderr
+#[testing]
+fun says(x: *Session, part: str) bool {
+    val got: bool = index(buf.view_of(?x.said), part) < x.said.len;
+    if (!got) {
+        var w:     writer.Writer          = fs.writer(fs.STDERR);
+        val wrote: err[writer.WriteError] = writer.write_all(?w, x.said.items, x.said.len);
+    }
+    ret got;
+}
+
+test lsp__problems {
+    var x: Session;
+    begin(?x);
+    if (!says(?x, "\"textDocumentSync\":1")) { ret 1; }
+    val main: View = read(?x, MAIN);
+    show(?x, "textDocument/didOpen", MAIN, main);
+    if (!says(?x, "main.mevl\",\"diagnostics\":[]}")) { ret 2; }
+    # a problem is told with the place it is at, and goes when the text is right again
+    show(?x, "textDocument/didChange", MAIN, view.of("use std.console\nconsole.print(nope)\n"));
+    if (!says(?x, "\"range\":{\"start\":{\"line\":1,\"character\":14},\"end\":{\"line\":1,\"character\":18}}")) { ret 3; }
+    if (!says(?x, "there is nothing named 'nope' here"))                                                        { ret 4; }
+    show(?x, "textDocument/didChange", MAIN, main);
+    if (!says(?x, "\"diagnostics\":[]}")) { ret 5; }
+    # a file's problems are those of its unsaved text, in every file that uses it
+    show(?x, "textDocument/didOpen", SHAPES, view.of("var nothing: num = 0\n"));
+    if (!says(?x, "'shapes' has nothing named 'make'")) { ret 6; }
+    ask(?x, "textDocument/didClose", view.of("{\"textDocument\":{\"uri\":\"file://test/lsp/lib/shapes.mevl\"}}"));
+    if (!says(?x, "shapes.mevl\",\"diagnostics\":[]}") || says(?x, "has nothing named")) { ret 7; }
+    # a request the server does not know is refused, and a notice is never answered
+    ask(?x, "workspace/symbol", view.of("{\"query\":\"x\"}"));
+    if (!says(?x, "\"error\":{\"code\":-32601")) { ret 8; }
+    ask(?x, "textDocument/didSave", view.of("{}"));
+    if (x.said.len != 0) { ret 9; }
+    ask(?x, "shutdown", view.of("null"));
+    if (!says(?x, "\"result\":null") || !x.s.closing) { ret 10; }
+    ret 0;
+}
+
+test lsp__names {
+    var x: Session;
+    begin(?x);
+    val main: View = read(?x, MAIN);
+    show(?x, "textDocument/didOpen", MAIN, main);
+    # what a name means: its declaration as written, and the comment above it
+    point(?x, "textDocument/hover", MAIN, main, "size(i)", 1, "");
+    if (!says(?x, "fun size(at: num, scale: num = 2) num\\n```\\n\\nthe size of the ball at a place in the row")) { ret 1; }
+    point(?x, "textDocument/hover", MAIN, main, "shapes.ball", 8, "");
+    if (!says(?x, "def ball as {\\n    radius: num = 1\\n    label:  str = \\\"ball\\\"\\n}\\n```\\n\\na round thing")) { ret 2; }
+    # a place is counted in utf-16 units, and this one follows a character of two
+    point(?x, "textDocument/hover", MAIN, main, "{total}", 2, "");
+    if (!says(?x, "var total: num = 0") || !says(?x, "\"start\":{\"line\":16,\"character\":25}")) { ret 3; }
+    # where it is declared, in another file when it is
+    point(?x, "textDocument/definition", MAIN, main, "area()", 1, "");
+    if (!says(?x, "lib/shapes.mevl\",\"range\":{\"start\":{\"line\":7,\"character\":9}")) { ret 4; }
+    point(?x, "textDocument/definition", MAIN, main, "lib.shapes", 5, "");
+    if (!says(?x, "lib/shapes.mevl\",\"range\":{\"start\":{\"line\":0,\"character\":0}")) { ret 5; }
+    # everywhere it is written, in files that are not open too
+    val shapes: View = read(?x, SHAPES);
+    show(?x, "textDocument/didOpen", SHAPES, shapes);
+    point(?x, "textDocument/references", SHAPES, shapes, "fun make", 5, ",\"context\":{}");
+    if (!says(?x, "lib/shapes.mevl\",\"range\":{\"start\":{\"line\":12,\"character\":4}"))     { ret 6; }
+    if (!says(?x, "lib/deep/inner.mevl\",\"range\":{\"start\":{\"line\":4,\"character\":15}")) { ret 7; }
+    if (!says(?x, "main.mevl\",\"range\":{\"start\":{\"line\":13,\"character\":32}"))          { ret 8; }
+    # a rename changes each of those once, and only what means the same thing
+    point(?x, "textDocument/rename", SHAPES, shapes, "radius: num = 1", 2, ",\"newName\":\"size\"");
+    if (!says(?x, "{\"range\":{\"start\":{\"line\":13,\"character\":14},\"end\":{\"line\":13,\"character\":20}},\"newText\":\"size\"}")) { ret 9; }
+    if (!says(?x, "lib/deep/inner.mevl\":[{\"range\":{\"start\":{\"line\":4,\"character\":22}"))                                         { ret 10; }
+    if (says(?x, "\"line\":13,\"character\":22") || says(?x, "\"line\":12,\"character\":9"))                                             { ret 11; }
+    point(?x, "textDocument/rename", MAIN, main, "COUNT", 1, ",\"newName\":\"count\"");
+    if (!says(?x, "\"error\"") || !says(?x, "a name in capitals is a constant")) { ret 12; }
+    point(?x, "textDocument/rename", MAIN, main, "print", 1, ",\"newName\":\"show\"");
+    if (!says(?x, "this belongs to std")) { ret 13; }
+    point(?x, "textDocument/rename", MAIN, main, "total", 1, ",\"newName\":\"for\"");
+    if (!says(?x, "is no keyword")) { ret 14; }
+    point(?x, "textDocument/prepareRename", MAIN, main, "print", 1, "");
+    if (!says(?x, "\"result\":null")) { ret 15; }
+    ret 0;
+}
+
+test lsp__typing {
+    var x: Session;
+    begin(?x);
+    val main: View = read(?x, MAIN);
+    show(?x, "textDocument/didOpen", MAIN, main);
+    ask(?x, "textDocument/documentSymbol", view.of("{\"textDocument\":{\"uri\":\"file://test/lsp/main.mevl\"}}"));
+    if (!says(?x, "{\"name\":\"COUNT\",\"kind\":14,") || !says(?x, "{\"name\":\"size\",\"kind\":12,\"range\":{\"start\":{\"line\":7,\"character\":0},\"end\":{\"line\":9,\"character\":3}}")) { ret 1; }
+    ask(?x, "textDocument/formatting", view.of("{\"textDocument\":{\"uri\":\"file://test/lsp/main.mevl\"},\"options\":{}}"));
+    if (!says(?x, "\"result\":[]")) { ret 2; }
+    # what can follow a dot is what the value before it has
+    var text: View = view.of("use lib.shapes\nvar b: shapes.ball = shapes.\nvar xs: []num = []\nb.\nxs.\nvar  c:shapes.\n");
+    show(?x, "textDocument/didChange", MAIN, text);
+    point(?x, "textDocument/completion", MAIN, text, "= shapes.", 9, "");
+    if (!says(?x, "{\"label\":\"make\",\"kind\":3,\"detail\":\"fun(num) ball\"}") || says(?x, "\"label\":\"ball\"")) { ret 3; }
+    point(?x, "textDocument/completion", MAIN, text, "\nb.", 3, "");
+    if (!says(?x, "{\"label\":\"radius\",\"kind\":5,\"detail\":\"num\"}") || !says(?x, "{\"label\":\"area\",\"kind\":2,")) { ret 4; }
+    point(?x, "textDocument/completion", MAIN, text, "\nxs.", 4, "");
+    if (!says(?x, "\"label\":\"push\"") || !says(?x, "\"label\":\"len\"") || says(?x, "\"label\":\"send\"")) { ret 5; }
+    point(?x, "textDocument/completion", MAIN, text, "c:shapes.", 9, "");
+    if (!says(?x, "[{\"label\":\"ball\",\"kind\":22}]")) { ret 6; }
+    # with no dot, the names the place can see and the words of the language
+    text = view.of("var top: num = 1\nfun f(given: num) do\n    var inner: num = 2\n    \nend\nfun g() do\n    var other: num = 3\nend\n");
+    show(?x, "textDocument/didChange", MAIN, text);
+    point(?x, "textDocument/completion", MAIN, text, "= 2\n    ", 8, "");
+    if (!says(?x, "\"label\":\"top\"") || !says(?x, "\"label\":\"given\"") || !says(?x, "\"label\":\"inner\"") || !says(?x, "\"label\":\"ret\"")) { ret 7; }
+    if (says(?x, "\"label\":\"other\""))                                                                                                          { ret 8; }
+    # the one layout comes back as one change of the whole text
+    show(?x, "textDocument/didChange", MAIN, view.of("var  x:num=1\n"));
+    ask(?x, "textDocument/formatting", view.of("{\"textDocument\":{\"uri\":\"file://test/lsp/main.mevl\"},\"options\":{}}"));
+    if (!says(?x, "\"end\":{\"line\":1,\"character\":0}},\"newText\":\"var x: num = 1\\n\"}")) { ret 9; }
+    ret 0;
+}

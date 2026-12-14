@@ -1,0 +1,278 @@
+# the tree a file parses into, and the types the checker writes onto it.
+# every construct is one Node shape, so a pass can walk children without knowing kinds
+use A: std.allocator;
+use mevl.core.mem;
+use mevl.core.view;
+use std.types.bool.bool;
+use std.types.string.str;
+use std.types.view.View;
+
+# one construct of a file: a declaration, a statement, an expression or a type as written
+# ---
+# kind:  which construct it is: a declaration (FILE to LOOPVAR), a statement
+#        (VAR to LOCK), an expression (NUM to INLINE) or a type as written
+#        (TNAME to TFUN)
+# op:    an operator's token kind, the shape of a for (FOR_*), or the built-in
+#        member a CALL or MEMBER the checker resolved stands for (B_*)
+# flags: a set of the bits from NATIVE to KNOWN
+# home:  where a declared name lives: HOME_*
+# start: byte offset where it starts
+# end:   byte offset just past where it ends
+# line:  the line it is on, counted from 1
+# slot:  the slot, register or index a declared name was given
+# owner: the index of the module a top-level declaration or a function belongs to
+# name:  its name, a USE's whole dotted path, or the bytes of a STR
+# name2: a second name: an alias, a member's type, a module qualifier
+# num:   a NUM's value, or 1 for a BOOL that is true
+# a:     the first child, whose meaning depends on kind
+# b:     the second child, whose meaning depends on kind
+# c:     the third child, whose meaning depends on kind
+# list:  the first of a run of children, linked through next
+# next:  the node after this one in the run it is in, or nil
+# peer:  the next member of the same type, or the next capture of the same function
+# type:  written by the checker: the type of a declaration, an expression or a type as written
+# decl:  written by the checker: what a name refers to
+pub rec Node {
+    kind:  u8;
+    op:    u8;
+    flags: u8;
+    home:  u8;
+    start: u32;
+    end:   u32;
+    line:  u32;
+    slot:  u32;
+    owner: u32;
+    name:  View;
+    name2: View;
+    num:   f64;
+    a:     *Node;
+    b:     *Node;
+    c:     *Node;
+    list:  *Node;
+    next:  *Node;
+    peer:  *Node;
+    type:  *Type;
+    decl:  *Node;
+}
+
+pub val FILE:    u8 = 1;
+pub val USE:     u8 = 2;
+pub val DEF:     u8 = 3;
+pub val FIELD:   u8 = 4;
+pub val FUN:     u8 = 5;
+pub val PARAM:   u8 = 6;
+pub val BLOCK:   u8 = 7;
+pub val LOOPVAR: u8 = 8;  # a name a for loop declares
+
+pub val VAR:    u8 = 10;
+pub val ASSIGN: u8 = 11;
+pub val EXPR:   u8 = 12;
+pub val IF:     u8 = 13;
+pub val FOR:    u8 = 14;
+pub val RET:    u8 = 15;
+pub val BRK:    u8 = 16;
+pub val CNT:    u8 = 17;
+pub val FAIL:   u8 = 18;
+pub val LOCK:   u8 = 19;
+
+pub val NUM:    u8 = 30;
+pub val TEXT:   u8 = 31;
+pub val STR:    u8 = 32;
+pub val BOOL:   u8 = 33;
+pub val NIL:    u8 = 34;
+pub val THIS:   u8 = 35;
+pub val NAME:   u8 = 36;
+pub val MEMBER: u8 = 37;
+pub val INDEX:  u8 = 38;
+pub val SLICE:  u8 = 39;
+pub val CALL:   u8 = 40;
+pub val UNARY:  u8 = 41;
+pub val BINARY: u8 = 42;
+pub val IS:     u8 = 43;
+pub val AS:     u8 = 44;
+pub val ARRAY:  u8 = 45;
+pub val RECORD: u8 = 46;
+pub val PAIR:   u8 = 47;
+pub val TRY:    u8 = 48;
+pub val RUN:    u8 = 49;
+pub val RANGE:  u8 = 50;
+pub val CHECK:  u8 = 51;  # a value the checker moved into a typed place through a run-time check
+# a call the optimizer replaced with the function's own expression. list is the
+# parameters as fresh variables, each with its argument in b and its default in c,
+# and a is the expression
+pub val INLINE: u8 = 52;
+
+pub val TNAME:  u8 = 60;
+pub val TARRAY: u8 = 61;
+pub val TCHAN:  u8 = 62;
+pub val TFUN:   u8 = 63;
+
+pub val B_NONE: u8 = 0;
+pub val B_LEN:  u8 = 1;
+pub val B_PUSH: u8 = 2;
+pub val B_POP:  u8 = 3;
+pub val B_SEND: u8 = 4;
+pub val B_TAKE: u8 = 5;
+pub val B_DONE: u8 = 6;
+pub val B_WAIT: u8 = 7;
+pub val B_STOP: u8 = 8;
+
+pub val OF_NOTHING: u8 = 0;
+pub val OF_ITEM:    u8 = 1;
+pub val OF_NUM:     u8 = 2;
+pub val OF_ANY:     u8 = 3;
+
+# a member that comes with the language, such as an array's len or push
+# ---
+# name:   the name it is written by
+# on:     the kind of type it is a member of: T_*
+# op:     which member it is, for the Node.op of its uses: B_*
+# called: a member that is called, with parens
+# takes:  what its one argument is, as an OF_* value. OF_NOTHING when it takes none
+# gives:  what it gives back, as an OF_* value. OF_NOTHING when it gives nothing
+pub rec Builtin {
+    name:   str;
+    on:     u8;
+    op:     u8;
+    called: bool;
+    takes:  u8;
+    gives:  u8;
+}
+
+# every built-in member
+pub val BUILTINS: [9]Builtin = [9]Builtin{
+    Builtin{name: "len", on: T_ARRAY, op: B_LEN, gives: OF_NUM},
+    Builtin{name: "len", on: T_STR, op: B_LEN, gives: OF_NUM},
+    Builtin{name: "push", on: T_ARRAY, op: B_PUSH, called: 1, takes: OF_ITEM},
+    Builtin{name: "pop", on: T_ARRAY, op: B_POP, called: 1, gives: OF_ITEM},
+    Builtin{name: "send", on: T_CHAN, op: B_SEND, called: 1, takes: OF_ITEM},
+    Builtin{name: "take", on: T_CHAN, op: B_TAKE, called: 1, gives: OF_ITEM},
+    Builtin{name: "done", on: T_CHAN, op: B_DONE, called: 1},
+    Builtin{name: "wait", on: T_TASK, op: B_WAIT, called: 1, gives: OF_ANY},
+    Builtin{name: "stop", on: T_TASK, op: B_STOP, called: 1}
+};
+
+# the built-in member of a kind of type that a name spells, or nil
+# ---
+# on:     the kind of the type the name is looked up on: T_*
+# name:   the name after the dot
+# called: whether the name is written as a call, with parens
+# ret:    the entry of BUILTINS, or nil when there is no such member
+pub fun builtin(on: u8, name: View, called: bool) *Builtin {
+    var i: u64 = 0;
+    for (i < $length_of(BUILTINS)) {
+        if (BUILTINS[i].on == on && BUILTINS[i].called == called && view.is(name, BUILTINS[i].name)) { ret ?BUILTINS[i]; }
+        i = i + 1;
+    }
+    ret nil;
+}
+
+pub val FOR_EVER:  u8 = 0;
+pub val FOR_WHILE: u8 = 1;
+pub val FOR_IN:    u8 = 2;
+
+pub val NATIVE:   u8 = 1;    # a FUN the host supplies
+pub val STRICT:   u8 = 2;    # a DEF that is a strict record
+pub val CONSTANT: u8 = 4;    # a name in UPPER_SNAKE
+pub val CAPTURED: u8 = 8;    # a variable some inner function reads or writes, so it lives in a cell
+pub val METHOD:   u8 = 16;   # a FUN that is a member, with this as its first parameter
+pub val LAMBDA:   u8 = 32;   # a FUN written as a value
+pub val CHANNEL:  u8 = 64;   # an ARRAY literal written into a channel place, so it makes a channel
+pub val KNOWN:    u8 = 128;  # a constant VAR the optimizer found to hold a literal before anything reads it
+
+pub val HOME_NONE:   u8 = 0;
+pub val HOME_GLOBAL: u8 = 1;
+pub val HOME_LOCAL:  u8 = 2;
+pub val HOME_UPPER:  u8 = 3;  # a variable of an enclosing function
+
+# a type the checker gives a declaration or an expression
+# ---
+# kind:     what sort of type it is: T_*
+# id:       the type's index in the program's table, which the image keeps
+# elem:     an array's or channel's item type, or a function's result, nil
+#           when it gives nothing back
+# params:   a function's parameter types, nparams of them
+# nparams:  how many parameters a function takes
+# def:      a strict record's declaration
+# name:     a strict record's name
+# array_of: the array type built over this one, made on first use
+# chan_of:  the channel type built over this one, made on first use
+pub rec Type {
+    kind:     u8;
+    id:       u32;
+    elem:     *Type;
+    params:   **Type;
+    nparams:  u32;
+    def:      *Node;
+    name:     View;
+    array_of: *Type;
+    chan_of:  *Type;
+}
+
+# what did not check. it fits any place, so one mistake gives one message
+pub val T_ERROR:  u8 = 0;
+pub val T_NIL:    u8 = 1;
+pub val T_NUM:    u8 = 2;
+pub val T_STR:    u8 = 3;
+pub val T_BOOL:   u8 = 4;
+pub val T_ANY:    u8 = 5;
+pub val T_REC:    u8 = 6;
+pub val T_TASK:   u8 = 7;
+pub val T_ARRAY:  u8 = 8;
+pub val T_CHAN:   u8 = 9;
+pub val T_FUN:    u8 = 10;
+pub val T_STRICT: u8 = 11;
+pub val T_NONE:   u8 = 12;  # what a call of a function with no result has
+pub val T_MODULE: u8 = 13;  # what a name that refers to a module has
+
+# a new node of a kind, with everything but its kind and place zero
+# ---
+# a:     allocator the node is made from
+# kind:  which construct it is
+# start: byte offset where it starts
+# end:   byte offset just past where it ends
+# line:  the line it is on, counted from 1
+# ret:   the node
+pub fun node(a: *A.Allocator, kind: u8, start: u32, end: u32, line: u32) *Node {
+    val n: *Node = mem.make[Node](a, 1);
+    n.kind  = kind;
+    n.start = start;
+    n.end   = end;
+    n.line  = line;
+    ret n;
+}
+
+# whether a node has a flag set
+# ---
+# n:    the node
+# flag: one bit of Node.flags, such as STRICT
+# ret:  1 when the bit is set
+pub fun has(n: *Node, flag: u8) u1 {
+    ret (n.flags & flag) != 0;
+}
+
+# add child to the end of parent's run
+# ---
+# parent: the node whose list the run starts at
+# tail:   the caller's pointer to the last node of the run, nil while the run is
+#         empty. it is moved on to child
+# child:  the node to add
+pub fun append(parent: *Node, tail: **Node, child: *Node) {
+    if (@tail == nil) { parent.list = child; }
+    or                { (@tail).next = child; }
+    @tail = child;
+}
+
+# how many nodes a run holds
+# ---
+# first: the first node of the run, or nil for an empty one
+# ret:   the number of nodes linked through next
+pub fun count(first: *Node) u32 {
+    var n: u32   = 0;
+    var p: *Node = first;
+    for (p != nil) {
+        n = n + 1;
+        p = p.next;
+    }
+    ret n;
+}

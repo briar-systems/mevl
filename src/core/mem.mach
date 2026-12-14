@@ -1,0 +1,65 @@
+# typed allocation that ends the program when memory runs out
+use A: std.allocator;
+use std.memory;
+use std.system.panic.panic;
+use std.types.error.err;
+use std.types.result.res;
+
+# n zeroed values
+# ---
+# [T]: value type
+# a:   allocator to take them from
+# n:   how many values
+# ret: the first of them
+pub fun make[T](a: *A.Allocator, n: u64) *T {
+    val got: res[*T, A.Error] = A.zallocate[T](a, n);
+    if (sel got.err) {
+        panic("mevl: out of memory");
+        ret nil;
+    }
+    ret got.ok;
+}
+
+# n values holding whatever the memory held before
+# ---
+# [T]: value type
+# a:   allocator to take them from
+# n:   how many values
+# ret: the first of them
+pub fun raw[T](a: *A.Allocator, n: u64) *T {
+    val got: res[*T, A.Error] = A.allocate[T](a, n);
+    if (sel got.err) {
+        panic("mevl: out of memory");
+        ret nil;
+    }
+    ret got.ok;
+}
+
+# resize to want values, zeroing the new tail
+# ---
+# [T]:  value type
+# a:    allocator the values came from
+# p:    the values as they are, or nil when have is 0
+# have: how many values p holds
+# want: how many it should hold
+# ret:  the values where they now are. p is no longer good
+pub fun grow[T](a: *A.Allocator, p: *T, have: u64, want: u64) *T {
+    val got: res[*T, A.Error] = A.reallocate[T](a, p, have, want);
+    if (sel got.err) {
+        panic("mevl: out of memory");
+        ret nil;
+    }
+    if (want > have) { memory.zero[T](?got.ok[have], want - have); }
+    ret got.ok;
+}
+
+# give values back to their allocator
+# ---
+# [T]: value type
+# a:   allocator the values came from
+# p:   the values. nil is left alone
+# n:   how many values p holds
+pub fun free[T](a: *A.Allocator, p: *T, n: u64) {
+    if (p == nil) { ret; }
+    val freed: err[A.Error] = A.deallocate[T](a, p, n);
+}

@@ -1,0 +1,73 @@
+# a growable array. items are read and written directly as l.items[i]
+use A: std.allocator;
+use mevl.core.mem;
+
+# a growable array of T
+# ---
+# [T]:   item type
+# a:     allocator the items come from
+# items: the items, with room for cap of them. nil while cap is 0
+# len:   how many items are held
+# cap:   how many items there is room for
+pub rec List[T] {
+    a:     *A.Allocator;
+    items: *T;
+    len:   u64;
+    cap:   u64;
+}
+
+# an empty list
+# ---
+# [T]: item type
+# a:   allocator the items come from, which must outlive the list
+# ret: the list, holding nothing
+pub fun init[T](a: *A.Allocator) List[T] {
+    var l: List[T];
+    l.a = a;
+    ret l;
+}
+
+# give a list's memory back and leave it empty
+# ---
+# [T]: item type
+# l:   list to end
+pub fun dnit[T](l: *List[T]) {
+    mem.free[T](l.a, l.items, l.cap);
+    l.items = nil;
+    l.len   = 0;
+    l.cap   = 0;
+}
+
+# make room for n more items
+# ---
+# [T]: item type
+# l:   list to grow. its items may move
+# n:   how many items past len there must be room for
+pub fun reserve[T](l: *List[T], n: u64) {
+    if (l.len + n <= l.cap) { ret; }
+    var want: u64 = l.cap * 2 + 8;
+    if (want < l.len + n) { want = l.len + n; }
+    l.items = mem.grow[T](l.a, l.items, l.cap, want);
+    l.cap   = want;
+}
+
+# add an item to the end
+# ---
+# [T]: item type
+# l:   list to add to
+# v:   the item
+pub fun push[T](l: *List[T], v: T) {
+    reserve[T](l, 1);
+    l.items[l.len] = v;
+    l.len          = l.len + 1;
+}
+
+# take the last item off
+# ---
+# [T]: item type
+# l:   list to take from, which must hold an item
+# ret: the item taken
+pub fun pop[T](l: *List[T]) T {
+    l.len = l.len - 1;
+    ret l.items[l.len];
+}

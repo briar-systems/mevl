@@ -1,0 +1,25 @@
+use std.console
+use lib.shapes
+use lib.deep.inner as helper
+#> shapes loads first
+var b: shapes.ball = shapes.make(2)
+console.print(b.area())     #> 12
+console.print(b.radius)     #> 2
+console.print(shapes.made)  #> 1
+shapes.made = 10
+shapes.make(1)
+console.print(shapes.made)       #> 11
+console.print(helper.double(4))  #> 8
+console.print(helper.num(4))     #> 4
+var direct: shapes.ball = shapes.ball{ x: 5 }
+console.print(direct.x)               #> 5
+console.print(direct is shapes.ball)  #> true
+var f: fun(num) shapes.ball = shapes.make
+console.print(f(3).radius)  #> 3
+
+# a default can name a constant of another file
+def stamp as {
+    size: num   = shapes.UNIT
+    held: []num = [shapes.UNIT, 2]
+}
+console.print(stamp{})  #> stamp{size: 1, held: [1, 2]}

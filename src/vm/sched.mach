@@ -1,0 +1,162 @@
+# the scheduler, which runs the ready tasks on the vm's workers
+#
+# the vm only runs inside a host call: the host's own thread works as one
+# worker, and the other workers join in for as long as the call lasts. each
+# takes a ready task, runs it until it ends, waits or has had its turn, and
+# takes the next. a collection runs between turns, when none is running
+use mevl.vm.exec;
+use mevl.vm.fail;
+use mevl.vm.gc;
+use S: mevl.vm.state;
+use mevl.vm.state.Task;
+use mevl.vm.state.Vm;
+use mevl.vm.state.Worker;
+use mevl.vm.sync;
+use std.chrono.time;
+use std.sync.condition;
+use std.sync.mutex;
+use std.types.bool.bool;
+
+# the worker this thread is, so that the host's calls can find its memory
+#[thread]
+var here: *Worker;
+
+# the worker to allocate with on this thread
+# ---
+# vm:  the vm the worker must belong to
+# ret: this thread's worker when it is one of the vm's, or else the vm's first
+pub fun worker(vm: *Vm) *Worker {
+    if (here != nil && here.vm == vm) { ret here; }
+    ret ?vm.workers[0];
+}
+
+# wait for something to change, at most until the soonest sleeper is due. the
+# caller holds the vm's lock
+fun idle(vm: *Vm) {
+    if (vm.sleepers == nil) {
+        condition.wait(?vm.wake, ?vm.lock);
+        ret;
+    }
+    val at: i64 = vm.sleepers.wake;
+    condition.wait_until(?vm.wake, ?vm.lock, time.Instant{sec: at / 1000000000, nsec: at % 1000000000});
+}
+
+# take ready tasks and run them. the host's thread comes back when the main
+# task has ended or nothing can run. any other thread comes back when the vm ends
+fun work(w: *Worker, host: bool) {
+    val vm: *Vm = w.vm;
+    mutex.lock(?vm.lock);
+    for (!vm.quit) {
+        if (host && vm.main != nil && vm.main.state >= S.ENDED) { brk; }
+        if (!host && vm.active == 0) {
+            condition.wait(?vm.wake, ?vm.lock);
+            cnt;
+        }
+        if (vm.heap.due != 0) {
+            if (vm.running == 0) {
+                gc.collect(vm);
+                condition.broadcast(?vm.wake);
+            }
+            or { condition.wait(?vm.wake, ?vm.lock); }
+            cnt;
+        }
+        sync.wake_due(vm);
+        val t: *Task = vm.first;
+        if (t == nil) {
+            if (host && vm.running == 0 && vm.away == 0 && vm.sleepers == nil) { brk; }
+            idle(vm);
+            cnt;
+        }
+        vm.first = t.next;
+        if (vm.first == nil) { vm.last = nil; }
+        vm.running = vm.running + 1;
+        w.task     = t;
+        mutex.unlock(?vm.lock);
+        var st: u8 = S.YIELD;
+        if (t.stop == 0) { st = exec.run(w, t); }
+        if (st == S.DONE || st == S.FAILED) {
+            sync.retire(vm, t);
+            sync.finish(vm, t, S.ENDED);
+        }
+        or (st == S.YIELD) {
+            if (t.stop != 0) { sync.kill(vm, t); }
+            or               { sync.ready(vm, t); }
+        }
+        mutex.lock(?vm.lock);
+        w.task     = nil;
+        vm.running = vm.running - 1;
+        # whoever waits for the workers to stop, or for the main task, looks again
+        if (vm.running == 0 || vm.heap.due != 0 || (vm.main != nil && vm.main.state >= S.ENDED)) { condition.broadcast(?vm.wake); }
+    }
+    mutex.unlock(?vm.lock);
+}
+
+# what a worker thread runs from start to end. arg is its Worker
+fun thread(arg: *u8) {
+    here = arg::*Worker;
+    work(here, 0);
+}
+
+# the body of a worker thread, for the vm to start one with
+# ---
+# ret: the function to start the thread on, which takes the thread's Worker
+pub fun entry() fun(*u8) {
+    ret thread;
+}
+
+# run the vm on the host's thread until main has ended, or with no main until
+# nothing can run. the failures nobody took are told to the host before it
+# comes back
+# ---
+# vm:   the vm to run, with the calling thread as its first worker
+# main: the task whose end is waited for, made ready here. nil to run what is
+#       ready until nothing can run
+# ret:  1 when main has ended or there was none. 0 when main can never end
+#       because every task waits
+pub fun drive(vm: *Vm, main: *Task) bool {
+    here = ?vm.workers[0];
+    mutex.lock(?vm.lock);
+    vm.main   = main;
+    vm.active = 1;
+    if (main != nil) { sync.ready_locked(vm, main); }
+    condition.broadcast(?vm.wake);
+    mutex.unlock(?vm.lock);
+    work(here, 1);
+    mutex.lock(?vm.lock);
+    vm.active = 0;
+    for (vm.running > 0) { condition.wait(?vm.wake, ?vm.lock); }
+    fail.disclose(vm, 0);
+    vm.main = nil;
+    mutex.unlock(?vm.lock);
+    ret main == nil || main.state >= S.ENDED;
+}
+
+# step out of the vm while a native waits on the outside world, so that the
+# other tasks and the collector go on. nothing of the vm may be touched until enter
+# ---
+# w: the worker whose thread runs the native
+pub fun leave(w: *Worker) {
+    val vm: *Vm = w.vm;
+    mutex.lock(?vm.lock);
+    vm.running = vm.running - 1;
+    vm.away    = vm.away + 1;
+    condition.broadcast(?vm.wake);
+    mutex.unlock(?vm.lock);
+}
+
+# step back into the vm after leave. waits while a collection is due or no host
+# call is under way, and runs the collection itself when no other worker is running
+# ---
+# w: the worker that left
+pub fun enter(w: *Worker) {
+    val vm: *Vm = w.vm;
+    mutex.lock(?vm.lock);
+    for ((vm.heap.due != 0 || vm.active == 0) && !vm.quit) {
+        # with every other worker idle, the collection that is due falls to this one
+        if (vm.heap.due != 0 && vm.running == 0) { gc.collect(vm); }
+        or                                       { condition.wait(?vm.wake, ?vm.lock); }
+    }
+    vm.away    = vm.away - 1;
+    vm.running = vm.running + 1;
+    mutex.unlock(?vm.lock);
+}

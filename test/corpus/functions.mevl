@@ -1,0 +1,131 @@
+use std.console
+
+fun add(a: num, b: num) num do
+    ret a + b
+end
+
+fun greet(name: str, greeting: str = "hello", mark: str = "!") str do
+    ret "{greeting} {name}{mark}"
+end
+
+fun nothing() do
+end
+
+fun fact(n: num) num do
+    if n <= 1 do
+        ret 1
+    end
+    ret n * fact(n - 1)
+end
+
+fun even(n: num) bool do
+    if n == 0 do
+        ret true
+    end
+    ret odd(n - 1)
+end
+
+fun odd(n: num) bool do
+    if n == 0 do
+        ret false
+    end
+    ret even(n - 1)
+end
+
+console.print(add(1, 2))               #> 3
+console.print(greet("ada"))            #> hello ada!
+console.print(greet("ada", "hi"))      #> hi ada!
+console.print(greet("ada", nil, "?"))  #> hello ada?
+nothing()
+console.print(fact(10))  #> 3628800
+console.print(even(10))  #> true
+console.print(odd(7))    #> true
+
+var f: fun(num, num) num = add
+console.print(f(3, 4))  #> 7
+f = fun(a: num, b: num) num do
+    ret a * b
+end
+console.print(f(3, 4))  #> 12
+
+fun apply(g: fun(num) num, n: num) num do
+    ret g(n)
+end
+console.print(apply(fun(n: num) num do
+    ret n + 1
+end, 1))  #> 2
+
+fun counter() fun() num do
+    var count: num = 0
+    ret fun() num do
+        count = count + 1
+        ret count
+    end
+end
+var c1: fun() num = counter()
+var c2: fun() num = counter()
+console.print(c1())  #> 1
+console.print(c1())  #> 2
+console.print(c2())  #> 1
+
+fun adder(n: num) fun(num) num do
+    ret fun(m: num) num do
+        ret n + m
+    end
+end
+console.print(adder(10)(5))  #> 15
+
+var fs: []fun() num = []
+for i in 1..3 do
+    fs.push(fun() num do
+        ret i * 10
+    end)
+end
+console.print(fs[1]())  #> 10
+console.print(fs[3]())  #> 30
+
+var gs: []fun() num = []
+for x in [7, 8] do
+    gs.push(fun() num do
+        ret x
+    end)
+end
+console.print(gs[1]() + gs[2]())  #> 15
+
+fun outer() num do
+    var total: num = 0
+    var bump: fun(num) = fun(n: num) do
+        total = total + n
+    end
+    bump(2)
+    bump(3)
+    ret total
+end
+console.print(outer())  #> 5
+
+fun deep(n: num) num do
+    if n == 0 do
+        ret 0
+    end
+    ret 1 + deep(n - 1)
+end
+console.print(deep(50000))  #> 50000
+
+var loose: any = add
+console.print(loose(5, 6))                 #> 11
+console.print(loose is fun(num, num) num)  #> true
+console.print(loose is fun(num) num)       #> false
+
+var top: num = 1
+fun touch() do
+    top = top + 1
+end
+touch()
+touch()
+console.print(top)  #> 3
+
+var LIMIT: num = 3
+fun limited(n: num) bool do
+    ret n <= LIMIT
+end
+console.print(limited(3))  #> true

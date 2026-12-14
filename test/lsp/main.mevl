@@ -1,0 +1,19 @@
+use std.console
+use lib.shapes
+
+# how many balls to make
+var COUNT: num = 3
+
+# the size of the ball at a place in the row
+fun size(at: num, scale: num = 2) num do
+    ret at * scale
+end
+
+var total: num = 0
+for i in 1..COUNT do
+    var b: shapes.ball = shapes.make(size(i))
+    total = total + b.area()
+end
+console.print("naïve 𝄞 {total}")
+var names: []str = ["a"]
+names.push("b")

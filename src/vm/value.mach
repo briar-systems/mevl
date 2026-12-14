@@ -1,0 +1,166 @@
+# a value: eight bytes that are a number, nil, a bool, or a pointer to an object.
+# every bit pattern below FIRST is a number as it stands. the rest are patterns
+# no arithmetic produces, so a number is never mistaken for anything else
+use F: mevl.image.format;
+use std.math.float;
+use std.types.bool.bool;
+
+# a value as the interpreter holds it: eight bytes that are a number, nil, a
+# bool, or a pointer to an object
+pub def Value: u64;
+
+# the patterns from FIRST up are not numbers. those from OBJECT up point to an
+# object, whose address is in the ADDRESS bits
+val FIRST:   u64 = 0xFFFC_0000_0000_0000;
+val OBJECT:  u64 = 0xFFFD_0000_0000_0000;
+val ADDRESS: u64 = 0x0000_FFFF_FFFF_FFFF;
+
+pub val NIL:   Value = 0xFFFC_0000_0000_0000;
+pub val FALSE: Value = 0xFFFC_0000_0000_0001;
+pub val TRUE:  Value = 0xFFFC_0000_0000_0002;
+
+# a number as a value, its bits as they stand
+# ---
+# n:   the number. one from outside the vm goes through clean instead, since
+#      its nan may carry bits the vm uses
+# ret: the value
+#[inline("always")]
+pub fun num(n: f64) Value {
+    ret n:~u64;
+}
+
+# a number from outside the vm, which may be a nan with bits the vm uses
+# ---
+# n:   the number
+# ret: the value. every nan becomes the plain one
+pub fun num_of(n: f64) Value {
+    if (n != n) { ret 0x7FF8_0000_0000_0000; }
+    ret n:~u64;
+}
+
+# a value as a number, its bits as they stand
+# ---
+# v:   a value that is a number
+# ret: the number
+#[inline("always")]
+pub fun as_num(v: Value) f64 {
+    ret v:~f64;
+}
+
+# whether a value is a number
+# ---
+# v:   the value
+# ret: 1 when it is
+#[inline("always")]
+pub fun is_num(v: Value) bool {
+    ret v < FIRST;
+}
+
+# whether a value points to an object
+# ---
+# v:   the value
+# ret: 1 when it does
+#[inline("always")]
+pub fun is_obj(v: Value) bool {
+    ret v >= OBJECT;
+}
+
+# a pointer to an object as a value
+# ---
+# p:   the object, which begins with a Head
+# ret: the value
+#[inline("always")]
+pub fun obj(p: ptr) Value {
+    ret p::u64 | OBJECT;
+}
+
+# the object a value points to
+# ---
+# v:   a value that points to an object
+# ret: the object's first word
+#[inline("always")]
+pub fun head(v: Value) *F.Head {
+    ret (v & ADDRESS)::*F.Head;
+}
+
+# a bool as a value
+# ---
+# b:   the bool
+# ret: TRUE for 1, FALSE for 0
+#[inline("always")]
+pub fun truth(b: bool) Value {
+    ret FALSE + b::u64;
+}
+
+# whether a value counts as yes. nil and false count as no, and everything
+# else counts as yes
+# ---
+# v:   the value
+# ret: 1 when it counts as yes
+#[inline("always")]
+pub fun yes(v: Value) bool {
+    ret v != NIL && v != FALSE;
+}
+
+# whether a value is an object of one kind
+# ---
+# v:    the value
+# kind: the kind asked about, one of the format's K_ values
+# ret:  1 when it is
+#[inline("always")]
+pub fun is(v: Value, kind: u8) bool {
+    ret v >= OBJECT && head(v).kind == kind;
+}
+
+# what kind of object a value is, or K_FREE when it is not one
+# ---
+# v:   the value
+# ret: one of the format's K_ values. K_FREE for a value that is no object
+pub fun kind(v: Value) u8 {
+    if (v >= OBJECT) { ret head(v).kind; }
+    ret F.K_FREE;
+}
+
+val WHOLE: f64 = 4503599627370496.0;  # past this every number is whole
+
+# the whole number at or below one. adding WHOLE leaves a float no room for a
+# fraction, so adding it and taking it away rounds to the nearest whole number
+# ---
+# n:   the number
+# ret: the whole number. n itself when it is whole, infinite or a nan
+#[inline("always")]
+pub fun floor(n: f64) f64 {
+    if (float.abs_f64(n) < WHOLE) {
+        val c: f64 = float.copysign_f64(WHOLE, n);
+        val w: f64 = (n + c) - c;
+        if (w > n) { ret w - 1.0; }
+        ret w;
+    }
+    ret n;
+}
+
+# a float from outside as a number. a nan that carries bits of its own would
+# read as some other value, so every nan becomes the plain one
+# ---
+# n:   the float
+# ret: the value
+pub fun clean(n: f64) Value {
+    if (n != n) { ret 0x7FF8_0000_0000_0000; }
+    ret num(n);
+}
+
+# a value as code outside the interpreter holds it: the same bits in a type of
+# their own, so that no integer can pass for a value
+# ---
+# bits: the value
+pub rec Handle {
+    bits: Value;
+}
+
+# a value as a Handle
+# ---
+# v:   the value
+# ret: a Handle of the same bits
+pub fun handle(v: Value) Handle {
+    ret Handle{bits: v};
+}

@@ -1,0 +1,15 @@
+use std.console
+
+fun work() num do
+    var total: num   = 0
+    var bag:   rec   = { a: 0 }
+    var names: []str = ["a", "b", "c", "d", "e", "f", "g", "h"]
+    for i in 1..3000000 do
+        var key: str = names[i % 8 + 1]
+        bag[key] = i
+        total    = total + bag[key] + bag.a
+    end
+    ret total
+end
+
+console.print(work())

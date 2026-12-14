@@ -1,0 +1,484 @@
+# everything a task can wait on: its turn to run, a channel, another task, a
+# lock, the clock. a task that must wait is put in a line and its thread moves
+# on to other work. whoever ends the wait makes the task ready again.
+# a task is put in a line only after everything about it is saved, because the
+# moment the line's guard is let go another thread may pick the task up
+use mevl.core.list;
+use mevl.core.mem;
+use F: mevl.image.format;
+use mevl.vm.heap;
+use mevl.vm.heap.Local;
+use O: mevl.vm.object;
+use S: mevl.vm.state;
+use mevl.vm.state.Chan;
+use mevl.vm.state.Frame;
+use mevl.vm.state.Task;
+use mevl.vm.state.Vm;
+use V: mevl.vm.value;
+use mevl.vm.value.Value;
+use std.chrono.time;
+use std.memory;
+use std.sync.atomic;
+use std.sync.condition;
+use std.sync.mutex;
+use std.types.bool.bool;
+
+pub val WHOLE: Value = V.TRUE;  # the key of the lock a bare lock block takes
+
+# take a guard, spinning until whoever holds it lets go
+fun take(guard: *i64) {
+    var free: i64 = 0;
+    for (!atomic.cas(guard, ?free, 1)) {
+        free = 0;
+        atomic.spin_hint();
+    }
+}
+
+# let go of a guard
+fun give(guard: *i64) {
+    atomic.store(guard, 0);
+}
+
+# add a task to the end of a line
+fun line_add(first: **Task, t: *Task) {
+    var at: **Task = first;
+    for (@at != nil) { at = ?(@at).next; }
+    t.next = nil;
+    @at    = t;
+}
+
+# take the first task out of a line. nil when the line is empty
+fun line_pop(first: **Task) *Task {
+    val t: *Task = @first;
+    if (t != nil) { @first = t.next; }
+    ret t;
+}
+
+# take one task out of a line. gives 0 when it was not in it
+fun line_drop(first: **Task, t: *Task) bool {
+    var at: **Task = first;
+    for (@at != nil) {
+        if (@at == t) {
+            @at = t.next;
+            ret 1;
+        }
+        at = ?(@at).next;
+    }
+    ret 0;
+}
+
+# put a task in a line, which gives BLOCKED, unless it was asked to stop, which
+# gives YIELD. wait and on say what it waits on. the caller holds the line's guard
+fun park(t: *Task, line: **Task, wait: u8, on: Value) u8 {
+    take(?t.parking);
+    if (t.stop != 0) {
+        give(?t.parking);
+        ret S.YIELD;
+    }
+    t.state = S.PARKED;
+    t.wait  = wait;
+    t.on    = on;
+    give(?t.parking);
+    line_add(line, t);
+    ret S.BLOCKED;
+}
+
+# nanoseconds on a clock that only runs forward
+# ---
+# ret: the time now in nanoseconds, or 0 when the clock cannot be read
+pub fun clock() i64 {
+    val now: time.InstantClock = time.instant();
+    if (sel now.err) { ret 0; }
+    ret now.ok.sec * 1000000000 + now.ok.nsec;
+}
+
+# put a task in the line of tasks ready to run. the caller holds the vm's lock
+# ---
+# vm: the vm whose ready line the task joins
+# t:  the task, which stands in no other line
+pub fun ready_locked(vm: *Vm, t: *Task) {
+    t.state = S.READY;
+    t.wait  = S.W_NONE;
+    t.next  = nil;
+    if (vm.last == nil) { vm.first = t; }
+    or                  { vm.last.next = t; }
+    vm.last = t;
+    condition.signal(?vm.wake);
+}
+
+# put a task in the line of tasks ready to run, taking the vm's lock to do it
+# ---
+# vm: the vm whose ready line the task joins
+# t:  the task, which stands in no other line
+pub fun ready(vm: *Vm, t: *Task) {
+    mutex.lock(?vm.lock);
+    ready_locked(vm, t);
+    mutex.unlock(?vm.lock);
+}
+
+# make every task of a line ready
+fun ready_all(vm: *Vm, first: *Task) {
+    var t: *Task = first;
+    for (t != nil) {
+        val next: *Task = t.next;
+        ready(vm, t);
+        t = next;
+    }
+}
+
+# a new channel, open and empty
+# ---
+# l:    the calling thread's memory, which the channel comes from
+# type: the type of its items, as an index into the image's types
+# ret:  the channel
+pub fun chan_new(l: *Local, type: u32) *Chan {
+    val c: *Chan = heap.alloc(l, F.K_CHAN, $size_of(Chan))::*Chan;
+    c.head.aux = type;
+    c.items    = O.items_new(l, 8);
+    ret c;
+}
+
+# put a value in a channel, and make the first task waiting on it ready
+# ---
+# vm:  the vm whose ready line a waiting task joins
+# l:   the calling thread's memory, which a bigger ring comes from when the
+#      channel is full
+# c:   the channel
+# v:   the value to send
+# ret: 1 when it was sent, 0 when the channel is done
+pub fun send(vm: *Vm, l: *Local, c: *Chan, v: Value) bool {
+    take(?c.guard);
+    if (c.closed != 0) {
+        give(?c.guard);
+        ret 0;
+    }
+    var it: *O.Items = c.items;
+    if (c.count == it.cap) {
+        # a full ring is copied out in order into one twice the size
+        val more: *O.Items = O.items_new(l, it.cap * 2);
+        var i:    u64      = 0;
+        for (i < c.count) {
+            O.values(more)[i] = O.values(it)[(c.first + i) % it.cap];
+            i                 = i + 1;
+        }
+        c.items = more;
+        c.first = 0;
+        it      = more;
+    }
+    O.values(it)[(c.first + c.count) % it.cap] = v;
+    c.count                                    = c.count + 1;
+    val waiter: *Task = line_pop(?c.waiters);
+    give(?c.guard);
+    if (waiter != nil) { ready(vm, waiter); }
+    ret 1;
+}
+
+# take the oldest value of a channel, or nil once it is done and empty
+# ---
+# t:   the task that takes, which waits on the channel while it is empty and not done
+# c:   the channel
+# out: where the value goes. it is left alone when the task has to wait
+# ret: 0 when out was set. BLOCKED when the task now waits, and then it runs
+#      this again later. YIELD when it was asked to stop and so does not wait
+pub fun receive(t: *Task, c: *Chan, out: *Value) u8 {
+    take(?c.guard);
+    if (c.count > 0) {
+        val it: *O.Items = c.items;
+        @out    = O.values(it)[c.first];
+        c.first = (c.first + 1) % it.cap;
+        c.count = c.count - 1;
+        give(?c.guard);
+        ret 0;
+    }
+    if (c.closed != 0) {
+        @out = V.NIL;
+        give(?c.guard);
+        ret 0;
+    }
+    val st: u8 = park(t, ?c.waiters, S.W_CHAN, V.obj(c::ptr));
+    give(?c.guard);
+    ret st;
+}
+
+# mark a channel done, and make every task waiting on it ready
+# ---
+# vm: the vm whose ready line the waiting tasks join
+# c:  the channel
+pub fun close(vm: *Vm, c: *Chan) {
+    take(?c.guard);
+    c.closed = 1;
+    val waiters: *Task = c.waiters;
+    c.waiters = nil;
+    give(?c.guard);
+    ready_all(vm, waiters);
+}
+
+# wait for another task to end, unless it has ended already
+# ---
+# t:     the task that waits
+# other: the task waited for
+# ret:   0 when other has ended. BLOCKED when t now waits for it, and then it
+#        runs this again later. YIELD when t was asked to stop and so does not wait
+pub fun join(t: *Task, other: *Task) u8 {
+    take(?other.guard);
+    var st: u8 = 0;
+    if (other.state < S.ENDED) { st = park(t, ?other.waiters, S.W_TASK, V.obj(other::ptr)); }
+    give(?other.guard);
+    ret st;
+}
+
+# end a task and let the tasks waiting for it go on. a failure nobody waits
+# for joins the vm's unclaimed failures, unless the task is main. this takes
+# the vm's lock
+# ---
+# vm:    the vm the task belongs to
+# t:     the task, which will not run again
+# state: the state it ends in, ENDED or STOPPED
+pub fun finish(vm: *Vm, t: *Task, state: u8) {
+    take(?t.guard);
+    t.state = state;
+    val waiters: *Task = t.waiters;
+    t.waiters = nil;
+    give(?t.guard);
+    # a failure nobody is there to take is kept until someone does, or plainly nobody will
+    if (t.failed && waiters == nil && t != vm.main) {
+        mutex.lock(?vm.lock);
+        t.next       = vm.unclaimed;
+        vm.unclaimed = t;
+        mutex.unlock(?vm.lock);
+    }
+    ready_all(vm, waiters);
+}
+
+# the lock of a value, or nil when it has none. the caller holds the guard over the locks
+fun lock_of(vm: *Vm, key: Value) *S.Lock {
+    var i: u64 = 0;
+    for (i < vm.locks.len) {
+        if (vm.locks.items[i].key == key) { ret ?vm.locks.items[i]; }
+        i = i + 1;
+    }
+    ret nil;
+}
+
+# take the lock of a value for a task, which may hold it already
+# ---
+# vm:  the vm whose locks these are
+# t:   the task that takes the lock
+# key: the value locked, or WHOLE for a bare lock block
+# ret: 0 when t now holds the lock. BLOCKED when another task holds it and t
+#      waits, and then it runs this again later. YIELD when t was asked to
+#      stop and so does not wait
+pub fun acquire(vm: *Vm, t: *Task, key: Value) u8 {
+    take(?vm.locks_guard);
+    var st: u8      = 0;
+    val k:  *S.Lock = lock_of(vm, key);
+    if (k == nil) { list.push[S.Lock](?vm.locks, S.Lock{key: key, owner: t, depth: 1}); }
+    or (k.owner == nil || k.owner == t) {
+        k.owner = t;
+        k.depth = k.depth + 1;
+    }
+    or { st = park(t, ?k.waiters, S.W_LOCK, key); }
+    give(?vm.locks_guard);
+    ret st;
+}
+
+# let go of a lock once. the next task waiting for it tries again
+# ---
+# vm:  the vm whose locks these are
+# t:   the task letting go. nothing happens unless it holds the lock
+# key: the value locked, or WHOLE for a bare lock block
+pub fun release(vm: *Vm, t: *Task, key: Value) {
+    take(?vm.locks_guard);
+    var next: *Task   = nil;
+    val k:    *S.Lock = lock_of(vm, key);
+    if (k != nil && k.owner == t) {
+        k.depth = k.depth - 1;
+        if (k.depth == 0) {
+            k.owner = nil;
+            next    = line_pop(?k.waiters);
+            if (k.waiters == nil && next == nil) {
+                @k           = vm.locks.items[vm.locks.len - 1];
+                vm.locks.len = vm.locks.len - 1;
+            }
+        }
+    }
+    give(?vm.locks_guard);
+    if (next != nil) { ready(vm, next); }
+}
+
+# park a task until the clock reaches a time. this takes the vm's lock
+# ---
+# vm:    the vm whose line of sleepers the task joins
+# t:     the task to park
+# until: when it goes on, in nanoseconds as clock counts them
+# ret:   1 when it was parked, 0 when it was asked to stop instead
+pub fun sleep(vm: *Vm, t: *Task, until: i64) bool {
+    mutex.lock(?vm.lock);
+    take(?t.parking);
+    val parked: bool = t.stop == 0;
+    if (parked) {
+        t.state = S.PARKED;
+        t.wait  = S.W_SLEEP;
+        t.wake  = until;
+        var at: **Task = ?vm.sleepers;
+        for (@at != nil && (@at).wake <= until) { at = ?(@at).next; }
+        t.next = @at;
+        @at    = t;
+        # a worker waiting for the old soonest sleeper has to look again
+        condition.broadcast(?vm.wake);
+    }
+    give(?t.parking);
+    mutex.unlock(?vm.lock);
+    ret parked;
+}
+
+# make the sleepers whose time has come ready. the caller holds the vm's lock
+# ---
+# vm: the vm whose sleepers are looked at
+pub fun wake_due(vm: *Vm) {
+    if (vm.sleepers == nil) { ret; }
+    val now: i64 = clock();
+    for (vm.sleepers != nil && vm.sleepers.wake <= now) {
+        val t: *Task = vm.sleepers;
+        vm.sleepers = t.next;
+        ready_locked(vm, t);
+    }
+}
+
+# ask a task to stop. one that is parked is taken out of its line so it can
+# ---
+# vm: the vm the task belongs to
+# t:  the task to stop. a worker ends it in place of running it on
+pub fun stop(vm: *Vm, t: *Task) {
+    take(?t.parking);
+    t.stop = 1;
+    val wait: u8    = t.wait;
+    val on:   Value = t.on;
+    give(?t.parking);
+    var found: bool = 0;
+    if (wait == S.W_CHAN) {
+        val c: *Chan = V.head(on)::*Chan;
+        take(?c.guard);
+        found = t.state == S.PARKED && line_drop(?c.waiters, t);
+        give(?c.guard);
+    }
+    or (wait == S.W_TASK) {
+        val other: *Task = V.head(on)::*Task;
+        take(?other.guard);
+        found = t.state == S.PARKED && line_drop(?other.waiters, t);
+        give(?other.guard);
+    }
+    or (wait == S.W_LOCK) {
+        take(?vm.locks_guard);
+        val k: *S.Lock = lock_of(vm, on);
+        found = k != nil && t.state == S.PARKED && line_drop(?k.waiters, t);
+        give(?vm.locks_guard);
+    }
+    or (wait == S.W_SLEEP) {
+        mutex.lock(?vm.lock);
+        found = t.state == S.PARKED && line_drop(?vm.sleepers, t);
+        mutex.unlock(?vm.lock);
+    }
+    if (found) { ready(vm, t); }
+}
+
+# the most registers and frames a task may grow to
+val MAX_STACK:  u32 = 4194304;
+val MAX_FRAMES: u32 = 200000;
+
+# make room in a task for a call: registers up to need, and one more frame
+# ---
+# vm:   the vm whose allocator the room comes from
+# t:    the task that makes the call
+# need: how many registers it needs, counted from the stack's start
+# ret:  1 when there is room, 0 when the task has grown as far as it may
+pub fun grow(vm: *Vm, t: *Task, need: u32) bool {
+    if (need > t.nstack) {
+        if (need > MAX_STACK) { ret 0; }
+        var want: u32 = t.nstack * 2;
+        if (want < need) { want = need; }
+        t.stack  = mem.grow[Value](vm.a, t.stack, t.nstack::u64, want::u64);
+        t.nstack = want;
+    }
+    if (t.depth + 2 > t.nframes) {
+        if (t.nframes >= MAX_FRAMES) { ret 0; }
+        t.frames  = mem.grow[Frame](vm.a, t.frames, t.nframes::u64, t.nframes::u64 * 2);
+        t.nframes = t.nframes * 2;
+    }
+    ret 1;
+}
+
+# note that a task is inside one more try or lock block
+# ---
+# vm: the vm whose allocator the room for the note comes from
+# t:  the task that went into the block
+# h:  the block, which becomes the task's innermost
+pub fun open(vm: *Vm, t: *Task, h: S.Handler) {
+    if (t.open == t.room) {
+        t.handlers = mem.grow[S.Handler](vm.a, t.handlers, t.room::u64, t.room::u64 * 2 + 4);
+        t.room     = t.room * 2 + 4;
+    }
+    t.handlers[t.open] = h;
+    t.open             = t.open + 1;
+}
+
+# a new task that will run a function with count values. it is not yet ready
+# ---
+# vm:    the vm whose allocator its registers and frames come from
+# l:     the calling thread's memory, which the task itself comes from
+# made:  the function it will run
+# args:  the first of the values. a parameter with no value starts as nil
+# count: how many values there are
+# ret:   the task
+pub fun spawn(vm: *Vm, l: *Local, made: *F.Fn, args: *Value, count: u32) *Task {
+    val f: *S.Proto = ?vm.protos[made.head.aux];
+    val t: *Task    = heap.alloc(l, F.K_TASK, $size_of(Task))::*Task;
+    t.nstack = f.nregs + 1;
+    if (t.nstack < 32) { t.nstack = 32; }
+    t.nframes  = 8;
+    t.stack    = mem.make[Value](vm.a, t.nstack::u64);
+    t.frames   = mem.make[Frame](vm.a, t.nframes::u64);
+    t.result   = V.NIL;
+    t.thrown   = V.NIL;
+    t.on       = V.NIL;
+    t.stack[0] = V.obj(made::ptr);
+    var i: u32 = 0;
+    for (i < f.nparams) {
+        t.stack[i + 1] = V.NIL;
+        if (i < count) { t.stack[i + 1] = args[i]; }
+        i = i + 1;
+    }
+    t.frames[0] = Frame{pc: f.pc, fn: made, base: 1};
+    ret t;
+}
+
+# give back the memory a task ran in, once it will not run again
+# ---
+# vm: the vm whose allocator takes the memory back
+# t:  the task, which keeps its result
+pub fun retire(vm: *Vm, t: *Task) {
+    mem.free[Value](vm.a, t.stack, t.nstack::u64);
+    mem.free[Frame](vm.a, t.frames, t.nframes::u64);
+    mem.free[S.Handler](vm.a, t.handlers, t.room::u64);
+    t.stack    = nil;
+    t.frames   = nil;
+    t.handlers = nil;
+    t.nstack   = 0;
+    t.nframes  = 0;
+    t.room     = 0;
+    t.open     = 0;
+}
+
+# end a task that was asked to stop, letting go of what it holds
+# ---
+# vm: the vm the task belongs to
+# t:  the task, which ends STOPPED with nil as its result
+pub fun kill(vm: *Vm, t: *Task) {
+    for (t.open > 0) {
+        t.open = t.open - 1;
+        if (t.handlers[t.open].kind == S.H_LOCK) { release(vm, t, t.handlers[t.open].key); }
+    }
+    t.result = V.NIL;
+    retire(vm, t);
+    finish(vm, t, S.STOPPED);
+}

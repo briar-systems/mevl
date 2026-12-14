@@ -1,0 +1,324 @@
+# mevl as a host sees it: the one module a host imports
+#
+#     var script: vm.Vm;
+#     vm.init(?script, ?allocator, vm.Options{});
+#     vm.native(?script, "game.audio.play", play);
+#     if (!vm.load_file(?script, "game/main.mevl")) { complain(vm.failure(?script)); }
+#     vm.call(?script, vm.get(?script, "main", "update"), nil, 0.016);
+#     vm.dnit(?script);
+#
+# a vm stays where it is in memory once made, and one host thread uses it at a
+# time. its tasks run only inside load, call and drain. doc/embedding.md has the rest
+use mevl.build;
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.mem;
+use mevl.core.view;
+use checker: mevl.front.check;
+use P:       mevl.front.program;
+use F:       mevl.image.format;
+use mevl.opt.passes;
+use mevl.std.install;
+use failure_of: mevl.vm.fail;
+use values:     mevl.vm.handle;
+use mevl.vm.machine;
+use natives: mevl.vm.native;
+use mevl.vm.ops;
+use S: mevl.vm.state;
+use V: mevl.vm.value;
+use A: std.allocator;
+use std.allocator.arena;
+use fs: std.filesystem;
+use std.io.writer;
+use std.memory;
+use std.types.error.err;
+use std.types.string;
+use std.types.view.View;
+
+# a vm: one program, and all it takes to run it. the host makes one with init
+# and ends it with dnit, and reaches into it only through this module
+pub def Vm: S.Vm;
+# what a native is handed: the values it was called with and the means to
+# answer. its vm field is the vm, for making values
+pub def Call: S.Call;
+# a function of the host that a program calls: it reads its values from the
+# call and gives one back
+pub def Native: S.Native;
+pub def Output: S.Output;  # where text a program writes goes: the ctx of the options, and the text
+
+# how a vm is to be made. every field can be left out
+# ---
+# threads: how many threads run tasks, the host's own included. 0 is one for
+#          each processor
+# out:     where console output goes. nil is the process's own output
+# err:     where problems go. nil is the process's own error output
+# ctx:     the host's own pointer: out and err are given it, and a native
+#          reads it with host
+# careful: 1 to run every instruction the long way, to test the vm against itself
+pub rec Options {
+    threads: u32;
+    out:     Output;
+    err:     Output;
+    ctx:     ptr;
+    careful: u1;
+}
+
+# write text to a file of the process. a write that fails is let be
+fun emit(f: fs.File, text: View) {
+    var w:     writer.Writer          = fs.writer(f);
+    val wrote: err[writer.WriteError] = writer.write_all(?w, text.data, text.len);
+}
+
+# the out of a vm whose options name none
+fun to_stdout(ctx: ptr, text: View) {
+    emit(fs.STDOUT, text);
+}
+
+# the err of a vm whose options name none
+fun to_stderr(ctx: ptr, text: View) {
+    emit(fs.STDERR, text);
+}
+
+# make a vm, with every std native in place
+# ---
+# vm: the vm to make. it must stay where it is in memory until dnit
+# a:  the allocator every byte the vm uses comes from, and goes back to at
+#     dnit. it need not be safe for threads, since the vm puts a lock around it
+# o:  how to make it. Options{} will do
+pub fun init(vm: *Vm, a: *A.Allocator, o: Options) {
+    var out:      Output = o.out;
+    var problems: Output = o.err;
+    if (out == nil)      { out = to_stdout; }
+    if (problems == nil) { problems = to_stderr; }
+    machine.init(vm, a, o.threads, out, problems, o.ctx);
+    vm.careful = o.careful;
+    install.all(vm);
+}
+
+# end a vm and give back all it took
+# ---
+# vm: the vm to end. no value of it is good any more
+pub fun dnit(vm: *Vm) {
+    machine.dnit(vm);
+}
+
+# supply the function behind a native a program declares, by the path of the
+# file that declares it and its name: "game.audio.play". before load
+# ---
+# vm:   the vm to supply it to
+# name: the path of the file that declares the native, a dot, and the native's
+#       name. of several supplied under one name, a program gets the last
+# f:    the host's function
+pub fun native(vm: *Vm, name: string.str, f: Native) {
+    machine.bind(vm, name, f);
+}
+
+# take away every native whose name starts with a prefix, std's included. a
+# program that needs one of them then does not load
+# ---
+# vm:     the vm to take them from, before load
+# prefix: how the names of the natives to take away start, such as "std.file"
+pub fun forbid(vm: *Vm, prefix: string.str) {
+    machine.unbind(vm, prefix);
+}
+
+# take in a compiled image and run the top-level code of its files. the bytes
+# must outlive the vm and sit on an 8-byte boundary. one image to a vm
+# ---
+# vm:    the vm to load. it holds one program, so a second load is refused
+# image: the bytes of the image, which the vm reads where they lie
+# ret:   1 when the program is loaded. 0 when the image was refused, the host
+#        does not supply a native it needs, or its top-level code failed, and
+#        failure says why
+pub fun load(vm: *Vm, image: View) u1 {
+    ret machine.load(vm, image.data, image.len);
+}
+
+# load the program that starts at a file: source is compiled first, and a
+# compiled image is taken as it is
+# ---
+# vm:   the vm to load. it holds one program, so a second load is refused
+# name: the path of the file, which is mevl source or a compiled image
+# ret:  1 when the program is loaded. 0 when the file could not be read or
+#       compiled, or wherever load gives 0, and failure says why
+pub fun load_file(vm: *Vm, name: string.str) u1 {
+    var ar:     arena.Arena;
+    var inner:  A.Allocator;
+    var image:  View;
+    var said:   View;
+    var source: P.Source;
+    arena.init(?ar, vm.a, 1048576);
+    arena.allocator(?inner, ?ar);
+    var ok: u1 = build.read(?inner, view.of(name), ?source);
+    if (ok && source.text.len >= 4 && @(source.text.data::*u32) == F.MAGIC) { image = source.text; }
+    or                                                                      { ok = build.file(?inner, view.of(name), passes.FULL, ?image, ?said); }
+    if (ok) {
+        # the vm keeps its own copy, which goes when it does
+        vm.words = (image.len + 7) / 8;
+        vm.owned = mem.make[u64](vm.a, vm.words);
+        memory.raw_copy(vm.owned::*u8, image.data, image.len);
+        ok = machine.load(vm, vm.owned::*u8, image.len);
+    }
+    or {
+        val b: *Buf = ops.scratch(?vm.workers[0]);
+        buf.add(b, said);
+        vm.failure = V.NIL;
+        vm.message = buf.view_of(b);
+    }
+    arena.dnit(?ar);
+    ret ok;
+}
+
+# why the last load, call or set did not go through, as text for a person.
+# like every text the vm hands over, a 0 follows it. a put or push that gives
+# 0 says why here as well
+# ---
+# vm:  the vm that was asked
+# ret: the message, and when the program failed, where it did and the calls
+#      that led there. it is good until the host's next call into the vm
+pub fun failure(vm: *Vm) View {
+    if (vm.failure == V.NIL) { ret vm.message; }
+    val b: *Buf = ops.scratch(?vm.workers[0]);
+    failure_of.describe(vm, b, vm.failure);
+    ret buf.view_of(b);
+}
+
+# what a failed call threw: an err record, or nil when it was not the program that failed
+# ---
+# vm:  the vm that was called
+# ret: the err record the last load or call failed with. nil when that one
+#      went through, or the vm refused it with a plain message
+pub fun thrown(vm: *Vm) Value {
+    ret V.handle(vm.failure);
+}
+
+# a top-level name of a file of the program: a variable's value or a function.
+# nil when there is none
+# ---
+# vm:   the vm that holds the program
+# file: the path a use would name the file by: "game" for the program's first
+#       file game.mevl, "lib.shapes" for lib/shapes.mevl
+# name: the top-level name
+# ret:  the variable's value as it now stands, or the function. nil when the
+#       file has no variable or function of that name
+pub fun get(vm: *Vm, file: string.str, name: string.str) Value {
+    val e: *u32 = machine.find(vm, view.of(file), view.of(name));
+    if (e == nil)                { ret NIL; }
+    if (e[1] == F.EXPORT_GLOBAL) { ret V.handle(vm.globals[e[2]]); }
+    if (e[1] == F.EXPORT_FUN)    { ret V.handle(V.obj(vm.protos[e[2]].fn::ptr)); }
+    ret NIL;
+}
+
+# give a top-level variable a value of its type
+# ---
+# vm:   the vm that holds the program
+# file: the path a use would name the variable's file by
+# name: the variable's name. one in capitals is refused, since a program can
+#       never assign it again either
+# v:    the new value. a variable of any type takes nil
+# ret:  1 when it was set. 0 when there is no such variable, its name is in
+#       capitals, or the value is not of its type, and failure says which
+pub fun set(vm: *Vm, file: string.str, name: string.str, v: Value) u1 {
+    val e: *u32 = machine.find(vm, view.of(file), view.of(name));
+    if (e == nil || e[1] != F.EXPORT_GLOBAL)                { ret values.refuse(vm, "there is no such variable"); }
+    if (checker.is_constant(view.of(name)))                 { ret values.refuse(vm, "a name in capitals can never be assigned again"); }
+    if (v.bits != V.NIL && !ops.conforms(vm, v.bits, e[3])) { ret values.refuse(vm, "the value is not of the variable's type"); }
+    vm.globals[e[2]] = v.bits;
+    ret 1;
+}
+
+# call a function with values, and wait for it. what it gives back goes to out
+# unless that is nil. a value is passed as a Value, an f64, an f32, an i64, a
+# u64, an i32, a u32, a u1, a str or a View
+# ---
+# vm:  the vm that holds the function's program
+# f:   the function to call, as get gives it
+# out: where what the function gives back goes, unless nil. it is given nil
+#      when the call fails
+# va:  the values to call it with, in order. one of any other type does not
+#      compile. a parameter the call leaves out is given nil, and takes its
+#      default if it has one
+# ret: 1 when the function ran to its end. 0 when the vm refused the call or
+#      the program failed. failure is then the message, with its trace when
+#      the program failed, and thrown the err itself
+pub fun call(vm: *Vm, f: Value, out: *Value, va: ...) u1 {
+    var args: [va.len + 1]V.Value;
+    var n:    u32 = 0;
+    $each a in va {
+        $if ($type_of(a) == Value)      { args[n] = a.bits; }
+        $or ($type_of(a) == f64)        { args[n] = V.clean(a); }
+        $or ($type_of(a) == f32)        { args[n] = V.clean(a::f64); }
+        $or ($type_of(a) == i64)        { args[n] = V.num(a::f64); }
+        $or ($type_of(a) == u64)        { args[n] = V.num(a::f64); }
+        $or ($type_of(a) == i32)        { args[n] = V.num(a::f64); }
+        $or ($type_of(a) == u32)        { args[n] = V.num(a::f64); }
+        $or ($type_of(a) == u1)         { args[n] = V.truth(a); }
+        $or ($type_of(a) == string.str) { args[n] = str(vm, view.of(a)).bits; }
+        $or ($type_of(a) == View)       { args[n] = str(vm, a).bits; }
+        $or                             { $error("a value is passed to mevl as a vm.Value, an f64, an f32, an i64, a u64, an i32, a u32, a u1, a str or a View"); }
+        n = n + 1;
+    }
+    var got: V.Value = V.NIL;
+    val ok:  u1      = machine.call(vm, f.bits, ?args[0], n, ?got);
+    if (out != nil) { @out = V.handle(got); }
+    ret ok;
+}
+
+# run the tasks a program left behind until none of them can go on
+# ---
+# vm: the vm whose tasks run. one that holds no program is left alone
+pub fun drain(vm: *Vm) {
+    machine.drain(vm);
+}
+
+# keep a value good until it is dropped as many times as it was held. a value
+# that is not held is good only until the host's next call into the vm
+# ---
+# vm: the vm the value is of
+# v:  the value to keep
+pub fun hold(vm: *Vm, v: Value) {
+    machine.hold(vm, v.bits);
+}
+
+# let go of a value that was held. a value held twice is dropped twice
+# ---
+# vm: the vm the value is of
+# v:  the value. one that is not held is left alone
+pub fun drop(vm: *Vm, v: Value) {
+    machine.drop(vm, v.bits);
+}
+
+# a value of a program as the host holds it. it is a type of its own: it is
+# made, read and changed only through what follows
+fwd values.Value;
+fwd values.NIL;
+fwd values.num;
+fwd values.bool;
+fwd values.str;
+fwd values.record;
+fwd values.array;
+fwd values.make;
+fwd values.is_nil;
+fwd values.is_num;
+fwd values.is_bool;
+fwd values.is_str;
+fwd values.is_record;
+fwd values.is_array;
+fwd values.is_fun;
+fwd values.equal;
+fwd values.as_num;
+fwd values.as_bool;
+fwd values.as_str;
+fwd values.at;
+fwd values.put;
+fwd values.len;
+fwd values.item;
+fwd values.push;
+fwd values.from;
+fwd values.into;
+
+fwd natives.arg;
+fwd natives.host;
+fwd natives.fail;
+fwd natives.leave;
+fwd natives.enter;

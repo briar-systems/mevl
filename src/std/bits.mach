@@ -1,0 +1,56 @@
+# the natives of std.bits: the mach side of the functions bits.mevl declares
+# with no body
+use mevl.vm.native;
+use mevl.vm.handle;
+use mevl.vm.handle.Value;
+use mevl.vm.machine;
+use mevl.vm.state.Call;
+use mevl.vm.state.Vm;
+use V: mevl.vm.value;
+
+val MOST: f64 = 4294967295.0;  # the most a number can be and still be bits
+
+# value at of the call as bits. fails the call when it is not a whole number up to MOST
+fun bits(c: *Call, at: u32) u32 {
+    ret native.whole(c, at, MOST)::u32;
+}
+
+fun band(c: *Call) Value {
+    ret handle.num((bits(c, 0) & bits(c, 1))::f64);
+}
+
+fun bor(c: *Call) Value {
+    ret handle.num((bits(c, 0) | bits(c, 1))::f64);
+}
+
+fun bxor(c: *Call) Value {
+    ret handle.num((bits(c, 0) ^ bits(c, 1))::f64);
+}
+
+fun bnot(c: *Call) Value {
+    ret handle.num((~bits(c, 0))::f64);
+}
+
+fun shl(c: *Call) Value {
+    val by: u64 = native.whole(c, 1, 4294967295.0);
+    if (by > 31) { ret handle.num(0.0); }
+    ret handle.num((bits(c, 0) << by::u32)::f64);
+}
+
+fun shr(c: *Call) Value {
+    val by: u64 = native.whole(c, 1, 4294967295.0);
+    if (by > 31) { ret handle.num(0.0); }
+    ret handle.num((bits(c, 0) >> by::u32)::f64);
+}
+
+# supply the natives of std.bits to a vm
+# ---
+# vm: the vm they are bound in
+pub fun install(vm: *Vm) {
+    machine.bind(vm, "std.bits.band", band);
+    machine.bind(vm, "std.bits.bor", bor);
+    machine.bind(vm, "std.bits.bxor", bxor);
+    machine.bind(vm, "std.bits.bnot", bnot);
+    machine.bind(vm, "std.bits.shl", shl);
+    machine.bind(vm, "std.bits.shr", shr);
+}

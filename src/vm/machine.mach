@@ -1,0 +1,339 @@
+# a vm from its making to its end: it is given natives, loaded with one image,
+# and called into. it must stay where it is in memory once made
+use A: std.allocator;
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.list;
+use mevl.core.mem;
+use mevl.core.shared;
+use mevl.core.view;
+use F: mevl.image.format;
+use mevl.vm.fail;
+use mevl.vm.gc;
+use mevl.vm.heap;
+use O: mevl.vm.object;
+use mevl.vm.ops;
+use mevl.vm.sched;
+use S: mevl.vm.state;
+use mevl.vm.state.Task;
+use mevl.vm.state.Vm;
+use mevl.vm.state.Worker;
+use mevl.vm.sync;
+use V: mevl.vm.value;
+use mevl.vm.value.Value;
+use mevl.vm.wide;
+use std.memory;
+use std.sync.condition;
+use std.sync.mutex;
+use std.sync.thread;
+use std.system.os;
+use std.types.bool.bool;
+use std.types.string.str;
+use std.types.view.View;
+
+# make a vm that runs tasks on a number of threads, the host's own included
+# ---
+# vm:      the vm to make. it must stay where it is in memory from here on
+# a:       the allocator everything the vm takes comes from. it need not be
+#          safe for threads
+# threads: how many threads run tasks, the host's own included. 0 is one for
+#          each processor
+# out:     where console output goes
+# err:     where problems go
+# ctx:     the host's own pointer, which out and err are given
+pub fun init(vm: *Vm, a: *A.Allocator, threads: u32, out: S.Output, err: S.Output, ctx: ptr) {
+    # whatever the memory held before, a vm it once was included
+    memory.raw_zero(vm::ptr, $size_of(Vm));
+    shared.init(?vm.shared, a);
+    vm.a = ?vm.shared.a;
+    heap.init(?vm.heap, vm.a);
+    vm.natives    = list.init[S.Named](vm.a);
+    vm.locks      = list.init[S.Lock](vm.a);
+    vm.held       = list.init[Value](vm.a);
+    vm.lock       = mutex.make();
+    vm.input      = buf.init(vm.a);
+    vm.input_lock = mutex.make();
+    vm.wake       = condition.make();
+    vm.out        = out;
+    vm.err        = err;
+    vm.ctx        = ctx;
+    vm.result     = V.NIL;
+    vm.failure    = V.NIL;
+    vm.nworkers   = threads;
+    if (threads == 0) { vm.nworkers = os.cpu_count()::u32; }
+    vm.workers = mem.make[Worker](vm.a, vm.nworkers::u64);
+    var i: u32 = 0;
+    for (i < vm.nworkers) {
+        val w: *Worker = ?vm.workers[i];
+        w.vm          = vm;
+        w.id          = i;
+        w.local.heap  = ?vm.heap;
+        w.call.vm     = vm;
+        w.call.worker = w;
+        w.scratch     = buf.init(vm.a);
+        w.random      = sync.clock()::u64 + i::u64 * 0x9E3779B97F4A7C15;
+        if (i > 0) { thread.spawn_with(sched.entry(), w::*u8, ?w.thread); }
+        i = i + 1;
+    }
+}
+
+# end a vm: stop its threads, and give back all it took
+# ---
+# vm: the vm to end
+pub fun dnit(vm: *Vm) {
+    mutex.lock(?vm.lock);
+    vm.quit = 1;
+    condition.broadcast(?vm.wake);
+    mutex.unlock(?vm.lock);
+    var i: u32 = 1;
+    for (i < vm.nworkers) {
+        thread.join(?vm.workers[i].thread);
+        i = i + 1;
+    }
+    # nothing is reachable any more, so the last sweep frees every object
+    vm.first    = nil;
+    vm.sleepers = nil;
+    gc.dnit(vm);
+    i = 0;
+    for (i < vm.nworkers) {
+        buf.dnit(?vm.workers[i].scratch);
+        i = i + 1;
+    }
+    if (vm.bound != nil) { mem.free[S.Bound](vm.a, vm.bound, vm.image.head.natives.count::u64 + 1); }
+    if (vm.globals != nil) {
+        mem.free[Value](vm.a, vm.globals, vm.image.head.globals::u64 + 1);
+        mem.free[S.Proto](vm.a, vm.protos, vm.image.head.funs.count::u64 + 1);
+        mem.free[Value](vm.a, vm.texts, vm.image.head.strs.count::u64 + 1);
+    }
+    mem.free[Worker](vm.a, vm.workers, vm.nworkers::u64);
+    if (vm.owned != nil) { mem.free[u64](vm.a, vm.owned, vm.words); }
+    buf.dnit(?vm.input);
+    var n: u64 = 0;
+    for (n < vm.natives.len) {
+        unname(vm, n);
+        n = n + 1;
+    }
+    list.dnit[S.Named](?vm.natives);
+    list.dnit[S.Lock](?vm.locks);
+    list.dnit[Value](?vm.held);
+}
+
+# supply a native under its full name. of several with one name, a program
+# gets the last
+# ---
+# vm:   the vm to supply it to, before it is loaded
+# name: the full name: the path of the file that declares the native, a dot,
+#       and the native's own name. the vm keeps a copy
+# call: the host's function
+pub fun bind(vm: *Vm, name: str, call: S.Native) {
+    val wanted: View = view.of(name);
+    # the vm keeps its own copy of the name
+    val kept: *u8 = mem.make[u8](vm.a, wanted.len + 1);
+    memory.raw_copy(kept, wanted.data, wanted.len);
+    list.push[S.Named](?vm.natives, S.Named{name: View{data: kept, len: wanted.len}, call: call});
+}
+
+# free the vm's copy of the name of native at
+fun unname(vm: *Vm, at: u64) {
+    mem.free[u8](vm.a, vm.natives.items[at].name.data, vm.natives.items[at].name.len + 1);
+}
+
+# take away every native whose name starts with a prefix
+# ---
+# vm:     the vm to take them from, before it is loaded
+# prefix: how the names of the natives to take away start
+pub fun unbind(vm: *Vm, prefix: str) {
+    val start: View = view.of(prefix);
+    var i:     u64  = 0;
+    for (i < vm.natives.len) {
+        val name: View = vm.natives.items[i].name;
+        if (name.len >= start.len && view.eq(View{data: name.data, len: start.len}, start)) {
+            unname(vm, i);
+            vm.natives.items[i] = vm.natives.items[vm.natives.len - 1];
+            vm.natives.len      = vm.natives.len - 1;
+        }
+        or { i = i + 1; }
+    }
+}
+
+# keep a value alive until it is dropped as many times as it was held
+# ---
+# vm: the vm the value is of
+# v:  the value to keep
+pub fun hold(vm: *Vm, v: Value) {
+    list.push[Value](?vm.held, v);
+}
+
+# let go of a value that was held, once
+# ---
+# vm: the vm the value is of
+# v:  the value. one that is not held is left alone
+pub fun drop(vm: *Vm, v: Value) {
+    var i: u64 = 0;
+    for (i < vm.held.len) {
+        if (vm.held.items[i] == v) {
+            vm.held.items[i] = vm.held.items[vm.held.len - 1];
+            vm.held.len      = vm.held.len - 1;
+            ret;
+        }
+        i = i + 1;
+    }
+}
+
+# say why something asked of the vm was not done. gives 0
+fun refuse(vm: *Vm, why: str) bool {
+    vm.failure = V.NIL;
+    vm.message = view.of(why);
+    ret 0;
+}
+
+# join each native the image asks for to the function the host supplied
+fun join(vm: *Vm) bool {
+    val img:   *F.Image = ?vm.image;
+    val count: u64      = img.head.natives.count::u64;
+    vm.bound = mem.make[S.Bound](vm.a, count + 1);
+    var i: u64 = 0;
+    for (i < count) {
+        val name: View      = O.text(F.text(img, img.natives[i].name));
+        val f:    *F.FunRec = ?img.funs[img.natives[i].fun];
+        val b:    *S.Bound  = ?vm.bound[i];
+        b.nparams = f.nparams::u32;
+        b.result  = img.types[f.type].elem;
+        b.loose   = b.result == F.NONE || img.types[b.result].kind == F.T_ANY;
+        var j: u64 = 0;
+        for (j < vm.natives.len) {
+            if (view.eq(vm.natives.items[j].name, name)) { b.call = vm.natives.items[j].call; }
+            j = j + 1;
+        }
+        if (b.call == nil) {
+            val m: *Buf = ops.scratch(?vm.workers[0]);
+            buf.text(m, "this program needs '");
+            buf.add(m, name);
+            buf.text(m, "', which this host does not supply");
+            vm.failure = V.NIL;
+            vm.message = buf.view_of(m);
+            ret 0;
+        }
+        i = i + 1;
+    }
+    ret 1;
+}
+
+# run a function to its end on the host's thread. checked says the values are
+# already known to fit its parameters
+fun run(vm: *Vm, made: *F.Fn, args: *Value, count: u32, checked: bool, out: *Value) bool {
+    val w: *Worker = sched.worker(vm);
+    val t: *Task   = sync.spawn(vm, ?w.local, made, args, count);
+    vm.failure = V.NIL;
+    vm.message = view.of("");
+    vm.result  = V.NIL;
+    if (!checked && wide.settle(w, t, ?vm.image.funs[made.head.aux], ?t.stack[1], count) != 0) {
+        fail.unwind(w, t);
+        vm.failure = t.result;
+        sync.retire(vm, t);
+        ret 0;
+    }
+    if (!sched.drive(vm, t)) { ret refuse(vm, "every task is waiting, so this call can never end"); }
+    if (t.failed) {
+        vm.failure = t.result;
+        ret 0;
+    }
+    vm.result = t.result;
+    if (out != nil) { @out = t.result; }
+    ret 1;
+}
+
+# take in an image and run the top-level code of each of its files in order.
+# the bytes must outlive the vm and sit on an 8-byte boundary
+# ---
+# vm:    the vm to load. it holds one program, so a second load is refused
+# bytes: the image
+# len:   how many bytes the image is
+# ret:   1 when the image was taken in and its top-level code ran. 0 when it
+#        was refused or that code failed, and the vm keeps the reason
+pub fun load(vm: *Vm, bytes: *u8, len: u64) bool {
+    if (vm.globals != nil) { ret refuse(vm, "this vm already holds a program"); }
+    val code: u8 = F.open(bytes, len, ?vm.image);
+    if (code == F.BAD_MAGIC)   { ret refuse(vm, "this is not a mevl image"); }
+    if (code == F.BAD_VERSION) { ret refuse(vm, "this image was made by another version of mevl"); }
+    if (code == F.BAD_ALIGN)   { ret refuse(vm, "an image must sit on an 8-byte boundary"); }
+    if (code != F.OK)          { ret refuse(vm, "this image is cut short"); }
+    if (!join(vm))             { ret 0; }
+    vm.globals = mem.make[Value](vm.a, vm.image.head.globals::u64 + 1);
+    vm.protos  = mem.make[S.Proto](vm.a, vm.image.head.funs.count::u64 + 1);
+    vm.texts   = mem.make[Value](vm.a, vm.image.head.strs.count::u64 + 1);
+    var i: u32 = 0;
+    for (i < vm.image.head.funs.count) {
+        val f: *F.FunRec = ?vm.image.funs[i];
+        vm.protos[i] = S.Proto{pc: ?vm.image.code[f.code], fn: ?vm.image.values[i], nregs: f.nregs::u32, nparams: f.nparams::u32};
+        i            = i + 1;
+    }
+    i = 0;
+    for (i < vm.image.head.strs.count) {
+        vm.texts[i] = V.obj(F.text(?vm.image, i)::ptr);
+        i           = i + 1;
+    }
+    i = 0;
+    for (i < vm.image.head.globals) {
+        vm.globals[i] = V.NIL;
+        i             = i + 1;
+    }
+    i = 0;
+    for (i < vm.image.head.modules.count) {
+        if (!run(vm, vm.protos[vm.image.modules[i].init].fn, nil, 0, 1, nil)) { ret 0; }
+        i = i + 1;
+    }
+    ret 1;
+}
+
+# call a function value with count values, and wait for what it gives back
+# ---
+# vm:    the vm that holds the function's program
+# f:     the function to call
+# args:  the values to call it with. one that is neither nil nor of its
+#        parameter's type fails the call
+# count: how many values there are. a parameter past them is given nil, and
+#        more values than parameters fail the call
+# out:   where what it gives back goes, unless nil. left as it was when the
+#        call fails
+# ret:   1 when the function ran to its end. 0 when the call was refused or
+#        the function failed, and the vm keeps the reason
+pub fun call(vm: *Vm, f: Value, args: *Value, count: u32, out: *Value) bool {
+    if (vm.globals == nil) { ret refuse(vm, "this vm holds no program yet"); }
+    if (!V.is(f, F.K_FN))  { ret refuse(vm, "only a function can be called"); }
+    ret run(vm, V.head(f)::*F.Fn, args, count, 0, out);
+}
+
+# run the tasks that are ready until none can go on
+# ---
+# vm: the vm whose tasks run. one that holds no program is left alone
+pub fun drain(vm: *Vm) {
+    if (vm.globals != nil) { sched.drive(vm, nil); }
+}
+
+# look a top-level name up by its file's path and its own name. gives the
+# export's four words in links, or nil
+# ---
+# vm:   the vm that holds the program
+# path: the dotted path the file is used by
+# name: the top-level name
+# ret:  the export's four words in the image's links: the name as a text
+#       index, what it is, its index among those, and its type. nil when there
+#       is no such name, or the vm holds no program
+pub fun find(vm: *Vm, path: View, name: View) *u32 {
+    val img: *F.Image = ?vm.image;
+    var i:   u32      = 0;
+    for (vm.globals != nil && i < img.head.modules.count) {
+        val m: *F.ModuleRec = ?img.modules[i];
+        if (view.eq(O.text(F.text(img, m.path)), path)) {
+            var j: u32 = 0;
+            for (j < m.nexports) {
+                val e: *u32 = ?img.links[m.exports + j * 4];
+                if (view.eq(O.text(F.text(img, e[0])), name)) { ret e; }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    ret nil;
+}

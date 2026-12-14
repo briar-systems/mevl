@@ -1,0 +1,88 @@
+# a host with its script inside it. the build compiles script/game.mevl to an
+# image and embeds the image here, so the program that ships holds no source
+# and needs no file beside it
+use A: std.allocator;
+use mevl.vm;
+use std.allocator.heap;
+use std.print;
+use std.runtime;
+use std.types.error.err;
+use std.types.view.View;
+
+# the script's image. an image is read where it lies, and its numbers sit on
+# 8-byte boundaries
+#[align(8)]
+#[embed("../../script/game.mevlc")]
+val GAME: [_]u8;
+
+# the script's config, field for field
+# ---
+# title:  the game's name
+# width:  how wide the game's screen is
+# height: how tall it is
+rec Config {
+    title:  View;
+    width:  f64;
+    height: f64;
+}
+
+# what the host keeps, and its natives reach through the vm
+# ---
+# spawned: how many things the script has spawned, which is the number of the last
+rec Game {
+    spawned: f64;
+}
+
+# game.spawn(kind, x, y): the host's side of a function the script declares
+fun spawn(c: *vm.Call) vm.Value {
+    val game: *Game = vm.host(c);
+    val kind: View  = vm.as_str(vm.arg(c, 0));
+    if (kind.len == 0) { ret vm.fail(c, "spawn needs a kind"); }
+    game.spawned = game.spawned + 1.0;
+    print.printlnf("host: spawn {} at {}, {}", kind.data, vm.as_num(vm.arg(c, 1)), vm.as_num(vm.arg(c, 2)));
+    ret vm.num(game.spawned);
+}
+
+# game.log(line): the host's side of the other function the script declares
+fun log(c: *vm.Call) vm.Value {
+    print.printlnf("script: {}", vm.as_str(vm.arg(c, 0)).data);
+    ret vm.NIL;
+}
+
+#[symbol("main")]
+fun main(argc: i64, argv: **u8) i64 {
+    var src: heap.Source;
+    var h:   heap.Heap;
+    var a:   A.Allocator;
+    heap.native_source(?src);
+    val begun: err[A.Error] = heap.init(?h, ?src, 0);
+    val made:  err[A.Error] = heap.allocator(?a, ?h);
+    if (sel begun.err || sel made.err) { ret 70; }
+    var game:   Game;
+    var script: vm.Vm;
+    vm.init(?script, ?a, vm.Options{ctx: ?game});
+    vm.native(?script, "game.spawn", spawn);
+    vm.native(?script, "game.log", log);
+    if (!vm.load(?script, View{data: ?GAME[0], len: $length_of(GAME)})) {
+        print.printlnf("{}", vm.failure(?script).data);
+        ret 1;
+    }
+    # a value of the script read into a record of the host
+    var settings: Config;
+    if (!vm.into[Config](?script, vm.get(?script, "game", "SETTINGS"), ?settings)) { ret 1; }
+    print.printlnf("host: {} is {} by {}", settings.title.data, settings.width, settings.height);
+    # a call with no result wanted, then one whose result is kept
+    if (!vm.call(?script, vm.get(?script, "game", "start"), nil)) {
+        print.printlnf("{}", vm.failure(?script).data);
+        ret 1;
+    }
+    var x:     vm.Value;
+    var frame: i64 = 0;
+    for (frame < 3) {
+        if (!vm.call(?script, vm.get(?script, "game", "update"), ?x, 0.5)) { ret 1; }
+        print.printlnf("host: frame {} has the first ball at {}", frame, vm.as_num(x));
+        frame = frame + 1;
+    }
+    vm.dnit(?script);
+    ret 0;
+}

@@ -1,0 +1,468 @@
+# the objects of the heap, and the plain work done on them.
+# other tasks may be at the same object at the same moment, and mevl lets them:
+# a racing program can see stale values, but must never reach outside an object.
+# so a buffer carries its own size, its pointer is read once for each use, and a
+# buffer that was outgrown is left for the collector, never freed in place
+use mevl.core.view;
+use F: mevl.image.format;
+use mevl.vm.heap;
+use mevl.vm.heap.Local;
+use V: mevl.vm.value;
+use mevl.vm.value.Value;
+use std.memory;
+use std.sync.atomic;
+use std.types.bool.bool;
+use std.types.view.View;
+
+# a run of values. they follow it
+# ---
+# head: the object's first word
+# cap:  how many values it has room for
+pub rec Items {
+    head: F.Head;
+    cap:  u64;
+}
+
+# an array: how many items it holds, and the run of values they are in
+# ---
+# head:  the object's first word. its aux is the item type
+# len:   how many items it holds
+# items: the items, with room for more. a bigger run takes its place when it is full
+pub rec Array {
+    head:  F.Head;
+    len:   u64;
+    items: *Items;
+}
+
+# what a variable shared with an inner function lives in
+# ---
+# head:  the object's first word
+# value: the variable's value
+pub rec Cell {
+    head:  F.Head;
+    value: Value;
+}
+
+# a strict record: one of a type that fixes its fields. the fields follow it
+# ---
+# head: the object's first word. its aux is the type and its spare the number of fields
+pub rec Strict {
+    head: F.Head;
+}
+
+# one key of a plain record, and what the record holds under it
+# ---
+# key:   the key
+# value: what is held under it. nil once the key was taken out
+pub rec Entry {
+    key:   Value;
+    value: Value;
+}
+
+# the entries of a plain record in the order they were added, then an index
+# of mask + 1 slots that finds an entry by its key's hash. a slot is 0 when
+# empty, else one more than the entry's place
+# ---
+# head:  the object's first word
+# cap:   how many entries it has room for
+# mask:  one less than the number of index slots, which is a power of two
+# used:  how many entries were added, those taken out since included
+# spare: unused
+pub rec Table {
+    head:  F.Head;
+    cap:   u32;
+    mask:  u32;
+    used:  u32;
+    spare: u32;
+}
+
+# a plain record: any keys, each with a value
+# ---
+# head:  the object's first word
+# guard: held while an entry is added
+# table: its entries. a bigger table takes its place when it is full
+pub rec Rec {
+    head:  F.Head;
+    guard: i64;
+    table: *Table;
+}
+
+# the values of a run
+# ---
+# it:  the run
+# ret: the first of its values
+#[inline("always")]
+pub fun values(it: *Items) *Value {
+    ret (it::u64 + $size_of(Items))::*Value;
+}
+
+# the fields of a strict record
+# ---
+# s:   the record
+# ret: the first of its fields
+#[inline("always")]
+pub fun fields(s: *Strict) *Value {
+    ret (s::u64 + $size_of(Strict))::*Value;
+}
+
+# the cells of a function value, each a pointer to a Cell
+# ---
+# f:   the function value
+# ret: the first of its cells
+#[inline("always")]
+pub fun cells(f: *F.Fn) *Value {
+    ret (f::u64 + $size_of(F.Fn))::*Value;
+}
+
+# the bytes of a text
+# ---
+# s:   the text
+# ret: the first of its bytes. a 0 follows the last
+#[inline("always")]
+pub fun bytes(s: *F.Str) *u8 {
+    ret (s::u64 + $size_of(F.Str))::*u8;
+}
+
+# the entries of a table
+# ---
+# t:   the table
+# ret: the first of its entries
+pub fun entries(t: *Table) *Entry {
+    ret (t::u64 + $size_of(Table))::*Entry;
+}
+
+# the index slots of a table, which follow its entries
+fun index(t: *Table) *u32 {
+    ret (t::u64 + $size_of(Table) + t.cap::u64 * $size_of(Entry))::*u32;
+}
+
+# a text as a view of its bytes
+# ---
+# s:   the text
+# ret: its bytes, which stay the text's own
+pub fun text(s: *F.Str) View {
+    ret View{data: bytes(s), len: s.len};
+}
+
+# a new text of len bytes, for the caller to fill
+# ---
+# l:   the calling thread's own free cells
+# len: how many bytes it holds, the 0 that follows them not counted
+# ret: the text, every byte 0
+pub fun str_new(l: *Local, len: u64) *F.Str {
+    val s: *F.Str = heap.alloc(l, F.K_STR, $size_of(F.Str) + len + 1)::*F.Str;
+    s.len = len;
+    # a 0 follows the bytes, so that a host can read them as a str too
+    bytes(s)[len] = 0;
+    ret s;
+}
+
+# a new text holding a copy of some bytes
+# ---
+# l:   the calling thread's own free cells
+# v:   the bytes to copy
+# ret: the text
+pub fun str_of(l: *Local, v: View) *F.Str {
+    val s: *F.Str = str_new(l, v.len);
+    memory.raw_copy(bytes(s)::ptr, v.data::ptr, v.len);
+    ret s;
+}
+
+# the hash of a text. it is worked out once and kept in the text's head
+# ---
+# s:   the text
+# ret: the hash of its bytes
+#[inline("always")]
+pub fun str_hash(s: *F.Str) u32 {
+    if ((s.head.flags & F.HASHED) == 0) {
+        s.head.aux   = view.hash(text(s));
+        s.head.flags = s.head.flags | F.HASHED;
+    }
+    ret s.head.aux;
+}
+
+# whether two texts hold the same bytes
+# ---
+# a:   one text
+# b:   the other
+# ret: 1 when they do
+pub fun str_eq(a: *F.Str, b: *F.Str) bool {
+    if (a == b) { ret 1; }
+    ret a.len == b.len && memory.raw_equal(bytes(a)::ptr, bytes(b)::ptr, a.len);
+}
+
+# how two texts order, byte by byte
+# ---
+# a:   the first text
+# b:   the second text
+# ret: below 0 when a comes first, 0 when they hold the same bytes, above 0
+#      when b comes first
+pub fun str_order(a: *F.Str, b: *F.Str) i64 {
+    var n: u64 = a.len;
+    if (b.len < n) { n = b.len; }
+    val x: *u8 = bytes(a);
+    val y: *u8 = bytes(b);
+    var i: u64 = 0;
+    for (i < n) {
+        if (x[i] != y[i]) { ret x[i]::i64 - y[i]::i64; }
+        i = i + 1;
+    }
+    ret a.len::i64 - b.len::i64;
+}
+
+# a new cell holding a value
+# ---
+# l:   the calling thread's own free cells
+# v:   the value it starts with
+# ret: the cell
+pub fun cell_new(l: *Local, v: Value) *Cell {
+    val c: *Cell = heap.alloc(l, F.K_CELL, $size_of(Cell))::*Cell;
+    c.value = v;
+    ret c;
+}
+
+# a new function value, with its cells for the caller to fill
+# ---
+# l:      the calling thread's own free cells
+# index:  which function of the image it runs
+# ncells: how many cells follow it
+# ret:    the function value
+pub fun fn_new(l: *Local, index: u32, ncells: u64) *F.Fn {
+    val f: *F.Fn = heap.alloc(l, F.K_FN, $size_of(F.Fn) + ncells * 8)::*F.Fn;
+    f.head.aux = index;
+    f.ncells   = ncells;
+    ret f;
+}
+
+# a new strict record with every field nil
+# ---
+# l:     the calling thread's own free cells
+# type:  its type, as the image numbers them
+# count: how many fields the type has
+# ret:   the record
+pub fun strict_new(l: *Local, type: u32, count: u32) *Strict {
+    val s: *Strict = heap.alloc(l, F.K_STRICT, $size_of(Strict) + count::u64 * 8)::*Strict;
+    s.head.aux   = type;
+    s.head.spare = count::u16;
+    val f: *Value = fields(s);
+    var i: u32    = 0;
+    for (i < count) {
+        f[i] = V.NIL;
+        i    = i + 1;
+    }
+    ret s;
+}
+
+# a new run of values, for the caller to fill
+# ---
+# l:   the calling thread's own free cells
+# cap: how many values it has room for
+# ret: the run
+pub fun items_new(l: *Local, cap: u64) *Items {
+    val it: *Items = heap.alloc(l, F.K_ITEMS, $size_of(Items) + cap * 8)::*Items;
+    it.cap = cap;
+    ret it;
+}
+
+# a new empty array
+# ---
+# l:    the calling thread's own free cells
+# type: its item type, as the image numbers them
+# cap:  how many items to make room for. below 4 it makes room for 4
+# ret:  the array
+pub fun array_new(l: *Local, type: u32, cap: u64) *Array {
+    var room: u64 = cap;
+    if (room < 4) { room = 4; }
+    val a: *Array = heap.alloc(l, F.K_ARRAY, $size_of(Array))::*Array;
+    a.head.aux = type;
+    a.items    = items_new(l, room);
+    ret a;
+}
+
+# add an item at the end of an array. a full array moves to a bigger run first
+# ---
+# l: the calling thread's own free cells
+# a: the array
+# v: the item. it is not held to the array's item type here
+pub fun array_push(l: *Local, a: *Array, v: Value) {
+    var it: *Items = a.items;
+    val n:  u64    = a.len;
+    if (n >= it.cap) {
+        val more: *Items = items_new(l, n * 2 + 4);
+        memory.raw_copy(values(more)::ptr, values(it)::ptr, it.cap * 8);
+        a.items = more;
+        it      = more;
+    }
+    values(it)[n] = v;
+    a.len         = n + 1;
+}
+
+# item i of an array, counted from 0, or nil when there is none
+# ---
+# a:   the array
+# i:   which item, counted from 0
+# ret: the item, nil when the array holds no such item
+pub fun array_at(a: *Array, i: u64) Value {
+    val it: *Items = a.items;
+    if (i >= a.len || i >= it.cap) { ret V.NIL; }
+    ret values(it)[i];
+}
+
+# a new empty table with room for cap entries
+fun table_new(l: *Local, cap: u32) *Table {
+    var slots: u32 = 8;
+    for (slots < cap * 2) { slots = slots * 2; }
+    val t: *Table = heap.alloc(l, F.K_TABLE, $size_of(Table) + cap::u64 * $size_of(Entry) + slots::u64 * 4)::*Table;
+    t.cap  = cap;
+    t.mask = slots - 1;
+    ret t;
+}
+
+# a new empty plain record
+# ---
+# l:    the calling thread's own free cells
+# room: how many entries to make room for. below 4 it makes room for 4
+# ret:  the record
+pub fun rec_new(l: *Local, room: u32) *Rec {
+    var cap: u32 = room;
+    if (cap < 4) { cap = 4; }
+    val r: *Rec = heap.alloc(l, F.K_REC, $size_of(Rec))::*Rec;
+    r.table = table_new(l, cap);
+    ret r;
+}
+
+# a hash of 64 bits
+fun mix(bits: u64) u32 {
+    ret (((bits ^ (bits >> 32)) * 0x9E3779B97F4A7C15) >> 32)::u32;
+}
+
+# the hash of a key. two values that are the same key have the same hash
+#[inline("always")]
+fun hash(k: Value) u32 {
+    if (V.is(k, F.K_STR)) { ret str_hash(V.head(k)::*F.Str); }
+    # the two zeros are one key
+    if (V.is_num(k) && V.as_num(k) == 0.0) { ret 0; }
+    ret mix(k);
+}
+
+# whether two values are the same key, which is also whether == holds
+# ---
+# a:   one value
+# b:   the other
+# ret: 1 when they are: two numbers that are equal, two texts that hold the
+#      same bytes, or one and the same value
+pub fun same(a: Value, b: Value) bool {
+    if (V.is_num(a) && V.is_num(b))           { ret V.as_num(a) == V.as_num(b); }
+    if (a == b)                               { ret 1; }
+    if (V.is(a, F.K_STR) && V.is(b, F.K_STR)) { ret str_eq(V.head(a)::*F.Str, V.head(b)::*F.Str); }
+    ret 0;
+}
+
+# the entry for a key, or nil
+fun find(t: *Table, key: Value) *Entry {
+    val ix: *u32   = index(t);
+    val es: *Entry = entries(t);
+    var at: u32    = hash(key) & t.mask;
+    var n:  u32    = 0;
+    for (n <= t.mask) {
+        val i: u32 = ix[at];
+        if (i == 0) { ret nil; }
+        # most keys are found as the very text they were set with
+        if (i <= t.cap && (es[i - 1].key == key || same(es[i - 1].key, key))) { ret ?es[i - 1]; }
+        at = (at + 1) & t.mask;
+        n  = n + 1;
+    }
+    ret nil;
+}
+
+# what a record holds under a key
+# ---
+# r:   the record
+# key: the key
+# ret: the value, nil when the record has no such key
+pub fun rec_get(r: *Rec, key: Value) Value {
+    val e: *Entry = find(r.table, key);
+    if (e == nil) { ret V.NIL; }
+    ret e.value;
+}
+
+# add an entry to a table that has room, for a key it does not hold
+fun add(t: *Table, key: Value, v: Value) {
+    val ix: *u32 = index(t);
+    var at: u32  = hash(key) & t.mask;
+    for (ix[at] != 0) { at = (at + 1) & t.mask; }
+    entries(t)[t.used] = Entry{key: key, value: v};
+    ix[at]             = t.used + 1;
+    t.used             = t.used + 1;
+}
+
+# give a key that is there already a new value. gives 0 when it is not there
+# ---
+# r:   the record
+# key: the key
+# v:   its new value
+# ret: 1 when the key was there, 0 when it was not and nothing changed
+pub fun rec_put(r: *Rec, key: Value, v: Value) bool {
+    val e: *Entry = find(r.table, key);
+    if (e == nil) { ret 0; }
+    e.value = v;
+    ret 1;
+}
+
+# set a key. nil takes the key out, which leaves its place in the order behind
+# ---
+# l:   the calling thread's own free cells, for a bigger table
+# r:   the record
+# key: the key
+# v:   its value, or nil to take the key out
+pub fun rec_set(l: *Local, r: *Rec, key: Value, v: Value) {
+    if (rec_put(r, key, v) || v == V.NIL) { ret; }
+    var e:    *Entry = nil;
+    var free: i64    = 0;
+    for (!atomic.cas(?r.guard, ?free, 1)) {
+        free = 0;
+        atomic.spin_hint();
+    }
+    var t: *Table = r.table;
+    e = find(t, key);
+    if (e != nil) { e.value = v; }
+    or {
+        if (t.used == t.cap) {
+            # a full table is copied without the entries that were taken out
+            val old:  *Entry = entries(t);
+            var live: u32    = 0;
+            var i:    u32    = 0;
+            for (i < t.used) {
+                if (old[i].value != V.NIL) { live = live + 1; }
+                i = i + 1;
+            }
+            val more: *Table = table_new(l, live * 2 + 4);
+            i = 0;
+            for (i < t.used) {
+                if (old[i].value != V.NIL) { add(more, old[i].key, old[i].value); }
+                i = i + 1;
+            }
+            r.table = more;
+            t       = more;
+        }
+        add(t, key, v);
+    }
+    atomic.store(?r.guard, 0);
+}
+
+# the next entry of a record at or after a place, or nil. place moves past it
+# ---
+# r:     the record
+# place: where to look from, 0 for the first entry. it is moved past the
+#        entry that is given
+# ret:   the entry, nil when there are no more
+pub fun rec_next(r: *Rec, place: *u64) *Entry {
+    val t:  *Table = r.table;
+    val es: *Entry = entries(t);
+    for (@place < t.used::u64 && @place < t.cap::u64) {
+        val e: *Entry = ?es[@place];
+        @place = @place + 1;
+        if (e.value != V.NIL) { ret e; }
+    }
+    ret nil;
+}

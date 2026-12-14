@@ -1,0 +1,7 @@
+# files on disk
+
+# the whole of a file as text. fails when it cannot be read
+fun read(path: str) str
+
+# replace a file with this text. fails when it cannot be written
+fun write(path: str, text: str)

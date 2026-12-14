@@ -1,0 +1,6 @@
+use lib.shapes
+
+# a ball twice the size
+fun double(b: shapes.ball) shapes.ball do
+    ret shapes.make(b.radius * 2)
+end

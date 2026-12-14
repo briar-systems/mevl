@@ -1,0 +1,240 @@
+# put a small function's own code in place of a call to it. a function is small
+# when all it does is give one value back. the call becomes an INLINE node: the
+# function's parameters as fresh variables, and a copy of its value that reads them
+use mevl.core.list;
+use mevl.core.list.List;
+use mevl.core.mem;
+use mevl.front.program.Program;
+use N: mevl.front.tree;
+use mevl.front.tree.Node;
+use std.types.bool.bool;
+
+val MOST: i32 = 24;  # the most nodes a function's value may have and still take a call's place
+
+# how far the work on a function has come
+val NEW:   u8 = 0;
+val BEGUN: u8 = 1;
+val DONE:  u8 = 2;
+
+# a declaration of the called function, and the fresh one that stands in for it
+# ---
+# old:   the declaration in the called function
+# fresh: its copy, which the code put in place of the call reads instead
+rec Pair {
+    old:   *Node;
+    fresh: *Node;
+}
+
+# what the inlining of a program carries from call to call
+# ---
+# p:     the program being worked on
+# state: for each function by slot, how far its own calls have been seen to:
+#        NEW, BEGUN or DONE
+# pairs: the declarations of the call being replaced, each with its fresh one
+rec Inliner {
+    p:     *Program;
+    state: *u8;
+    pairs: List[Pair];
+}
+
+# the value a function gives back, when that is all it does
+fun value(d: *Node) *Node {
+    if (d.b == nil || d.b.list == nil || d.b.list.next != nil || d.b.list.kind != N.RET) { ret nil; }
+    ret d.b.list.a;
+}
+
+# count a value's nodes down from what is left. gives 0 when it has too many,
+# or holds what cannot be copied: code with statements of its own
+fun small(n: *Node, left: *i32) bool {
+    if (n == nil)                                              { ret 1; }
+    if (n.kind == N.FUN || n.kind == N.TRY || n.kind == N.RUN) { ret 0; }
+    @left = @left - 1;
+    if (@left < 0)                                                   { ret 0; }
+    if (!small(n.a, left) || !small(n.b, left) || !small(n.c, left)) { ret 0; }
+    var child: *Node = n.list;
+    for (child != nil) {
+        if (!small(child, left)) { ret 0; }
+        child = child.next;
+    }
+    ret 1;
+}
+
+# a fresh copy of a declaration, paired with it from here on
+fun fresh(in: *Inliner, old: *Node) *Node {
+    val made: *Node = mem.make[Node](in.p.a, 1);
+    @made     = @old;
+    made.next = nil;
+    list.push[Pair](?in.pairs, Pair{old: old, fresh: made});
+    ret made;
+}
+
+# whether a node is a literal: a number, a text, true, false or nil
+fun literal(n: *Node) bool {
+    ret n.kind == N.NUM || n.kind == N.STR || n.kind == N.BOOL || n.kind == N.NIL;
+}
+
+# whether a fresh variable only ever holds the literal it was given, so that a
+# read of it can be the literal itself
+fun fixed(v: *Node) bool {
+    ret literal(v.b) && v.c == nil;
+}
+
+# a copy of a value in which every read of a paired declaration reads its fresh one
+fun copy(in: *Inliner, n: *Node) *Node {
+    if (n == nil) { ret nil; }
+    val made: *Node = mem.make[Node](in.p.a, 1);
+    @made     = @n;
+    made.next = nil;
+    var i: u64 = 0;
+    for (i < in.pairs.len) {
+        val pair: *Pair = ?in.pairs.items[i];
+        if (pair.old == n.decl && (n.kind == N.NAME || n.kind == N.THIS)) {
+            if (fixed(pair.fresh)) {
+                @made     = @pair.fresh.b;
+                made.next = nil;
+                made.type = n.type;
+            }
+            or { made.decl = pair.fresh; }
+            ret made;
+        }
+        i = i + 1;
+    }
+    made.list = nil;
+    var tail:  *Node = nil;
+    var child: *Node = n.list;
+    if (n.kind == N.INLINE) {
+        # its variables are declarations of its own, read by the value that follows
+        for (child != nil) {
+            N.append(made, ?tail, fresh(in, child));
+            child = child.next;
+        }
+        var v: *Node = made.list;
+        for (v != nil) {
+            v.b = copy(in, v.b);
+            v.c = copy(in, v.c);
+            v   = v.next;
+        }
+    }
+    or {
+        for (child != nil) {
+            N.append(made, ?tail, copy(in, child));
+            child = child.next;
+        }
+        made.b = copy(in, n.b);
+        made.c = copy(in, n.c);
+    }
+    made.a = copy(in, n.a);
+    ret made;
+}
+
+# turn a call of a known function into an INLINE node, when the function is small
+fun call(in: *Inliner, n: *Node) {
+    val d: *Node = n.decl;
+    if (d == nil || d.kind != N.FUN || N.has(d, N.NATIVE) || n.op != N.B_NONE) { ret; }
+    # the function's own calls come first. one still at work is calling itself
+    function(in, d);
+    val gives: *Node = value(d);
+    var left:  i32   = MOST;
+    if (in.state[d.slot] != DONE || gives == nil || !small(gives, ?left)) { ret; }
+    in.pairs.len = 0;
+    var given: *Node = n.list;
+    var first: *Node = nil;
+    var tail:  *Node = nil;
+    var q:     *Node = d.list;
+    for (q != nil) {
+        val v: *Node = fresh(in, q);
+        v.kind  = N.VAR;
+        v.flags = 0;
+        v.home  = N.HOME_LOCAL;
+        v.line  = n.line;
+        v.c     = nil;
+        # a member is given what it was called on first. what is left out is nil
+        if (q == d.list && N.has(d, N.METHOD)) { v.b = n.a.a; }
+        or (given != nil) {
+            v.b      = given;
+            given    = given.next;
+            v.b.next = nil;
+        }
+        or                { v.b = N.node(in.p.a, N.NIL, n.start, n.end, n.line); }
+        if (first == nil) { first = v; }
+        or                { tail.next = v; }
+        tail = v;
+        q    = q.next;
+    }
+    # each gets its default as written: until its turn to be copied it must not pass for fixed
+    q = d.list;
+    var v: *Node = first;
+    for (q != nil) {
+        v.c = q.b;
+        q   = q.next;
+        v   = v.next;
+    }
+    # a default reads the parameters before it, so it is copied once all are paired
+    v = first;
+    for (v != nil) {
+        v.c = copy(in, v.c);
+        v   = v.next;
+    }
+    n.kind = N.INLINE;
+    n.op   = 0;
+    n.a    = copy(in, gives);
+    n.b    = nil;
+    n.c    = nil;
+    # what is fixed is read as its literal, and needs no variable
+    n.list = nil;
+    tail   = nil;
+    v      = first;
+    for (v != nil) {
+        val next: *Node = v.next;
+        v.next = nil;
+        if (!fixed(v)) { N.append(n, ?tail, v); }
+        v = next;
+    }
+}
+
+# see to every call under a node of the function root, the inner ones first
+fun node(in: *Inliner, root: *Node, n: *Node) {
+    if (n == nil || (n.kind == N.FUN && n != root)) { ret; }
+    # a task is started by a call, which stays one
+    if (n.kind == N.RUN) {
+        node(in, root, n.a.a);
+        var arg: *Node = n.a.list;
+        for (arg != nil) {
+            node(in, root, arg);
+            arg = arg.next;
+        }
+        ret;
+    }
+    node(in, root, n.a);
+    node(in, root, n.b);
+    # a function's c is the run of what it captures, which is no code
+    if (n.kind != N.FUN) { node(in, root, n.c); }
+    var child: *Node = n.list;
+    for (child != nil) {
+        node(in, root, child);
+        child = child.next;
+    }
+    if (n.kind == N.CALL) { call(in, n); }
+}
+
+# see to a function's own calls, the first time it is asked for
+fun function(in: *Inliner, f: *Node) {
+    if (in.state[f.slot] != NEW) { ret; }
+    in.state[f.slot] = BEGUN;
+    node(in, f, f);
+    in.state[f.slot] = DONE;
+}
+
+# put the code of every small function in place of the calls to it
+# ---
+# p: the checked program, changed in place
+pub fun inline(p: *Program) {
+    var in: Inliner = Inliner{p: p, state: mem.make[u8](p.a, p.funs.len + 1), pairs: list.init[Pair](p.a)};
+    var i:  u64     = 0;
+    for (i < p.funs.len) {
+        function(?in, p.funs.items[i]);
+        i = i + 1;
+    }
+    mem.free[u8](p.a, in.state, p.funs.len + 1);
+    list.dnit[Pair](?in.pairs);
+}

@@ -1,0 +1,42 @@
+# the script of a small game. the host that embeds it calls start once and
+# update every frame, and supplies the two functions below
+use std.math
+
+# put a thing on screen, and give back the number the host knows it by
+fun spawn(kind: str, x: num, y: num) num
+
+# write a line to the host's log
+fun log(line: str)
+
+def config as {
+    title:  str = "untitled"
+    width:  num = 320
+    height: num = 200
+}
+
+def ball as {
+    id:    num
+    x:     num
+    y:     num
+    speed: num = 60
+}
+
+var SETTINGS: config = config{ title: "pong", width: 640 }
+var balls:    []ball = []
+
+fun start() do
+    for i in 1..3 do
+        var b: ball = ball{ x: SETTINGS.width / 2, y: i * 50 }
+        b.id = spawn("ball", b.x, b.y)
+        balls.push(b)
+    end
+    log("{SETTINGS.title} started with {balls.len} balls")
+end
+
+# move every ball, and give back how far the first has come
+fun update(dt: num) num do
+    for b in balls do
+        b.x = math.min(b.x + b.speed * dt, SETTINGS.width)
+    end
+    ret balls[1].x
+end

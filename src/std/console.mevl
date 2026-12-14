@@ -1,0 +1,13 @@
+# reading and writing at the keyboard
+
+# show a value and end the line
+fun print(value: any)
+
+# show a value and stay on the line
+fun write(value: any)
+
+# show a value where problems are reported, and end the line
+fun error(value: any)
+
+# one line the person typed, or nil when there is no more to read
+fun read() str

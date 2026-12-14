@@ -1,0 +1,22 @@
+use std.console
+
+def vec as {
+    x: num = 0
+    y: num = 0
+}
+
+fun vec.step(dx: num, dy: num) do
+    this.x = this.x + dx
+    this.y = this.y + dy
+end
+
+fun work() num do
+    var v: vec = vec{}
+    for i in 1..20000000 do
+        v.step(1, 2)
+        v.x = v.x - v.y * 0.25
+    end
+    ret v.x + v.y
+end
+
+console.print(work())

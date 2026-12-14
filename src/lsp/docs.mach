@@ -1,0 +1,239 @@
+# the files an editor has open, and the two ways it names a place in one: a
+# uri for the file, and a line with a count of utf-16 units for the spot
+use A: std.allocator;
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.list;
+use mevl.core.list.List;
+use mevl.core.mem;
+use mevl.core.view;
+use std.memory;
+use std.types.bool.bool;
+use std.types.string.str;
+use std.types.view.View;
+
+# one file an editor has open. its three views are copies the Docs owns
+# ---
+# uri:  the name the editor gives the file
+# file: the uri as the name of a file
+# text: the file's whole text as the editor has it
+pub rec Doc {
+    uri:  View;
+    file: View;
+    text: View;
+}
+
+# the files an editor has open
+# ---
+# a:     allocator that holds the list and each file's uri, name and text
+# items: the open files, in no order that is kept
+pub rec Docs {
+    a:     *A.Allocator;
+    items: List[Doc];
+}
+
+# a set of open files with none in it
+# ---
+# a:   allocator that holds the list and each file's uri, name and text
+# ret: the empty set
+pub fun init(a: *A.Allocator) Docs {
+    ret Docs{a: a, items: list.init[Doc](a)};
+}
+
+# a copy of a view that the allocator holds, with a zero byte after it
+fun kept(a: *A.Allocator, v: View) View {
+    val data: *u8 = mem.make[u8](a, v.len + 1);
+    memory.raw_copy(data, v.data, v.len);
+    ret View{data: data, len: v.len};
+}
+
+# free a view that kept made
+fun drop(a: *A.Allocator, v: View) {
+    mem.free[u8](a, v.data, v.len + 1);
+}
+
+# the open file with a uri
+# ---
+# d:   the open files
+# uri: the name the editor gives the file
+# ret: the file, good until the next put or close, or nil when it is not open
+pub fun find(d: *Docs, uri: View) *Doc {
+    var i: u64 = 0;
+    for (i < d.items.len) {
+        if (view.eq(d.items.items[i].uri, uri)) { ret ?d.items.items[i]; }
+        i = i + 1;
+    }
+    ret nil;
+}
+
+# the open file with a file name
+# ---
+# d:    the open files
+# file: the name of the file, as file_of gives it for a uri
+# ret:  the file, good until the next put or close, or nil when it is not open
+pub fun by_file(d: *Docs, file: View) *Doc {
+    var i: u64 = 0;
+    for (i < d.items.len) {
+        if (view.eq(d.items.items[i].file, file)) { ret ?d.items.items[i]; }
+        i = i + 1;
+    }
+    ret nil;
+}
+
+# take the text of a file the editor opened or changed
+# ---
+# d:    the open files
+# uri:  the name the editor gives the file
+# text: the file's whole text now, which is copied
+# ret:  the file, which is opened when it was not
+pub fun put(d: *Docs, uri: View, text: View) *Doc {
+    var doc: *Doc = find(d, uri);
+    if (doc != nil) { drop(d.a, doc.text); }
+    or {
+        var name: Buf = buf.init(d.a);
+        file_of(?name, uri);
+        list.push[Doc](?d.items, Doc{uri: kept(d.a, uri), file: kept(d.a, buf.view_of(?name))});
+        buf.dnit(?name);
+        doc = ?d.items.items[d.items.len - 1];
+    }
+    doc.text = kept(d.a, text);
+    ret doc;
+}
+
+# forget a file the editor closed, and free what was kept of it
+# ---
+# d:   the open files
+# uri: the name the editor gives the file. one that is not open does nothing
+pub fun close(d: *Docs, uri: View) {
+    val doc: *Doc = find(d, uri);
+    if (doc == nil) { ret; }
+    drop(d.a, doc.uri);
+    drop(d.a, doc.file);
+    drop(d.a, doc.text);
+    @doc        = d.items.items[d.items.len - 1];
+    d.items.len = d.items.len - 1;
+}
+
+# the value of a hex digit, or 0 for a byte that is not one
+fun digit(c: u8) u8 {
+    if (c >= '0' && c <= '9') { ret c - '0'; }
+    if (c >= 'a' && c <= 'f') { ret c - 'a' + 10; }
+    if (c >= 'A' && c <= 'F') { ret c - 'A' + 10; }
+    ret 0;
+}
+
+# the file a uri names: what follows file://, with each %xx back as its byte.
+# a windows drive comes as /c:/, and loses the slash before it
+# ---
+# b:   buffer the file's name is added to
+# uri: the uri, with file:// before it or not
+pub fun file_of(b: *Buf, uri: View) {
+    val from: u64 = b.len;
+    var i:    u64 = 0;
+    if (uri.len >= 7 && view.is(View{data: uri.data, len: 7}, "file://")) { i = 7; }
+    for (i < uri.len) {
+        if (b.len == from + 3 && b.items[from] == '/' && b.items[from + 2] == ':') {
+            b.items[from]     = b.items[from + 1];
+            b.items[from + 1] = ':';
+            b.len             = from + 2;
+        }
+        if (uri.data[i] == '%' && i + 2 < uri.len) {
+            buf.byte(b, digit(uri.data[i + 1]) * 16 + digit(uri.data[i + 2]));
+            i = i + 2;
+        }
+        or { buf.byte(b, uri.data[i]); }
+        i = i + 1;
+    }
+}
+
+# the uri of a file: file:// and its name, with each byte a uri does not
+# hold as it is written as %XX
+# ---
+# b:    buffer the uri is added to
+# file: the file's name. one that does not start with / is given one
+pub fun uri_of(b: *Buf, file: View) {
+    val HEX: str = "0123456789ABCDEF";
+    buf.text(b, "file://");
+    if (file.len > 0 && file.data[0] != '/') { buf.byte(b, '/'); }
+    var i: u64 = 0;
+    for (i < file.len) {
+        val c:     u8   = file.data[i];
+        val plain: bool = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '.' || c == '-' || c == '_' || c == '~' || c == ':';
+        if (plain) { buf.byte(b, c); }
+        or {
+            buf.byte(b, '%');
+            buf.byte(b, HEX[c >> 4]);
+            buf.byte(b, HEX[c & 15]);
+        }
+        i = i + 1;
+    }
+}
+
+# how many utf-16 units the character that starts with a byte takes. the
+# bytes that carry a character on take none
+fun units(c: u8) u32 {
+    if ((c & 0xC0) == 0x80) { ret 0; }
+    if (c >= 0xF0)          { ret 2; }
+    ret 1;
+}
+
+# the byte a line and a count of units into it name
+# ---
+# text:      the file's whole text
+# line:      the line, counted from 0
+# character: how many utf-16 units into the line
+# ret:       byte offset into text. a count past the end of the line gives
+#            the end of the line, and a line past the last the end of the text
+pub fun offset(text: View, line: u32, character: u32) u32 {
+    var i: u64 = 0;
+    for (line > 0 && i < text.len) {
+        if (text.data[i] == '\n') { line = line - 1; }
+        i = i + 1;
+    }
+    var seen: u32 = 0;
+    for (i < text.len && text.data[i] != '\n') {
+        val step: u32 = units(text.data[i]);
+        if (seen + step > character) { brk; }
+        seen = seen + step;
+        i    = i + 1;
+    }
+    ret i::u32;
+}
+
+# write the line and count of units a byte is at
+# ---
+# b:    buffer the position is added to, as json
+# text: the file's whole text
+# at:   byte offset into text
+pub fun position(b: *Buf, text: View, at: u32) {
+    var line:  u64 = 0;
+    var count: u64 = 0;
+    var i:     u64 = 0;
+    for (i < at::u64 && i < text.len) {
+        if (text.data[i] == '\n') {
+            line  = line + 1;
+            count = 0;
+        }
+        or { count = count + units(text.data[i])::u64; }
+        i = i + 1;
+    }
+    buf.text(b, "{\"line\":");
+    buf.uint(b, line);
+    buf.text(b, ",\"character\":");
+    buf.uint(b, count);
+    buf.byte(b, '}');
+}
+
+# write the positions a run of bytes starts and ends at
+# ---
+# b:     buffer the range is added to, as json
+# text:  the file's whole text
+# start: byte offset of the run's first byte
+# end:   byte offset just past its last
+pub fun range(b: *Buf, text: View, start: u32, end: u32) {
+    buf.text(b, "{\"start\":");
+    position(b, text, start);
+    buf.text(b, ",\"end\":");
+    position(b, text, end);
+    buf.byte(b, '}');
+}

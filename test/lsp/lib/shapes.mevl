@@ -1,0 +1,15 @@
+# a round thing
+def ball as {
+    radius: num = 1
+    label:  str = "ball"
+}
+
+# the room a ball takes up
+fun ball.area() num do
+    ret 3 * this.radius * this.radius
+end
+
+# a ball of a size
+fun make(radius: num) ball do
+    ret ball{ radius: radius }
+end

@@ -1,0 +1,162 @@
+# the collector, which marks everything that can be reached from the vm's roots
+# and then has the heap sweep the rest. it runs only while no task does
+use F: mevl.image.format;
+use mevl.vm.fail;
+use mevl.vm.heap;
+use mevl.vm.heap.Heap;
+use O: mevl.vm.object;
+use S: mevl.vm.state;
+use mevl.vm.state.Chan;
+use mevl.vm.state.Task;
+use mevl.vm.state.Vm;
+use mevl.vm.sync;
+use V: mevl.vm.value;
+use mevl.vm.value.Value;
+
+# mark the object a value points at, when it points at one
+fun value(h: *Heap, v: Value) {
+    if (V.is_obj(v)) { heap.mark(h, V.head(v)::ptr); }
+}
+
+# mark what count values point at
+fun values(h: *Heap, v: *Value, count: u64) {
+    var i: u64 = 0;
+    for (i < count) {
+        value(h, v[i]);
+        i = i + 1;
+    }
+}
+
+# mark a line of tasks, linked through next
+fun line(h: *Heap, first: *Task) {
+    var t: *Task = first;
+    for (t != nil) {
+        heap.mark(h, t::ptr);
+        t = t.next;
+    }
+}
+
+# mark what a task points at, and clear its registers past the running frame
+fun task(vm: *Vm, t: *Task) {
+    val h: *Heap = ?vm.heap;
+    if (t.stack != nil) {
+        # registers past the running frame's are cleared, so no stale pointer waits there
+        val top: *S.Frame = ?t.frames[t.depth];
+        var end: u32      = top.base + vm.protos[top.fn.head.aux].nregs;
+        if (end > t.nstack) { end = t.nstack; }
+        values(h, t.stack, end::u64);
+        var i: u32 = end;
+        for (i < t.nstack) {
+            t.stack[i] = 0;
+            i          = i + 1;
+        }
+        i = 0;
+        for (i <= t.depth) {
+            heap.mark(h, t.frames[i].fn::ptr);
+            i = i + 1;
+        }
+        i = 0;
+        for (i < t.open) {
+            value(h, t.handlers[i].key);
+            i = i + 1;
+        }
+    }
+    value(h, t.result);
+    value(h, t.thrown);
+    value(h, t.on);
+    line(h, t.waiters);
+}
+
+# mark what one object points at
+fun trace(vm: *Vm, o: *F.Head) {
+    val h: *Heap = ?vm.heap;
+    val k: u8    = o.kind;
+    if (k == F.K_FN)     { values(h, O.cells(o::*F.Fn), (o::*F.Fn).ncells); }
+    or (k == F.K_CELL)   { value(h, (o::*O.Cell).value); }
+    or (k == F.K_STRICT) { values(h, O.fields(o::*O.Strict), o.spare::u64); }
+    or (k == F.K_ARRAY) {
+        val a:  *O.Array = o::*O.Array;
+        val it: *O.Items = a.items;
+        var n:  u64      = a.len;
+        if (n > it.cap) { n = it.cap; }
+        heap.mark(h, it::ptr);
+        values(h, O.values(it), n);
+    }
+    or (k == F.K_REC) {
+        val t: *O.Table = (o::*O.Rec).table;
+        val e: *O.Entry = O.entries(t);
+        heap.mark(h, t::ptr);
+        var i: u32 = 0;
+        for (i < t.used) {
+            value(h, e[i].key);
+            value(h, e[i].value);
+            i = i + 1;
+        }
+    }
+    or (k == F.K_CHAN) {
+        val c:  *Chan    = o::*Chan;
+        val it: *O.Items = c.items;
+        heap.mark(h, it::ptr);
+        var i: u64 = 0;
+        for (i < c.count) {
+            value(h, O.values(it)[(c.first + i) % it.cap]);
+            i = i + 1;
+        }
+        line(h, c.waiters);
+    }
+    or (k == F.K_TASK) { task(vm, o::*Task); }
+}
+
+# the heap's call for each object a sweep frees, with the vm as ctx. a task
+# gives back the memory it ran in
+fun finalize(ctx: ptr, o: *F.Head) {
+    if (o.kind == F.K_TASK) { sync.retire(ctx::*Vm, o::*Task); }
+}
+
+# run a collection: mark what the vm's roots reach, tell the host of the failed
+# tasks nothing reaches, and sweep the rest. the caller holds the vm's lock, and
+# no worker is running a task
+# ---
+# vm: the vm whose heap is collected
+pub fun collect(vm: *Vm) {
+    val h: *Heap = ?vm.heap;
+    var i: u64   = 0;
+    for (i < vm.nworkers::u64) {
+        var c: u64 = 0;
+        for (c < 16) {
+            vm.workers[i].local.free[c] = nil;
+            c                           = c + 1;
+        }
+        # a worker away in a native still has its task
+        heap.mark(h, vm.workers[i].task::ptr);
+        i = i + 1;
+    }
+    if (vm.globals != nil) { values(h, vm.globals, vm.image.head.globals::u64); }
+    line(h, vm.first);
+    line(h, vm.sleepers);
+    heap.mark(h, vm.main::ptr);
+    i = 0;
+    for (i < vm.locks.len) {
+        value(h, vm.locks.items[i].key);
+        heap.mark(h, vm.locks.items[i].owner::ptr);
+        line(h, vm.locks.items[i].waiters);
+        i = i + 1;
+    }
+    values(h, vm.held.items, vm.held.len);
+    value(h, vm.failure);
+    value(h, vm.result);
+    for (h.marks.len > 0) {
+        h.marks.len = h.marks.len - 1;
+        trace(vm, h.marks.items[h.marks.len]);
+    }
+    # a failed task that nothing reaches is told of now, while its failure is still whole
+    fail.disclose(vm, 1);
+    heap.sweep(h, vm::ptr, finalize);
+}
+
+# free every object, at the vm's end
+# ---
+# vm: the vm whose heap is emptied
+pub fun dnit(vm: *Vm) {
+    heap.dnit(?vm.heap, vm::ptr, finalize);
+}

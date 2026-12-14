@@ -1,0 +1,51 @@
+# an allocator several threads can use at once: it passes each request on to
+# another allocator, one at a time
+use A: std.allocator;
+use std.sync.mutex;
+use std.types.option.opt;
+use std.types.size.usize;
+
+# an allocator that passes its requests on to another, under a lock
+# ---
+# a:     the allocator to hand out, whose requests come here
+# inner: the allocator the requests are passed on to
+# lock:  held for the length of each request
+pub rec Shared {
+    a:     A.Allocator;
+    inner: *A.Allocator;
+    lock:  mutex.Mutex;
+}
+
+# set a Shared up over another allocator
+# ---
+# s:     the Shared to set up. s.a points back at it, so it must stay where it is
+# inner: allocator the requests are passed on to, which must outlive s
+pub fun init(s: *Shared, inner: *A.Allocator) {
+    s.inner = inner;
+    s.lock  = mutex.make();
+    s.a     = A.Allocator{ctx: s::ptr, fn_allocate: allocate, fn_reallocate: reallocate, fn_deallocate: deallocate, retains: inner.retains};
+}
+
+fun allocate(ctx: ptr, size: usize, align: usize) opt[ptr] {
+    val s: *Shared = ctx::*Shared;
+    mutex.lock(?s.lock);
+    val got: opt[ptr] = s.inner.fn_allocate(s.inner.ctx, size, align);
+    mutex.unlock(?s.lock);
+    ret got;
+}
+
+fun reallocate(ctx: ptr, p: ptr, old: usize, new: usize, align: usize) opt[ptr] {
+    val s: *Shared = ctx::*Shared;
+    mutex.lock(?s.lock);
+    val got: opt[ptr] = s.inner.fn_reallocate(s.inner.ctx, p, old, new, align);
+    mutex.unlock(?s.lock);
+    ret got;
+}
+
+fun deallocate(ctx: ptr, p: ptr, size: usize, align: usize) i64 {
+    val s: *Shared = ctx::*Shared;
+    mutex.lock(?s.lock);
+    val code: i64 = s.inner.fn_deallocate(s.inner.ctx, p, size, align);
+    mutex.unlock(?s.lock);
+    ret code;
+}

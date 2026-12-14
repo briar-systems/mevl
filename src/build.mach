@@ -1,0 +1,211 @@
+# source to a checked program. the one place the pipeline is put together
+use A: std.allocator;
+use mevl.back.emit;
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.list;
+use mevl.core.list.List;
+use mevl.core.view;
+use checker: mevl.front.check;
+use D:       mevl.front.diag;
+use mevl.front.diag.Diags;
+use P: mevl.front.program;
+use mevl.front.program.Program;
+use mevl.front.program.Resolver;
+use mevl.front.program.Source;
+use mevl.opt.passes;
+use mevl.std.sources;
+use mevl.tool.report;
+use std.collections.vector.Vector;
+use fs: std.filesystem;
+use std.io.error.Error;
+use std.types.bool.bool;
+use std.types.result.res;
+use std.types.string.str;
+use std.types.view.View;
+
+# where the files of a program are found
+# ---
+# a:    what the program, the file names and the text read from disk are allocated from
+# root: the directory use paths start from
+# open: asked for a file by name before the disk is, when set: an editor's unsaved text
+pub rec Files {
+    a:    *A.Allocator;
+    root: View;
+    open: Resolver;
+}
+
+# the name of the file a use path means, under the folder paths start from
+# ---
+# b:    where the name is added
+# root: the folder use paths start from
+# path: the use path, its parts joined by dots
+pub fun name_of(b: *Buf, root: View, path: View) {
+    buf.add(b, root);
+    buf.byte(b, '/');
+    var i: u64 = 0;
+    for (i < path.len) {
+        if (path.data[i] == '.') { buf.byte(b, '/'); }
+        or                       { buf.byte(b, path.data[i]); }
+        i = i + 1;
+    }
+    buf.text(b, ".mevl");
+}
+
+# find the source a use path means: std first, then a file under root. ctx is a Files
+fun find(ctx: ptr, path: View, out: *Source) bool {
+    val f: *Files = ctx::*Files;
+    if (sources.find(path, out)) { ret 1; }
+    var name: Buf = buf.init(f.a);
+    name_of(?name, f.root, path);
+    if (f.open.find != nil && f.open.find(f.open.ctx, buf.view_of(?name), out)) { ret 1; }
+    ret read(f.a, buf.view_of(?name), out);
+}
+
+# read a file from disk into a source
+# ---
+# a:    what the file's text is allocated from
+# file: the file's name, which the source keeps as it is given
+# out:  the source to fill. left as it was when the file cannot be read
+# ret:  1 when the file was read, 0 when it could not be
+pub fun read(a: *A.Allocator, file: View, out: *Source) bool {
+    var name: Buf = buf.init(a);
+    buf.add(?name, file);
+    buf.byte(?name, 0);
+    val got: res[Vector[u8], fs.FsError] = fs.read_bytes(a, name.items);
+    if (sel got.err) { ret 0; }
+    out.file = file;
+    out.text = View{data: got.ok.data, len: got.ok.len};
+    ret 1;
+}
+
+# whether a name on disk is a folder
+fun folder(name: str) bool {
+    val is: res[bool, Error] = fs.is_dir(name);
+    if (sel is.err) { ret 0; }
+    ret is.ok;
+}
+
+val DEEPEST: u32 = 16;  # how far down a folder is looked into for files
+
+# every mevl file in a folder and the folders in it. what is hidden is skipped,
+# and so are a mach project's dep and out
+# ---
+# a:     what the file names are allocated from
+# dir:   the folder to look in
+# depth: how many levels down dir already is: 0 for the folder to start from.
+#        folders more than DEEPEST levels down are not looked into
+# out:   the list the file names are added to, each with dir in front
+pub fun under(a: *A.Allocator, dir: View, depth: u32, out: *List[View]) {
+    var name: Buf = buf.init(a);
+    buf.add(?name, dir);
+    buf.byte(?name, 0);
+    val listed: res[Vector[fs.Listed], fs.FsError] = fs.read_dir(a, name.items);
+    if (sel listed.err) { ret; }
+    var i: u64 = 0;
+    for (i < listed.ok.len) {
+        var entry: View;
+        if (sel listed.ok.data[i].name) { entry = view.of(listed.ok.data[i].name); }
+        if (entry.len > 0 && entry.data[0] != '.' && !view.is(entry, "dep") && !view.is(entry, "out")) {
+            var path: Buf = buf.init(a);
+            buf.add(?path, dir);
+            buf.byte(?path, '/');
+            buf.add(?path, entry);
+            buf.byte(?path, 0);
+            val file: View = View{data: path.items, len: path.len - 1};
+            if (view.ends(entry, view.of(".mevl")))    { list.push[View](out, file); }
+            or (depth < DEEPEST && folder(path.items)) { under(a, file, depth + 1, out); }
+        }
+        i = i + 1;
+    }
+}
+
+# the directory part of a file name, and the name without directory or ending
+# ---
+# file: the file name to split
+# root: set to the directory part without its last slash, to "." when the name has none, or to the slash when it is all there is
+# stem: set to the name without directory or ending, which lies inside file
+pub fun split(file: View, root: *View, stem: *View) {
+    var slash: u64 = 0;
+    var i:     u64 = 0;
+    for (i < file.len) {
+        if (file.data[i] == '/' || file.data[i] == '\\') { slash = i + 1; }
+        i = i + 1;
+    }
+    @root = view.of(".");
+    if (slash > 1)  { @root = View{data: file.data, len: slash - 1}; }
+    or (slash == 1) { @root = View{data: file.data, len: 1}; }
+    var end: u64 = file.len;
+    i = slash;
+    for (i < file.len) {
+        if (file.data[i] == '.') { end = i; }
+        i = i + 1;
+    }
+    @stem = View{data: ?file.data[slash], len: end - slash};
+}
+
+# load and check a program from its first file's source
+# ---
+# files:  where the files it uses are found
+# path:   the dotted path the first file is used by
+# source: the first file's name and text
+# diags:  where problems are added
+# ret:    the program, given back with or without problems. diags alone tells which
+pub fun check(files: *Files, path: View, source: Source, diags: *Diags) *Program {
+    val p: *Program = P.init(files.a, diags, Resolver{ctx: files::ptr, find: find});
+    P.load(p, path, source);
+    checker.check(p);
+    ret p;
+}
+
+# a program as an image, or nothing when it has problems
+# ---
+# files:  where the files it uses are found
+# path:   the dotted path the first file is used by
+# source: the first file's name and text
+# level:  how much the optimizer does: 0 for nothing, passes.FULL for everything
+# diags:  where problems are added
+# ret:    the image, or an empty View when diags holds any problem
+pub fun compile(files: *Files, path: View, source: Source, level: u8, diags: *Diags) View {
+    val p: *Program = check(files, path, source, diags);
+    if (diags.items.len > 0) { ret View{}; }
+    var code: [$length_of(passes.PASSES)]emit.CodePass;
+    passes.tree(p, level);
+    val image: View = emit.emit(p, ?code[0], passes.code(level, ?code[0]));
+    if (diags.items.len > 0) { ret View{}; }
+    ret image;
+}
+
+# compile the program that starts at a file on disk. everything is allocated
+# from a and stays there
+# ---
+# a:        what the image, the problems and all the work between are allocated from
+# name:     the first file's name on disk
+# level:    how much the optimizer does: 0 for nothing, passes.FULL for everything
+# image:    set to the image, or to an empty View when the program has problems.
+#           not written when the file cannot be read
+# problems: set to the problems as text, empty when there are none
+# ret:      1 when image holds the program, 0 when problems says why not
+pub fun file(a: *A.Allocator, name: View, level: u8, image: *View, problems: *View) bool {
+    var diags:  Diags = D.init(a);
+    var files:  Files = Files{a: a};
+    var stem:   View;
+    var source: Source;
+    var said:   Buf   = buf.init(a);
+    split(name, ?files.root, ?stem);
+    if (!read(a, name, ?source)) {
+        buf.text(?said, "cannot read ");
+        buf.add(?said, name);
+        buf.byte(?said, '\n');
+        @problems = buf.view_of(?said);
+        ret 0;
+    }
+    @image = compile(?files, stem, source, level, ?diags);
+    var i: u64 = 0;
+    for (i < diags.items.len) {
+        report.render(?said, ?diags.items.items[i]);
+        i = i + 1;
+    }
+    @problems = buf.view_of(?said);
+    ret diags.items.len == 0;
+}

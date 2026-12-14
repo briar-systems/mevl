@@ -1,0 +1,479 @@
+# the host's side of mevl, used the way an embedder uses it: test/host is a
+# small program, and each test loads it and works with it from outside
+use A: std.allocator;
+use mevl.core.mem;
+use mevl.core.view;
+use mevl.vm;
+use mevl.vm.native;
+use std.allocator.fixed;
+use std.allocator.heap;
+use std.system.os;
+use std.types.error.err;
+use std.types.string.str;
+use std.types.view.View;
+
+#[testing]
+val MAIN: str = "test/host/main.mevl";
+
+# how many times play was called. the tests that count run one thread
+#[testing]
+var plays: u64 = 0;
+
+# game.play(name, volume): the length of the name times the volume. fails without a name
+#[testing]
+fun play(c: *vm.Call) vm.Value {
+    val name:   View = vm.as_str(vm.arg(c, 0));
+    val volume: f64  = vm.as_num(vm.arg(c, 1));
+    if (vm.is_nil(vm.arg(c, 0))) {
+        # the message is the vm's once fail has it, so this copy can go
+        var why: [18]u8 = "play needs a name\0";
+        ret vm.fail(c, ?why[0]);
+    }
+    # the count is the host's own, reached through the vm
+    val count: *u64 = vm.host(c);
+    @count = @count + 1;
+    ret vm.num(name.len::f64 * volume);
+}
+
+# 1 on the thread a test runs on, and 0 on every other
+#[testing]
+#[thread]
+var hosting: u1;
+# whether a native ran on a thread other than the test's
+#[testing]
+var strayed: u1 = 0;
+
+# game.nap(value): waits 2 ms outside the vm and gives its value back
+#[testing]
+fun nap(c: *vm.Call) vm.Value {
+    val n: f64 = native.num(c, 0);
+    if (!hosting) { strayed = 1; }
+    vm.leave(c);
+    os.sleep(2000000);
+    vm.enter(c);
+    ret vm.num(n);
+}
+
+# game.wrong(): gives a num where its declaration says str
+#[testing]
+fun wrong(c: *vm.Call) vm.Value {
+    ret vm.num(5.0);
+}
+
+# an out or err that drops what it is told
+#[testing]
+fun quiet(ctx: ptr, text: View) {}
+
+# how many failed tasks the vm has told its err of
+#[testing]
+var lost: u64 = 0;
+
+# an err that counts in lost each failed task it is told of
+#[testing]
+fun heard(ctx: ptr, text: View) {
+    if (holds(text, "a task failed")) { lost = lost + 1; }
+}
+
+# the memory a test's vms are made from
+# ---
+# source: where the heap's memory comes from
+# heap:   the heap under a
+# a:      the allocator the vms are given
+#[testing]
+rec Memory {
+    source: heap.Source;
+    heap:   heap.Heap;
+    a:      A.Allocator;
+}
+
+# set a test's memory up, and give its allocator
+#[testing]
+fun memory(m: *Memory) *A.Allocator {
+    heap.native_source(?m.source);
+    val begun: err[A.Error] = heap.init(?m.heap, ?m.source, 0);
+    val made:  err[A.Error] = heap.allocator(?m.a, ?m.heap);
+    ret ?m.a;
+}
+
+# a vm with the test program in it. gives 0 when it did not load
+#[testing]
+fun start(script: *vm.Vm, a: *A.Allocator, threads: u32) u1 {
+    vm.init(script, a, vm.Options{threads: threads, out: quiet, err: heard, ctx: ?plays});
+    vm.native(script, "game.play", play);
+    vm.native(script, "game.nap", nap);
+    vm.native(script, "game.wrong", wrong);
+    ret vm.load_file(script, MAIN);
+}
+
+# whether a text has a part anywhere in it
+#[testing]
+fun holds(text: View, part: str) u1 {
+    val p: View = view.of(part);
+    var i: u64  = 0;
+    for (i + p.len <= text.len) {
+        if (view.eq(View{data: ?text.data[i], len: p.len}, p)) { ret 1; }
+        i = i + 1;
+    }
+    ret 0;
+}
+
+test host__call {
+    var m:      Memory;
+    val a:      *A.Allocator = memory(?m);
+    var script: vm.Vm;
+    if (!start(?script, a, 1)) { ret 1; }
+    var out: vm.Value = vm.NIL;
+    if (!vm.call(?script, vm.get(?script, "main", "add"), ?out, 3.0, 4.0)) { ret 2; }
+    if (vm.as_num(out) != 7.0)                                             { ret 3; }
+    val small: i32 = -2;
+    val big:   u64 = 40;
+    val part:  f32 = 0.5;
+    if (!vm.call(?script, vm.get(?script, "main", "add"), ?out, small, big)) { ret 4; }
+    if (vm.as_num(out) != 38.0)                                              { ret 5; }
+    if (!vm.call(?script, vm.get(?script, "main", "add"), ?out, 1, part))    { ret 6; }
+    if (vm.as_num(out) != 1.5)                                               { ret 7; }
+    val count: u32 = 9;
+    if (!vm.call(?script, vm.get(?script, "main", "add"), ?out, count, vm.num(1.0))) { ret 8; }
+    if (vm.as_num(out) != 10.0)                                                      { ret 9; }
+    if (!vm.call(?script, vm.get(?script, "main", "greet"), ?out, "ada"))            { ret 10; }
+    if (!view.eq(vm.as_str(out), view.of("hello ada")))                              { ret 11; }
+    if (!vm.call(?script, vm.get(?script, "main", "greet"), ?out, view.of("bob")))   { ret 12; }
+    if (!view.eq(vm.as_str(out), view.of("hello bob")))                              { ret 13; }
+    # no values, and nowhere for the result to go
+    if (!vm.call(?script, vm.get(?script, "main", "bump"), nil)) { ret 14; }
+    if (!vm.call(?script, vm.get(?script, "main", "bump"), nil)) { ret 15; }
+    if (vm.as_num(vm.get(?script, "main", "counter")) != 2.0)    { ret 16; }
+    val yes: u1 = 1;
+    if (!vm.call(?script, vm.get(?script, "main", "both"), ?out, yes, "kept"))  { ret 17; }
+    if (!view.eq(vm.as_str(out), view.of("kept")))                              { ret 18; }
+    if (!vm.call(?script, vm.get(?script, "main", "both"), ?out, !yes, "kept")) { ret 19; }
+    if (!vm.is_nil(out))                                                        { ret 20; }
+    # what cannot be called, and values that are not the function's
+    if (vm.call(?script, vm.get(?script, "main", "nothing"), ?out))             { ret 21; }
+    if (vm.call(?script, vm.num(1.0), ?out))                                    { ret 22; }
+    if (vm.call(?script, vm.get(?script, "main", "add"), ?out, "one", 2.0))     { ret 23; }
+    if (!holds(vm.failure(?script), "a num is needed here, and this is a str")) { ret 24; }
+    if (vm.call(?script, vm.get(?script, "main", "add"), ?out, 1.0, 2.0, 3.0))  { ret 25; }
+    # a value left out is nil
+    if (!vm.call(?script, vm.get(?script, "main", "greet"), ?out)) { ret 26; }
+    if (!view.eq(vm.as_str(out), view.of("hello nil")))            { ret 27; }
+    vm.dnit(?script);
+}
+
+test host__failure {
+    var m:      Memory;
+    val a:      *A.Allocator = memory(?m);
+    var script: vm.Vm;
+    if (!start(?script, a, 1)) { ret 1; }
+    var out: vm.Value = vm.NIL;
+    if (vm.call(?script, vm.get(?script, "main", "explode"), ?out)) { ret 2; }
+    if (!holds(vm.failure(?script), "main.mevl:36: boom"))          { ret 3; }
+    if (!holds(vm.failure(?script), "in explode at"))               { ret 4; }
+    val thrown: vm.Value = vm.thrown(?script);
+    if (!view.eq(vm.as_str(vm.at(?script, thrown, "message")), view.of("boom"))) { ret 5; }
+    if (vm.as_num(vm.at(?script, thrown, "line")) != 36.0)                       { ret 6; }
+    # the vm goes on after a failure
+    if (!vm.call(?script, vm.get(?script, "main", "add"), ?out, 1.0, 1.0)) { ret 7; }
+    if (vm.as_num(out) != 2.0)                                             { ret 8; }
+    vm.dnit(?script);
+
+    # a file that is not there, and one that does not compile
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    if (vm.load_file(?script, "test/host/absent.mevl")) { ret 9; }
+    if (vm.failure(?script).len == 0)                   { ret 10; }
+    if (vm.call(?script, vm.NIL, nil))                  { ret 11; }
+    vm.dnit(?script);
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    if (vm.load_file(?script, "test/corpus/mistakes.mevl"))                   { ret 12; }
+    if (!holds(vm.failure(?script), "a num belongs here, and this is a str")) { ret 13; }
+    vm.dnit(?script);
+}
+
+test host__natives {
+    var m:      Memory;
+    val a:      *A.Allocator = memory(?m);
+    var script: vm.Vm;
+    if (!start(?script, a, 1)) { ret 1; }
+    var out: vm.Value = vm.NIL;
+    plays = 0;
+    if (!vm.call(?script, vm.get(?script, "main", "sound"), ?out, "drum")) { ret 2; }
+    if (vm.as_num(out) != 8.0)                                             { ret 3; }
+    # a value the program leaves out takes its default before the host sees it
+    if (!vm.call(?script, vm.get(?script, "main", "quiet"), ?out, "drum")) { ret 4; }
+    if (vm.as_num(out) != 4.0)                                             { ret 5; }
+    if (plays != 2)                                                        { ret 6; }
+    # a native's failure is the program's to catch, and the host's when it does not
+    if (!vm.call(?script, vm.get(?script, "main", "caught"), ?out))       { ret 7; }
+    if (!view.eq(vm.as_str(out), view.of("play needs a name")))           { ret 8; }
+    if (vm.call(?script, vm.get(?script, "main", "sound"), ?out, vm.NIL)) { ret 9; }
+    if (!holds(vm.failure(?script), "play needs a name"))                 { ret 10; }
+    # a native is held to the type its declaration gives
+    if (vm.call(?script, vm.get(?script, "main", "mistyped"), ?out))                                  { ret 11; }
+    if (!holds(vm.failure(?script), "a native function declared to give back a str gave back a num")) { ret 12; }
+    vm.dnit(?script);
+
+    # a program does not load without a native it declares
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    vm.native(?script, "game.play", play);
+    vm.native(?script, "game.nap", nap);
+    if (vm.load_file(?script, MAIN))                                                                     { ret 13; }
+    if (!holds(vm.failure(?script), "this program needs 'game.wrong', which this host does not supply")) { ret 14; }
+    vm.dnit(?script);
+
+    # nor with one the host has taken away. a vm with no program makes no array
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    vm.forbid(?script, "std.file");
+    if (!vm.is_nil(vm.array(?script)))                                { ret 17; }
+    if (vm.load_file(?script, "test/host/needs_file.mevl"))           { ret 15; }
+    if (!holds(vm.failure(?script), "this program needs 'std.file.")) { ret 16; }
+    vm.dnit(?script);
+}
+
+test host__values {
+    var m:      Memory;
+    val a:      *A.Allocator = memory(?m);
+    var script: vm.Vm;
+    if (!start(?script, a, 1))                                                        { ret 1; }
+    if (!vm.is_num(vm.num(1.5)) || vm.as_num(vm.num(1.5)) != 1.5)                     { ret 2; }
+    if (!vm.is_bool(vm.bool(0)) || vm.as_bool(vm.bool(0)) || !vm.as_bool(vm.bool(1))) { ret 3; }
+    if (!vm.is_nil(vm.NIL) || vm.as_bool(vm.NIL) || vm.is_num(vm.NIL))                { ret 4; }
+    if (!vm.as_bool(vm.num(0.0)))                                                     { ret 5; }
+    val text: vm.Value = vm.str(?script, view.of("text"));
+    if (!vm.is_str(text) || vm.len(text) != 4 || vm.as_num(text) != 0.0)                  { ret 6; }
+    if (!vm.equal(text, vm.str(?script, view.of("text"))) || vm.equal(text, vm.num(1.0))) { ret 7; }
+    if (!vm.is_fun(vm.get(?script, "main", "add")) || vm.is_fun(text))                    { ret 8; }
+
+    # top-level names
+    if (!view.eq(vm.as_str(vm.get(?script, "main", "title")), view.of("start"))) { ret 10; }
+    if (!vm.set(?script, "main", "title", vm.str(?script, view.of("next"))))     { ret 11; }
+    if (!view.eq(vm.as_str(vm.get(?script, "main", "title")), view.of("next")))  { ret 12; }
+    if (vm.set(?script, "main", "title", vm.num(1.0)))                           { ret 13; }
+    if (!holds(vm.failure(?script), "the value is not of the variable's type"))  { ret 14; }
+    if (vm.set(?script, "main", "absent", vm.num(1.0)))                          { ret 15; }
+    if (vm.set(?script, "main", "add", vm.num(1.0)))                             { ret 16; }
+    if (!vm.set(?script, "main", "title", vm.NIL))                               { ret 17; }
+    # a name in capitals stays what the program made it
+    if (vm.as_num(vm.get(?script, "main", "LIMIT")) != 3.0 || vm.set(?script, "main", "LIMIT", vm.num(4.0))) { ret 19; }
+    if (!vm.is_nil(vm.get(?script, "main", "absent")) || !vm.is_nil(vm.get(?script, "absent", "title")))     { ret 18; }
+
+    # records
+    val r: vm.Value = vm.record(?script);
+    if (!vm.is_record(r) || !vm.put(?script, r, "x", vm.num(3.0)) || !vm.put(?script, r, "name", text)) { ret 20; }
+    if (vm.as_num(vm.at(?script, r, "x")) != 3.0 || !vm.is_nil(vm.at(?script, r, "y")))                 { ret 21; }
+    if (vm.put(?script, text, "x", vm.num(1.0)) || !vm.is_nil(vm.at(?script, text, "x")))               { ret 22; }
+
+    # a record of one of the program's types starts as player{} does, and is held to its fields
+    val p: vm.Value = vm.make(?script, "main", "player");
+    if (!vm.is_record(p) || vm.as_num(vm.at(?script, p, "score")) != 0.0)                 { ret 30; }
+    if (!vm.is_str(vm.at(?script, p, "name")) || !vm.is_array(vm.at(?script, p, "tags"))) { ret 37; }
+    # a default that is an array is each record's own
+    val other: vm.Value = vm.make(?script, "main", "player");
+    if (vm.equal(vm.at(?script, p, "tags"), vm.at(?script, other, "tags")))                            { ret 38; }
+    if (!vm.put(?script, p, "name", text) || !vm.put(?script, p, "score", vm.num(5.0)))                { ret 31; }
+    if (vm.put(?script, p, "score", text))                                                             { ret 32; }
+    if (!holds(vm.failure(?script), "the value is not of the field's type"))                           { ret 33; }
+    if (vm.put(?script, p, "absent", text))                                                            { ret 34; }
+    if (!vm.is_nil(vm.make(?script, "main", "absent")) || !vm.is_nil(vm.make(?script, "main", "add"))) { ret 35; }
+    if (!vm.set(?script, "main", "best", p) || vm.set(?script, "main", "best", r))                     { ret 36; }
+
+    # arrays
+    val xs: vm.Value = vm.array(?script);
+    if (!vm.is_array(xs) || vm.len(xs) != 0 || !vm.is_nil(vm.item(xs, 0)))                                               { ret 40; }
+    if (!vm.push(?script, xs, vm.num(1.0)) || !vm.push(?script, xs, text) || !vm.push(?script, xs, vm.NIL))              { ret 41; }
+    if (vm.len(xs) != 3 || vm.as_num(vm.item(xs, 0)) != 1.0 || !vm.is_str(vm.item(xs, 1)) || !vm.is_nil(vm.item(xs, 3))) { ret 42; }
+    val names: vm.Value = vm.get(?script, "main", "names");
+    if (!vm.push(?script, names, text) || vm.push(?script, names, vm.num(1.0)))   { ret 43; }
+    if (!holds(vm.failure(?script), "the value is not of the array's item type")) { ret 44; }
+    if (vm.push(?script, text, text) || vm.len(names) != 1)                       { ret 45; }
+    # an array of the host's takes any value, so it is no []str
+    if (vm.set(?script, "main", "names", xs)) { ret 46; }
+
+    # the program reads what the host made
+    var out:  vm.Value = vm.NIL;
+    val tags: vm.Value = vm.get(?script, "main", "names");
+    if (!vm.put(?script, p, "tags", tags))                            { ret 50; }
+    if (!vm.call(?script, vm.get(?script, "main", "score"), ?out, p)) { ret 51; }
+    if (vm.as_num(out) != 6.0)                                        { ret 52; }
+    if (vm.call(?script, vm.get(?script, "main", "score"), ?out, r))  { ret 53; }
+    vm.dnit(?script);
+}
+
+# a record of the host's that sits inside Shape
+# ---
+# w: a fraction narrower than a num
+# h: a signed whole number
+#[testing]
+rec Size {
+    w: f32;
+    h: i16;
+}
+
+# a record of the host's with a str in it. a str goes in to the vm, and comes
+# out only as a View
+# ---
+# label: the str
+#[testing]
+rec Labelled {
+    label: str;
+}
+
+# a record of the host's with a field of each kind the tests pass to the vm and back
+# ---
+# id:      an unsigned whole number
+# size:    a record, which becomes a record inside the record
+# name:    text
+# visible: a truth value
+# small:   an unsigned whole number of one byte
+# signed:  a signed whole number of one byte
+# wide:    a signed whole number
+# ratio:   a fraction
+# extra:   a value of the vm's own, carried as it is
+#[testing]
+rec Shape {
+    id:      u64;
+    size:    Size;
+    name:    View;
+    visible: u1;
+    small:   u8;
+    signed:  i8;
+    wide:    i64;
+    ratio:   f64;
+    extra:   vm.Value;
+}
+
+test host__records {
+    var m:      Memory;
+    val a:      *A.Allocator = memory(?m);
+    var script: vm.Vm;
+    if (!start(?script, a, 1)) { ret 1; }
+    # an id whose bits would pass for an object if a u64 were taken for a value
+    var shape: Shape = Shape{
+        id:      0xFFFD_0000_0000_1000,
+        size:    Size{w: 2.5, h: -4},
+        name:    view.of("box"),
+        visible: 1,
+        small:   200,
+        signed:  -100,
+        wide:    -9007199254740992,
+        ratio:   0.125,
+        extra:   vm.str(?script, view.of("more"))
+    };
+    val made: vm.Value = vm.from[Shape](?script, ?shape);
+    if (!vm.is_record(made))                                                                                                 { ret 2; }
+    if (!vm.is_num(vm.at(?script, made, "id")) || vm.as_num(vm.at(?script, made, "id")) != 18445899648779423744.0)           { ret 3; }
+    if (!vm.is_record(vm.at(?script, made, "size")) || vm.as_num(vm.at(?script, vm.at(?script, made, "size"), "h")) != -4.0) { ret 4; }
+    var labelled: Labelled = Labelled{label: "a label"};
+    if (!view.eq(vm.as_str(vm.at(?script, vm.from[Labelled](?script, ?labelled), "label")), view.of("a label"))) { ret 5; }
+    if (!vm.is_bool(vm.at(?script, made, "visible")) || !vm.is_str(vm.at(?script, made, "extra")))               { ret 6; }
+
+    # the program works with it
+    var out: vm.Value = vm.NIL;
+    if (!vm.call(?script, vm.get(?script, "main", "area"), ?out, made)) { ret 7; }
+    if (vm.as_num(out) != -10.0)                                        { ret 8; }
+
+    # and it comes back whole
+    var back: Shape;
+    if (!vm.into[Shape](?script, made, ?back))                                                            { ret 10; }
+    if (back.id != shape.id || back.size.w != 2.5 || back.size.h != -4)                                   { ret 11; }
+    if (!view.eq(back.name, view.of("box")) || !back.visible || back.small != 200 || back.signed != -100) { ret 12; }
+    if (back.wide != shape.wide || back.ratio != 0.125 || !vm.equal(back.extra, shape.extra))             { ret 13; }
+
+    # a key that is absent or of another kind leaves its field alone
+    vm.put(?script, made, "small", vm.str(?script, view.of("no")));
+    vm.put(?script, made, "ratio", vm.NIL);
+    vm.put(?script, vm.at(?script, made, "size"), "w", vm.NIL);
+    back.small  = 7;
+    back.ratio  = 9.0;
+    back.size.w = 1.0;
+    back.wide   = 0;
+    if (vm.into[Shape](?script, made, ?back))                                                  { ret 14; }
+    if (back.small != 7 || back.ratio != 9.0 || back.size.w != 1.0 || back.wide != shape.wide) { ret 15; }
+    if (vm.into[Shape](?script, vm.num(1.0), ?back))                                           { ret 16; }
+    vm.dnit(?script);
+}
+
+test host__collecting {
+    var m:      Memory;
+    val a:      *A.Allocator = memory(?m);
+    var script: vm.Vm;
+    if (!start(?script, a, 1)) { ret 1; }
+    var out: vm.Value = vm.NIL;
+    # what the host makes lives through the call it is passed to
+    val passed: vm.Value = vm.record(?script);
+    vm.put(?script, passed, "n", vm.num(41.0));
+    if (!vm.call(?script, vm.get(?script, "main", "churn"), ?out)) { ret 2; }
+    val kept: vm.Value = vm.record(?script);
+    vm.put(?script, kept, "text", vm.str(?script, view.of("still here")));
+    vm.hold(?script, kept);
+    vm.hold(?script, kept);
+    var round: u32 = 0;
+    for (round < 5) {
+        if (!vm.call(?script, vm.get(?script, "main", "churn"), ?out))                { ret 3; }
+        if (vm.as_num(out) != 500.0)                                                  { ret 4; }
+        if (!view.eq(vm.as_str(vm.at(?script, kept, "text")), view.of("still here"))) { ret 5; }
+        if (round == 1)                                                               { vm.drop(?script, kept); }
+        round = round + 1;
+    }
+    # a value the program keeps needs no hold
+    val given: vm.Value = vm.str(?script, view.of("the program's now"));
+    if (!vm.call(?script, vm.get(?script, "main", "keep"), nil, given)) { ret 6; }
+    if (!vm.call(?script, vm.get(?script, "main", "churn"), ?out))      { ret 7; }
+    val settings: vm.Value = vm.get(?script, "main", "settings");
+    if (!view.eq(vm.as_str(vm.at(?script, settings, "kept")), view.of("the program's now"))) { ret 8; }
+    vm.drop(?script, kept);
+    if (!vm.call(?script, vm.get(?script, "main", "churn"), ?out)) { ret 9; }
+    vm.dnit(?script);
+}
+
+test host__tasks {
+    var m:       Memory;
+    val a:       *A.Allocator = memory(?m);
+    var script:  vm.Vm;
+    var threads: u32          = 1;
+    hosting = 1;
+    for (threads <= 4) {
+        if (!start(?script, a, threads)) { ret 1; }
+        var out: vm.Value = vm.NIL;
+        # natives that wait outside the vm, each in a task of its own
+        if (!vm.call(?script, vm.get(?script, "main", "naps"), ?out, 20)) { ret 2; }
+        if (vm.as_num(out) != 210.0)                                      { ret 3; }
+        # a task a call leaves behind runs when the vm is drained
+        if (!vm.call(?script, vm.get(?script, "main", "leave_behind"), nil)) { ret 4; }
+        vm.drain(?script);
+        if (!vm.call(?script, vm.get(?script, "main", "taken"), ?out)) { ret 5; }
+        if (vm.as_num(out) != 7.0)                                     { ret 6; }
+        # with one thread, everything ran on the caller's
+        if (threads == 1 && strayed) { ret 7; }
+        # a task that fails with nobody waiting on it is told to the vm's err, once
+        lost = 0;
+        if (!vm.call(?script, vm.get(?script, "main", "abandon"), nil)) { ret 8; }
+        vm.drain(?script);
+        if (lost != 1) { ret 9; }
+        vm.dnit(?script);
+        threads = threads * 2;
+    }
+}
+
+# a vm lives in whatever allocator it is given: here one that only ever moves
+# forward through a buffer, and takes everything back at once
+test host__bump {
+    var m:     Memory;
+    val a:     *A.Allocator = memory(?m);
+    val size:  u64          = 64 << 20;
+    val room:  *u8          = mem.make[u8](a, size);
+    var state: fixed.FixedState;
+    var bump:  A.Allocator;
+    val made:  err[A.Error] = fixed.make(?bump, ?state, room, size);
+    var round: u32          = 0;
+    for (round < 3) {
+        var script: vm.Vm;
+        if (!start(?script, ?bump, 1)) { ret 1; }
+        var out: vm.Value = vm.NIL;
+        # enough garbage for the collector to run, with nothing ever given back
+        if (!vm.call(?script, vm.get(?script, "main", "churn"), ?out)) { ret 2; }
+        if (vm.as_num(out) != 500.0)                                   { ret 3; }
+        vm.dnit(?script);
+        fixed.reset(?state);
+        round = round + 1;
+    }
+}

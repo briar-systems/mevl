@@ -1,0 +1,10 @@
+# bit work on whole numbers from 0 to 2^32 - 1
+
+fun band(a: num, b: num) num
+fun bor(a: num, b: num) num
+fun bxor(a: num, b: num) num
+fun bnot(a: num) num
+
+# shift left or right by a count of bits. bits pushed past either end are lost
+fun shl(a: num, by: num) num
+fun shr(a: num, by: num) num

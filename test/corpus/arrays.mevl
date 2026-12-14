@@ -1,0 +1,87 @@
+use std.console
+
+var xs: []num = [10, 20, 30]
+console.print(xs)      #> [10, 20, 30]
+console.print(xs.len)  #> 3
+console.print(xs[1])   #> 10
+console.print(xs[3])   #> 30
+xs[2] = 25
+console.print(xs)  #> [10, 25, 30]
+xs.push(40)
+console.print(xs.len)    #> 4
+console.print(xs.pop())  #> 40
+console.print(xs.pop())  #> 30
+console.print(xs)        #> [10, 25]
+
+var none: []num = []
+console.print(none.len)    #> 0
+console.print(none.pop())  #> nil
+console.print(none)        #> []
+
+console.print(1..5)  #> [1, 2, 3, 4, 5]
+console.print(3..1)  #> []
+var r: []num = 1..10
+console.print(r[2..4])    #> [2, 3, 4]
+console.print(r[..3])     #> [1, 2, 3]
+console.print(r[8..])     #> [8, 9, 10]
+console.print(r[..].len)  #> 10
+console.print(r[5..4])    #> []
+console.print(r[-3..2])   #> [1, 2]
+console.print(r[9..40])   #> [9, 10]
+
+var copy: []num = r[..]
+copy[1] = 100
+console.print(r[1])  #> 1
+
+var names: []str = ["a", "b"]
+console.print(names)  #> ["a", "b"]
+var grid: [][]num = [[1, 2], [3, 4]]
+console.print(grid[2][1])  #> 3
+grid[1].push(9)
+console.print(grid)  #> [[1, 2, 9], [3, 4]]
+
+var loose: []any = [1, "two", true, nil, [3]]
+console.print(loose)      #> [1, "two", true, nil, [3]]
+console.print(loose.len)  #> 5
+var view: []any = names
+view.push("c")
+console.print(names)  #> ["a", "b", "c"]
+
+var total: num = 0
+for x in xs do
+    total = total + x
+end
+console.print(total)  #> 35
+for i, x in xs do
+    console.print("{i}: {x}")  #> 1: 10
+end  #> 2: 25
+
+var growing: []num = [1]
+for x in growing do
+    if growing.len < 4 do
+        growing.push(x + 1)
+    end
+end
+console.print(growing)  #> [1, 2, 3, 4]
+
+var e: err = try do
+    console.print(xs[3])
+end
+console.print(e.message)  #> there is no item 3 in an array of 2
+e = try do
+    xs[0] = 1
+end
+console.print(e.message)  #> there is no item 0 in an array of 2
+e = try do
+    console.print(xs[1.5])
+end
+console.print(e.message)  #> an item is picked by a whole number, and this is 1.5
+e = try do
+    view.push(7)
+end
+console.print(e.message)  #> this holds str, and it was given a num
+e = try do
+    view[1] = 7
+end
+console.print(e.message)  #> this holds str, and it was given a num
+console.print(names)      #> ["a", "b", "c"]

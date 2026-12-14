@@ -1,0 +1,129 @@
+# what a native works with: the values it was called with and the way to fail.
+# a native's parameters are typed, so the only value that can be other than
+# declared is nil. a native runs on whichever of the vm's threads runs the task
+# that called it
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use F:       mevl.image.format;
+use failure: mevl.vm.fail;
+use mevl.vm.handle;
+use mevl.vm.handle.Value;
+use O: mevl.vm.object;
+use mevl.vm.ops;
+use mevl.vm.sched;
+use mevl.vm.state.Call;
+use V: mevl.vm.value;
+use std.types.string;
+use std.types.view.View;
+
+# one of the values the call was given. it is of the type the program
+# declares for it, or nil
+# ---
+# c:   the call the native was handed
+# at:  which value, counted from 0
+# ret: the value, nil when the call was given no such value
+pub fun arg(c: *Call, at: u32) Value {
+    if (at >= c.count) { ret handle.NIL; }
+    ret V.handle(c.args[at]);
+}
+
+# the host's own pointer, as the options of the vm gave it
+# ---
+# c:   the call the native was handed
+# ret: the ctx of the vm's options, nil when they gave none
+pub fun host(c: *Call) ptr {
+    ret c.vm.ctx;
+}
+
+# fail the call with a message, as fail does in a program. gives nil, for the
+# native to give back in turn
+# ---
+# c:   the call the native was handed
+# why: the message. it is copied, so it need not outlast the call
+# ret: nil always
+pub fun fail(c: *Call, why: string.str) Value {
+    buf.text(ops.scratch(c.worker), why);
+    ret fail_built(c);
+}
+
+# fail the call with the message in the worker's scratch space
+# ---
+# c:   the call the native was handed
+# ret: nil always, for the native to give back in turn
+pub fun fail_built(c: *Call) Value {
+    c.failed = 1;
+    failure.raise_built(c.worker, c.task);
+    ret handle.NIL;
+}
+
+# step out of the vm from a native that is about to wait on the outside world,
+# so that the vm's other tasks go on. the native touches no value until enter
+# ---
+# c: the call the native was handed
+pub fun leave(c: *Call) {
+    sched.leave(c.worker);
+}
+
+# step back into the vm after a leave, once the wait on the outside world is
+# over. from here on the native may touch values again
+# ---
+# c: the call the native was handed
+pub fun enter(c: *Call) {
+    sched.enter(c.worker);
+}
+
+# fail the call because the value at was nil, where it must be what
+fun missing(c: *Call, at: u32, what: string.str) {
+    val b: *Buf = ops.scratch(c.worker);
+    buf.text(b, "value ");
+    buf.uint(b, at::u64 + 1);
+    buf.text(b, " of this call must be ");
+    buf.text(b, what);
+    buf.text(b, ", and it is nil");
+    fail_built(c);
+}
+
+# a number the call was given. fails the call when it is nil
+# ---
+# c:   the call the native was handed
+# at:  which value, counted from 0
+# ret: the number, 0 when the call was failed
+pub fun num(c: *Call, at: u32) f64 {
+    val v: V.Value = arg(c, at).bits;
+    if (V.is_num(v)) { ret V.as_num(v); }
+    missing(c, at, "a number");
+    ret 0.0;
+}
+
+# a text the call was given, as the bytes it holds. fails the call when it is nil
+# ---
+# c:   the call the native was handed
+# at:  which value, counted from 0
+# ret: the text's own bytes, empty when the call was failed
+pub fun text(c: *Call, at: u32) View {
+    val v: V.Value = arg(c, at).bits;
+    if (V.is(v, F.K_STR)) { ret O.text(V.head(v)::*F.Str); }
+    missing(c, at, "text");
+    ret View{};
+}
+
+# a whole number from 0 to most the call was given. fails the call when it is not one
+# ---
+# c:    the call the native was handed
+# at:   which value, counted from 0
+# most: the largest number allowed
+# ret:  the number, 0 when the call was failed
+pub fun whole(c: *Call, at: u32, most: f64) u64 {
+    val n: f64 = num(c, at);
+    if (c.failed)                                  { ret 0; }
+    if (n >= 0.0 && n <= most && n == n::u64::f64) { ret n::u64; }
+    val b: *Buf = ops.scratch(c.worker);
+    buf.text(b, "value ");
+    buf.uint(b, at::u64 + 1);
+    buf.text(b, " of this call must be a whole number from 0 to ");
+    buf.number(b, most);
+    buf.text(b, ", and it is ");
+    buf.number(b, n);
+    fail_built(c);
+    ret 0;
+}

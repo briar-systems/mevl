@@ -1,0 +1,225 @@
+# just enough json for the language server. a value is read where it lies in
+# the message, as the view of its own text, and written straight into a buffer
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.view;
+use std.types.bool.bool;
+use std.types.string.str;
+use std.types.view.View;
+
+fun space(c: u8) bool {
+    ret c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+# the first place at or after a place that is not space
+fun blank(v: View, i: u64) u64 {
+    for (i < v.len && space(v.data[i])) { i = i + 1; }
+    ret i;
+}
+
+# the place after the value that starts at a place
+fun skip(v: View, i: u64) u64 {
+    if (i >= v.len) { ret i; }
+    if (v.data[i] == '"') {
+        i = i + 1;
+        for (i < v.len && v.data[i] != '"') {
+            if (v.data[i] == '\\') { i = i + 1; }
+            i = i + 1;
+        }
+        if (i < v.len) { ret i + 1; }
+        ret v.len;
+    }
+    if (v.data[i] == '{' || v.data[i] == '[') {
+        var depth: u64 = 0;
+        for (i < v.len) {
+            val c: u8 = v.data[i];
+            if (c == '"')             { i = skip(v, i) - 1; }
+            or (c == '{' || c == '[') { depth = depth + 1; }
+            or (c == '}' || c == ']') {
+                depth = depth - 1;
+                if (depth == 0) { ret i + 1; }
+            }
+            i = i + 1;
+        }
+        ret v.len;
+    }
+    for (i < v.len && v.data[i] != ',' && v.data[i] != '}' && v.data[i] != ']' && !space(v.data[i])) { i = i + 1; }
+    ret i;
+}
+
+# the value under one key of an object, or nothing
+fun member(v: View, key: View) View {
+    var i: u64 = blank(v, 0);
+    if (i >= v.len || v.data[i] != '{') { ret View{}; }
+    i = blank(v, i + 1);
+    for (i < v.len && v.data[i] == '"') {
+        val named: u64  = skip(v, i);
+        val found: bool = view.eq(view.cut(v, i::u32 + 1, named::u32 - 1), key);
+        i = blank(v, named);
+        if (i < v.len && v.data[i] == ':') { i = blank(v, i + 1); }
+        val end: u64 = skip(v, i);
+        if (found) { ret view.cut(v, i::u32, end::u32); }
+        i = blank(v, end);
+        if (i < v.len && v.data[i] == ',') { i = blank(v, i + 1); }
+    }
+    ret View{};
+}
+
+# the value a path of keys leads to, like "params.position.line". nothing when
+# a key is not there
+# ---
+# v:    an object, as its json text
+# path: the keys from the object down, with a dot between
+# ret:  the value as the view of its own text in v, or an empty view
+pub fun get(v: View, path: str) View {
+    var from: u64 = 0;
+    var i:    u64 = 0;
+    for {
+        if (path[i] == '.' || path[i] == 0) {
+            v = member(v, View{data: ?path[from], len: i - from});
+            if (path[i] == 0 || v.len == 0) { ret v; }
+            from = i + 1;
+        }
+        i = i + 1;
+    }
+    ret v;
+}
+
+# one item of an array, counted from 0, or nothing past its end
+# ---
+# v:     an array, as its json text
+# index: which item, the first being 0
+# ret:   the item as the view of its own text in v, or an empty view
+pub fun item(v: View, index: u64) View {
+    var i: u64 = blank(v, 0);
+    if (i >= v.len || v.data[i] != '[') { ret View{}; }
+    i = blank(v, i + 1);
+    for (i < v.len && v.data[i] != ']') {
+        val end: u64 = skip(v, i);
+        if (index == 0) { ret view.cut(v, i::u32, end::u32); }
+        index = index - 1;
+        i     = blank(v, end);
+        if (i < v.len && v.data[i] == ',') { i = blank(v, i + 1); }
+    }
+    ret View{};
+}
+
+# a whole number that is not below zero, as positions and counts are
+# ---
+# v:   a number, as its json text
+# ret: what the digits v starts with spell, or 0 when it starts with none
+pub fun whole(v: View) u32 {
+    var n: u32 = 0;
+    var i: u64 = 0;
+    for (i < v.len && v.data[i] >= '0' && v.data[i] <= '9') {
+        n = n * 10 + (v.data[i] - '0')::u32;
+        i = i + 1;
+    }
+    ret n;
+}
+
+# whether a value is true
+# ---
+# v:   a value, as its json text
+# ret: 1 for true, and 0 for any other value or for none
+pub fun truth(v: View) bool {
+    ret view.is(v, "true");
+}
+
+# the number the four hex digits at a place spell, as after \u
+fun hex(v: View, i: u64) u32 {
+    var n: u32 = 0;
+    var k: u64 = 0;
+    for (k < 4 && i + k < v.len) {
+        val c: u8 = v.data[i + k];
+        n = n * 16;
+        if (c >= '0' && c <= '9') { n = n + (c - '0')::u32; }
+        or (c >= 'a' && c <= 'f') { n = n + (c - 'a')::u32 + 10; }
+        or (c >= 'A' && c <= 'F') { n = n + (c - 'A')::u32 + 10; }
+        k = k + 1;
+    }
+    ret n;
+}
+
+# add a character to a buffer as utf-8
+fun utf8(b: *Buf, c: u32) {
+    if (c < 0x80) { buf.byte(b, c::u8); }
+    or (c < 0x800) {
+        buf.byte(b, (0xC0 | (c >> 6))::u8);
+        buf.byte(b, (0x80 | (c & 0x3F))::u8);
+    }
+    or (c < 0x10000) {
+        buf.byte(b, (0xE0 | (c >> 12))::u8);
+        buf.byte(b, (0x80 | ((c >> 6) & 0x3F))::u8);
+        buf.byte(b, (0x80 | (c & 0x3F))::u8);
+    }
+    or {
+        buf.byte(b, (0xF0 | (c >> 18))::u8);
+        buf.byte(b, (0x80 | ((c >> 12) & 0x3F))::u8);
+        buf.byte(b, (0x80 | ((c >> 6) & 0x3F))::u8);
+        buf.byte(b, (0x80 | (c & 0x3F))::u8);
+    }
+}
+
+# the text a string value spells, added to a buffer
+# ---
+# b: buffer the text is added to, with each escape as what it stands for
+# v: a string, as its json text in its quotes. any other value adds nothing
+pub fun text(b: *Buf, v: View) {
+    if (v.len < 2 || v.data[0] != '"') { ret; }
+    var i: u64 = 1;
+    for (i + 1 < v.len) {
+        var c: u8 = v.data[i];
+        i = i + 1;
+        if (c != '\\' || i + 1 >= v.len) {
+            buf.byte(b, c);
+            cnt;
+        }
+        c = v.data[i];
+        i = i + 1;
+        if (c == 'n') { buf.byte(b, '\n'); }
+        or (c == 't') { buf.byte(b, '\t'); }
+        or (c == 'r') { buf.byte(b, '\r'); }
+        or (c == 'b') { buf.byte(b, 8); }
+        or (c == 'f') { buf.byte(b, 12); }
+        or (c != 'u') { buf.byte(b, c); }
+        or {
+            var code: u32 = hex(v, i);
+            i = i + 4;
+            # a character past the first 65536 comes as two halves
+            if (code >= 0xD800 && code < 0xDC00 && i + 6 <= v.len && v.data[i] == '\\' && v.data[i + 1] == 'u') {
+                code = 0x10000 + ((code - 0xD800) << 10) + (hex(v, i + 2) - 0xDC00);
+                i    = i + 6;
+            }
+            utf8(b, code);
+        }
+    }
+}
+
+# a text as a string value
+# ---
+# b: buffer the string is added to, in quotes and with its escapes
+# v: the text
+pub fun quote(b: *Buf, v: View) {
+    val HEX: str = "0123456789abcdef";
+    buf.byte(b, '"');
+    var i: u64 = 0;
+    for (i < v.len) {
+        val c: u8 = v.data[i];
+        if (c == '"' || c == '\\') {
+            buf.byte(b, '\\');
+            buf.byte(b, c);
+        }
+        or (c == '\n') { buf.text(b, "\\n"); }
+        or (c == '\t') { buf.text(b, "\\t"); }
+        or (c == '\r') { buf.text(b, "\\r"); }
+        or (c < 0x20) {
+            buf.text(b, "\\u00");
+            buf.byte(b, HEX[c >> 4]);
+            buf.byte(b, HEX[c & 15]);
+        }
+        or { buf.byte(b, c); }
+        i = i + 1;
+    }
+    buf.byte(b, '"');
+}

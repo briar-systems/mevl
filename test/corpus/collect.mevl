@@ -1,0 +1,115 @@
+use std.console
+use std.text
+
+# enough garbage that the collector runs many times while the live values stay whole
+def node as {
+    value: num
+    next:  node
+}
+
+fun chain(count: num) node do
+    var head: node = nil
+    for i in 1..count do
+        head = node{ value: i, next: head }
+    end
+    ret head
+end
+
+fun total(head: node) num do
+    var sum: num  = 0
+    var at:  node = head
+    for at != nil do
+        sum = sum + at.value
+        at  = at.next
+    end
+    ret sum
+end
+
+var keep: node = chain(1000)
+for round in 1..200 do
+    chain(1000)
+end
+console.print(total(keep))  #> 500500
+
+var words: []str = []
+for i in 1..2000 do
+    words.push("word {i}")
+end
+var junk: str = ""
+for round in 1..300 do
+    junk = text.repeat("x", 1000) + "{round}"
+end
+console.print(words[1])     #> word 1
+console.print(words[2000])  #> word 2000
+console.print(junk.len)     #> 1003
+
+var table: rec = {}
+for i in 1..5000 do
+    table["key {i}"] = [i, i * 2]
+end
+for i in 1..5000 do
+    if i % 3 != 0 do
+        table["key {i}"] = nil
+    end
+end
+for round in 1..100 do
+    var scratch: rec = {}
+    for i in 1..200 do
+        scratch[i] = "{i}"
+    end
+end
+console.print(table["key 3000"])  #> [3000, 6000]
+console.print(table["key 3001"])  #> nil
+
+fun counters(count: num) []fun() num do
+    var made: []fun() num = []
+    for i in 1..count do
+        var n: num = i
+        made.push(fun() num do
+            n = n + 1
+            ret n
+        end)
+    end
+    ret made
+end
+var fs: []fun() num = counters(500)
+for round in 1..200 do
+    counters(500)
+end
+console.print(fs[500]())  #> 501
+console.print(fs[500]())  #> 502
+
+fun churn(seed: num) num do
+    var sum: num = 0
+    for round in 1..50 do
+        var xs: []num = []
+        for i in 1..500 do
+            xs.push(i + seed)
+        end
+        sum = sum + xs[500]
+    end
+    ret sum
+end
+var tasks: []task = []
+for i in 1..16 do
+    tasks.push(run churn(i))
+end
+var all: num = 0
+for t in tasks do
+    all = all + t.wait()
+end
+console.print(all)  #> 406800
+
+var pipe: @[]num = []
+fun feed() do
+    for i in 1..2000 do
+        pipe.send([i, i, i])
+    end
+    pipe.done()
+end
+run feed()
+var seen: num = 0
+for item in pipe do
+    seen = seen + item[3]
+end
+console.print(seen)  #> 2001000

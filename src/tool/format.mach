@@ -1,0 +1,336 @@
+# the formatter, which puts mevl source in its one canonical layout. it works
+# on tokens alone, so it formats text the parser would refuse, and it never
+# moves a line break
+use A: std.allocator;
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.list;
+use mevl.core.list.List;
+use mevl.core.view;
+use mevl.front.diag;
+use mevl.front.diag.Diags;
+use mevl.front.lexer;
+use mevl.front.lexer.Lexed;
+use T: mevl.front.token;
+use mevl.front.token.Token;
+use std.types.bool.bool;
+use std.types.view.View;
+
+val INDENT: u64 = 4;  # how many spaces one level of indent is
+
+# the shape of a line with no columns to line up. a shape is what a line is,
+# for lining up columns with its neighbours: the others are a var with a
+# type, a field of a def, and any other line with an = outside brackets
+val PLAIN:  u8 = 0;
+val VAR:    u8 = 1;
+val FIELD:  u8 = 2;
+val ASSIGN: u8 = 3;
+
+# one line of the text, and what it is laid out as
+# ---
+# first:  index of its first token
+# count:  how many tokens it has, without the comment after the code or the
+#         token that ends the line. 0 for a blank line
+# indent: how many levels in it is
+# shape:  what it is, for lining up columns: PLAIN, VAR, FIELD or ASSIGN
+# joins:  this line ends in a backslash
+# head:   the first of the three parts columns line up between: up to its
+#         colon, or up to its = when it has no type. empty for a PLAIN line
+# type:   the second part, the type after its colon, or empty when it has none
+# rest:   the third part, the rest from its =, or empty when it has none
+# code:   the line as it is written, without its indent or the comment after it
+# note:   the comment after the code, when there is one
+rec Line {
+    first:  u64;
+    count:  u64;
+    indent: u64;
+    shape:  u8;
+    joins:  bool;
+    head:   View;
+    type:   View;
+    rest:   View;
+    code:   View;
+    note:   View;
+}
+
+# what one run of the formatter works on
+# ---
+# a:     allocator for all it makes, none of which is freed
+# text:  the text being laid out
+# toks:  the tokens of the text
+# kinds: each token's kind, with a keyword used as a name turned into a
+#        name, and two EOF after the last
+# lines: the lines the tokens are cut into
+rec Formatter {
+    a:     *A.Allocator;
+    text:  View;
+    toks:  *Token;
+    kinds: List[u8];
+    lines: List[Line];
+}
+
+# a text in the one canonical layout
+# ---
+# a:    allocator for the result and all the work, none of which is freed
+# text: mevl source, which need not parse
+# ret:  the text laid out, equal to text when it is in the layout already
+pub fun format(a: *A.Allocator, text: View) View {
+    var scratch: Diags     = diag.init(a);
+    var x:       Lexed     = lexer.lex(a, text, ?scratch);
+    var f:       Formatter = Formatter{a: a, text: text, toks: x.tokens.items};
+    f.kinds = list.init[u8](a);
+    f.lines = list.init[Line](a);
+    var i: u64 = 0;
+    for (i < x.tokens.len) {
+        var k: u8 = f.toks[i].kind;
+        if (T.is_word(k) && named(?f, i)) { k = T.NAME; }
+        list.push[u8](?f.kinds, k);
+        i = i + 1;
+    }
+    # room to look two tokens past the last
+    list.push[u8](?f.kinds, T.EOF);
+    list.push[u8](?f.kinds, T.EOF);
+    split(?f);
+    columns(?f);
+    var out:   Buf  = buf.init(a);
+    var blank: bool = 1;
+    i = 0;
+    for (i < f.lines.len) {
+        val line: *Line = ?f.lines.items[i];
+        if (line.count == 0) {
+            # one blank line at most, and none at the top
+            if (!blank) { buf.byte(?out, '\n'); }
+            blank = 1;
+            i     = i + 1;
+            cnt;
+        }
+        blank = 0;
+        # the neighbours whose comments line up with this line's
+        var n:    u64 = 1;
+        var wide: u64 = width(line.code);
+        for (line.note.len > 0 && i + n < f.lines.len) {
+            val l: *Line = ?f.lines.items[i + n];
+            if (l.note.len == 0 || l.indent != line.indent) { brk; }
+            if (width(l.code) > wide)                       { wide = width(l.code); }
+            n = n + 1;
+        }
+        var j: u64 = 0;
+        for (j < n) {
+            val l: *Line = ?f.lines.items[i + j];
+            buf.pad(?out, l.indent * INDENT);
+            buf.add(?out, l.code);
+            if (l.note.len > 0) {
+                buf.pad(?out, wide - width(l.code) + 2);
+                buf.add(?out, l.note);
+            }
+            if (l.joins) { buf.text(?out, " \\"); }
+            buf.byte(?out, '\n');
+            j = j + 1;
+        }
+        i = i + n;
+    }
+    # no blank line at the bottom
+    for (out.len > 1 && out.items[out.len - 1] == '\n' && out.items[out.len - 2] == '\n') { out.len = out.len - 1; }
+    ret buf.view_of(?out);
+}
+
+# whether the word at i is used as a name: after a dot, before a colon, or as
+# the name of a function
+fun named(f: *Formatter, i: u64) bool {
+    val next: u8 = f.toks[i + 1].kind;
+    if (next == T.COLON) { ret 1; }
+    if (i == 0)          { ret 0; }
+    val prev: u8 = f.toks[i - 1].kind;
+    ret prev == T.DOT || (prev == T.FUN && next == T.LPAREN);
+}
+
+# a comment as it is written, without the spaces at its end
+fun comment(f: *Formatter, i: u64) View {
+    val t:   Token = f.toks[i];
+    var end: u32   = t.end;
+    for (end > t.start && (f.text.data[end - 1] == ' ' || f.text.data[end - 1] == '\t' || f.text.data[end - 1] == '\r')) { end = end - 1; }
+    ret view.cut(f.text, t.start, end);
+}
+
+# cut the tokens into lines and give each its indent
+fun split(f: *Formatter) {
+    # the indent of the line each open bracket or do sits on
+    var open:   List[u64] = list.init[u64](f.a);
+    var in_def: bool      = 0;
+    var joined: bool      = 0;
+    var i:      u64       = 0;
+    for (f.kinds.items[i] != T.EOF) {
+        var line: Line = Line{first: i};
+        for (f.kinds.items[i] != T.NEWLINE && f.kinds.items[i] != T.EOF && f.kinds.items[i] != T.CONTINUE) { i = i + 1; }
+        line.count = i - line.first;
+        line.joins = f.kinds.items[i] == T.CONTINUE;
+        if (line.count > 1 && f.kinds.items[i - 1] == T.COMMENT) {
+            line.count = line.count - 1;
+            line.note  = comment(f, i - 1);
+        }
+        if (f.kinds.items[i] != T.EOF) { i = i + 1; }
+        # closers at the front of a line pull it back to the line that opened them
+        var j:      u64  = line.first;
+        var pulled: bool = 0;
+        for (j < line.first + line.count && closes(f.kinds.items[j]) && open.len > 0) {
+            line.indent = list.pop[u64](?open);
+            pulled      = 1;
+            j           = j + 1;
+        }
+        if (!pulled && open.len > 0) { line.indent = open.items[open.len - 1] + 1; }
+        val depth: u64 = open.len;
+        for (j < line.first + line.count) {
+            val k: u8 = f.kinds.items[j];
+            if (opens(k))                  { list.push[u64](?open, line.indent); }
+            if (closes(k) && open.len > 0) { list.pop[u64](?open); }
+            j = j + 1;
+        }
+        if (line.count > 0) {
+            val k: u8 = f.kinds.items[line.first];
+            if (k == T.RBRACE) { in_def = 0; }
+            # only a line that opens and closes nothing lines up with its neighbours
+            if (open.len == depth && !pulled && !line.joins && !joined)               { shape(f, ?line, in_def); }
+            if (k == T.DEF && f.kinds.items[line.first + line.count - 1] == T.LBRACE) { in_def = 1; }
+        }
+        if (joined) { line.indent = line.indent + 1; }
+        joined = line.joins;
+        list.push[Line](?f.lines, line);
+    }
+}
+
+# whether a token of this kind opens a level of indent
+fun opens(k: u8) bool {
+    ret k == T.DO || k == T.LPAREN || k == T.LBRACK || k == T.LBRACE;
+}
+
+# whether a token of this kind closes a level of indent
+fun closes(k: u8) bool {
+    ret k == T.END || k == T.RPAREN || k == T.RBRACK || k == T.RBRACE;
+}
+
+# decide what a line is and render its parts
+fun shape(f: *Formatter, line: *Line, in_def: bool) {
+    val first: u64 = line.first;
+    val end:   u64 = first + line.count;
+    val k:     u8  = f.kinds.items[first];
+    # the = that is not inside any bracket
+    var assign: u64 = end;
+    var depth:  u64 = 0;
+    var i:      u64 = first;
+    for (i < end) {
+        val t: u8 = f.kinds.items[i];
+        if (opens(t))                                     { depth = depth + 1; }
+        if (closes(t) && depth > 0)                       { depth = depth - 1; }
+        if (t == T.ASSIGN && depth == 0 && assign == end) { assign = i; }
+        i = i + 1;
+    }
+    var colon: u64 = end;
+    if (k == T.VAR && line.count > 2 && f.kinds.items[first + 2] == T.COLON) {
+        line.shape = VAR;
+        colon      = first + 2;
+    }
+    or (in_def && line.count > 1 && k == T.NAME && f.kinds.items[first + 1] == T.COLON) {
+        line.shape = FIELD;
+        colon      = first + 1;
+    }
+    or (assign != end) { line.shape = ASSIGN; }
+    or                 { ret; }
+    if (colon != end) {
+        line.head = render(f, first, colon + 1);
+        line.type = render(f, colon + 1, assign);
+    }
+    or { line.head = render(f, first, assign); }
+    line.rest = render(f, assign, end);
+}
+
+# give every line its code, with the parts of neighbours of one shape lined up
+fun columns(f: *Formatter) {
+    var i: u64 = 0;
+    for (i < f.lines.len) {
+        val first: *Line = ?f.lines.items[i];
+        if (first.shape == PLAIN) {
+            first.code = render(f, first.first, first.first + first.count);
+            i          = i + 1;
+            cnt;
+        }
+        var n:    u64 = 0;
+        var head: u64 = 0;
+        var type: u64 = 0;
+        for (i + n < f.lines.len) {
+            val l: *Line = ?f.lines.items[i + n];
+            if (l.shape != first.shape || l.indent != first.indent) { brk; }
+            if (width(l.head) > head)                               { head = width(l.head); }
+            if (l.rest.len > 0 && width(l.type) > type)             { type = width(l.type); }
+            n = n + 1;
+        }
+        var j: u64 = 0;
+        for (j < n) {
+            val l:   *Line = ?f.lines.items[i + j];
+            var out: Buf   = buf.init(f.a);
+            buf.add(?out, l.head);
+            if (l.type.len > 0) {
+                buf.pad(?out, head - width(l.head) + 1);
+                buf.add(?out, l.type);
+                if (l.rest.len > 0) { buf.pad(?out, type - width(l.type) + 1); }
+            }
+            or (l.rest.len > 0) { buf.pad(?out, head - width(l.head) + 1); }
+            buf.add(?out, l.rest);
+            l.code = buf.view_of(?out);
+            j      = j + 1;
+        }
+        i = i + n;
+    }
+}
+
+# how many columns a piece of text takes
+fun width(v: View) u64 {
+    var n: u64 = 0;
+    var i: u64 = 0;
+    for (i < v.len) {
+        if ((v.data[i] & 0xc0) != 0x80) { n = n + 1; }
+        i = i + 1;
+    }
+    ret n;
+}
+
+# whether a type can start at a token of this kind
+fun starts_type(k: u8) bool {
+    ret k == T.NAME || k == T.NUM || k == T.STR || k == T.BOOL || k == T.ANY || k == T.REC || k == T.LBRACK || k == T.AT || k == T.FUN;
+}
+
+# whether a value can end at a token of this kind
+fun ends_value(k: u8) bool {
+    ret k == T.NAME || k == T.NUMBER || k == T.TEXT || k == T.RAW || k == T.RPAREN || k == T.RBRACK || k == T.RBRACE || k == T.THIS || k == T.TRUE || k == T.FALSE || k == T.NIL || k == T.END;
+}
+
+# the tokens from..to as text, with the one spacing mevl is written in
+fun render(f: *Formatter, from: u64, to: u64) View {
+    var out: Buf = buf.init(f.a);
+    # the last token written was a minus with one operand, or the ] of a [] type
+    var tight: bool = 0;
+    var i:     u64  = from;
+    for (i < to) {
+        val k:    u8    = f.kinds.items[i];
+        val t:    Token = f.toks[i];
+        var prev: u8    = T.NEWLINE;
+        if (i > from) { prev = f.kinds.items[i - 1]; }
+        var space: bool = i > from && !tight;
+        tight = 0;
+        if (k == T.DOT || k == T.DOTDOT || k == T.COMMA || k == T.COLON || k == T.RPAREN || k == T.RBRACK) { space = 0; }
+        or (prev == T.DOT || prev == T.DOTDOT || prev == T.AT || prev == T.LPAREN || prev == T.LBRACK)     { space = 0; }
+        or (k == T.RBRACE && prev == T.LBRACE)                                                             { space = 0; }
+        or (k == T.LPAREN && (prev == T.NAME || prev == T.RPAREN || prev == T.RBRACK || prev == T.FUN))    { space = 0; }
+        or (k == T.LBRACE && prev == T.NAME && f.toks[i - 1].end == t.start)                               { space = 0; }
+        or (k == T.LBRACK && f.kinds.items[i + 1] == T.RBRACK && starts_type(f.kinds.items[i + 2])) {
+            # the [] of an array type
+        }
+        or (k == T.LBRACK && ends_value(prev) && prev != T.END)                     { space = 0; }
+        if (space)                                                                  { buf.byte(?out, ' '); }
+        if (k == T.COMMENT)                                                         { buf.add(?out, comment(f, i)); }
+        or                                                                          { buf.add(?out, view.cut(f.text, t.start, t.end)); }
+        if (k == T.MINUS && !ends_value(prev))                                      { tight = 1; }
+        if (k == T.RBRACK && prev == T.LBRACK && starts_type(f.kinds.items[i + 1])) { tight = 1; }
+        i = i + 1;
+    }
+    ret buf.view_of(?out);
+}

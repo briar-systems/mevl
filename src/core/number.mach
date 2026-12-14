@@ -1,0 +1,68 @@
+# numbers as mevl writes them: 12, 1_000, 0.5, 1e9, 0xff
+use std.text.parse.ParseError;
+use std.text.parse.parse_f64_len;
+use std.types.bool.bool;
+use std.types.result.res;
+use std.types.view.View;
+
+fun digit(c: u8) bool {
+    ret c >= '0' && c <= '9';
+}
+
+# the value of a hex digit, or 16 when the byte is not one
+fun hex(c: u8) u8 {
+    if (digit(c))             { ret c - '0'; }
+    if (c >= 'a' && c <= 'f') { ret c - 'a' + 10; }
+    if (c >= 'A' && c <= 'F') { ret c - 'A' + 10; }
+    ret 16;
+}
+
+# the number some bytes spell. gives 0 when they do not spell one
+# ---
+# text: the bytes, all of which must belong to the number. each _ is skipped
+# out:  where the number goes. left alone when there is none
+# ret:  1 when the bytes spell a number, 0 when they do not
+pub fun read(text: View, out: *f64) bool {
+    var digits: [64]u8;
+    var n:      u64 = 0;
+    var i:      u64 = 0;
+    for (i < text.len) {
+        if (text.data[i] != '_') {
+            if (n == 63) { ret 0; }
+            digits[n] = text.data[i];
+            n         = n + 1;
+        }
+        i = i + 1;
+    }
+    if (n > 2 && digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X')) {
+        var v: f64 = 0.0;
+        i = 2;
+        for (i < n) {
+            if (hex(digits[i]) == 16) { ret 0; }
+            v = v * 16.0 + hex(digits[i])::f64;
+            i = i + 1;
+        }
+        @out = v;
+        ret 1;
+    }
+    # digits, then a dot and digits, then an e with a sign and digits
+    i = 0;
+    for (i < n && digit(digits[i])) { i = i + 1; }
+    if (i == 0) { ret 0; }
+    if (i < n && digits[i] == '.') {
+        i = i + 1;
+        if (i == n || !digit(digits[i])) { ret 0; }
+        for (i < n && digit(digits[i])) { i = i + 1; }
+    }
+    if (i < n && (digits[i] == 'e' || digits[i] == 'E')) {
+        i = i + 1;
+        if (i < n && (digits[i] == '+' || digits[i] == '-')) { i = i + 1; }
+        if (i == n || !digit(digits[i]))                     { ret 0; }
+        for (i < n && digit(digits[i])) { i = i + 1; }
+    }
+    if (i != n) { ret 0; }
+    val got: res[f64, ParseError] = parse_f64_len(?digits[0], n);
+    if (sel got.err) { ret 0; }
+    @out = got.ok;
+    ret 1;
+}

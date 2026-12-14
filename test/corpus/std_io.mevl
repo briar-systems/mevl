@@ -1,0 +1,34 @@
+use std.console
+use std.file
+use std.math
+use std.time
+
+# each run of the corpus has a file of its own
+var path: str = "out/corpus_{math.floor(math.random() * 1000000000)}.txt"
+file.write(path, "line one\nline two\n")
+var back: str = file.read(path)
+console.print(back.len)  #> 18
+console.write(back)      #> line one
+#> line two
+file.write(path, "")
+console.print(file.read(path).len)  #> 0
+var e: err = try do
+    file.read("out/no/such/file.txt")
+end
+console.print(e.message)  #> cannot read out/no/such/file.txt
+e = try do
+    file.write("out/no/such/dir/file.txt", "x")
+end
+console.print(e.message)  #> cannot write out/no/such/dir/file.txt
+
+console.print(time.now() > 1700000000)  #> true
+var before: num = time.clock()
+time.sleep(0.02)
+var took: num = time.clock() - before
+console.print(took >= 0.02 and took < 2)  #> true
+time.sleep(0)
+time.sleep(-1)
+console.error("to the problem output")  #> to the problem output
+console.write(1)
+console.write("two")
+console.print(nil)  #> 1twonil

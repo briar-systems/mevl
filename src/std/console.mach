@@ -1,0 +1,90 @@
+# the natives of std.console: the mach side of the functions console.mevl
+# declares with no body
+use mevl.vm.native;
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.view;
+use mevl.vm.fail;
+use mevl.vm.handle;
+use mevl.vm.handle.Value;
+use mevl.vm.machine;
+use mevl.vm.ops;
+use mevl.vm.sched;
+use mevl.vm.state.Call;
+use mevl.vm.state.Vm;
+use V:        mevl.vm.value;
+use fs:       std.filesystem;
+use io_error: std.io.error;
+use std.sync.mutex;
+use std.types.bool.bool;
+use std.types.result.res;
+use std.types.view.View;
+
+fun print(c: *Call) Value {
+    val b: *Buf = ops.scratch(c.worker);
+    ops.show(c.vm, b, c.args[0], 0);
+    buf.byte(b, '\n');
+    fail.write(c.vm, c.vm.out, buf.view_of(b));
+    ret handle.NIL;
+}
+
+fun write(c: *Call) Value {
+    val b: *Buf = ops.scratch(c.worker);
+    ops.show(c.vm, b, c.args[0], 0);
+    fail.write(c.vm, c.vm.out, buf.view_of(b));
+    ret handle.NIL;
+}
+
+fun error(c: *Call) Value {
+    val b: *Buf = ops.scratch(c.worker);
+    ops.show(c.vm, b, c.args[0], 0);
+    buf.byte(b, '\n');
+    fail.write(c.vm, c.vm.err, buf.view_of(b));
+    ret handle.NIL;
+}
+
+# read one line of the vm's input into a buffer, without its end. gives 0 at the input's end
+fun line(vm: *Vm, into: *Buf) bool {
+    var any: bool = 0;
+    for {
+        for (vm.input_at < vm.input.len) {
+            val byte: u8 = vm.input.items[vm.input_at];
+            vm.input_at = vm.input_at + 1;
+            if (byte == '\n') { ret 1; }
+            if (byte != '\r') { buf.byte(into, byte); }
+            any = 1;
+        }
+        var chunk: [4096]u8;
+        val got:   res[u64, io_error.Error] = fs.read(fs.STDIN, ?chunk[0], 4096);
+        if (sel got.err) { ret any; }
+        if (got.ok == 0) { ret any; }
+        vm.input.len = 0;
+        vm.input_at  = 0;
+        buf.add(?vm.input, View{data: ?chunk[0], len: got.ok});
+    }
+    ret any;
+}
+
+fun read(c: *Call) Value {
+    # the wait for input is spent outside the vm, so other tasks go on
+    var into: Buf = buf.init(c.vm.a);
+    sched.leave(c.worker);
+    mutex.lock(?c.vm.input_lock);
+    val got: bool = line(c.vm, ?into);
+    mutex.unlock(?c.vm.input_lock);
+    sched.enter(c.worker);
+    var v: Value = handle.NIL;
+    if (got) { v = handle.str(c.vm, buf.view_of(?into)); }
+    buf.dnit(?into);
+    ret v;
+}
+
+# supply the natives of std.console to a vm
+# ---
+# vm: the vm they are bound in
+pub fun install(vm: *Vm) {
+    machine.bind(vm, "std.console.print", print);
+    machine.bind(vm, "std.console.write", write);
+    machine.bind(vm, "std.console.error", error);
+    machine.bind(vm, "std.console.read", read);
+}

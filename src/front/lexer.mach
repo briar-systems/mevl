@@ -1,0 +1,293 @@
+# the lexer: text to tokens. comments and line breaks are kept, since the formatter needs them
+use A: std.allocator;
+use mevl.core.list;
+use mevl.core.list.List;
+use mevl.core.view;
+use mevl.front.diag;
+use mevl.front.diag.Diags;
+use T: mevl.front.token;
+use mevl.front.token.Token;
+use std.types.bool.bool;
+use std.types.view.View;
+
+# a file's text as tokens
+# ---
+# text:   the text that was lexed
+# tokens: every token in order, the last an EOF
+# lines:  the byte offset each line starts at
+pub rec Lexed {
+    text:   View;
+    tokens: List[Token];
+    lines:  List[u32];
+}
+
+# the state of one pass over text
+# ---
+# text:  the text being read
+# at:    byte offset of the next byte to read
+# line:  the line that byte is on, counted from 1
+# diags: where problems are recorded
+rec Lexer {
+    text:  View;
+    at:    u32;
+    line:  u32;
+    diags: *Diags;
+}
+
+# split a file's text into tokens
+# ---
+# a:     allocator the token and line lists are made from
+# text:  the whole text of the file, which the result keeps a view of
+# diags: where problems are recorded
+# ret:   the tokens and the line starts
+pub fun lex(a: *A.Allocator, text: View, diags: *Diags) Lexed {
+    var out: Lexed;
+    out.text   = text;
+    out.tokens = list.init[Token](a);
+    out.lines  = list.init[u32](a);
+    list.push[u32](?out.lines, 0);
+    var i: u32 = 0;
+    for (i::u64 < text.len) {
+        if (text.data[i] == '\n') { list.push[u32](?out.lines, i + 1); }
+        i = i + 1;
+    }
+    var l: Lexer = Lexer{text: text, at: 0, line: 1, diags: diags};
+    for {
+        val t: Token = next(?l);
+        list.push[Token](?out.tokens, t);
+        if (t.kind == T.EOF) { brk; }
+    }
+    ret out;
+}
+
+# the line and column of a byte offset, both counted from 1
+# ---
+# x:      the lexed file
+# offset: byte offset into its text
+# line:   where the line is written
+# column: where the column is written, counted in bytes
+pub fun locate(x: *Lexed, offset: u32, line: *u32, column: *u32) {
+    var lo: u64 = 0;
+    var hi: u64 = x.lines.len;
+    for (lo + 1 < hi) {
+        val mid: u64 = (lo + hi) / 2;
+        if (x.lines.items[mid] <= offset) { lo = mid; }
+        or                                { hi = mid; }
+    }
+    @line   = lo::u32 + 1;
+    @column = offset - x.lines.items[lo] + 1;
+}
+
+# the byte ahead places past the next one, or 0 past the end of the text
+fun peek(l: *Lexer, ahead: u32) u8 {
+    if ((l.at + ahead)::u64 >= l.text.len) { ret 0; }
+    ret l.text.data[l.at + ahead];
+}
+
+fun is_digit(c: u8) bool {
+    ret c >= '0' && c <= '9';
+}
+
+fun is_hex(c: u8) bool {
+    ret is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+# whether a byte can be part of a name: a letter, a digit, _ or any byte from 0x80 up
+fun is_name(c: u8) bool {
+    ret (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || is_digit(c) || c >= 0x80;
+}
+
+# the next token, or an EOF at the end of the text
+fun next(l: *Lexer) Token {
+    for (peek(l, 0) == ' ' || peek(l, 0) == '\t' || peek(l, 0) == '\r') { l.at = l.at + 1; }
+    var t: Token = Token{kind: T.EOF, start: l.at, end: l.at, line: l.line};
+    if (l.at::u64 >= l.text.len) { ret t; }
+    val c: u8 = peek(l, 0);
+    l.at = l.at + 1;
+    if (c == '\n') {
+        t.kind = T.NEWLINE;
+        l.line = l.line + 1;
+    }
+    or (c == '\\' && rest_is_blank(l)) {
+        t.kind = T.CONTINUE;
+        for (peek(l, 0) != '\n' && peek(l, 0) != 0) { l.at = l.at + 1; }
+        if (peek(l, 0) == '\n') {
+            l.at   = l.at + 1;
+            l.line = l.line + 1;
+        }
+    }
+    or (c == '#') {
+        t.kind = T.COMMENT;
+        for (peek(l, 0) != '\n' && peek(l, 0) != 0) { l.at = l.at + 1; }
+    }
+    or (is_digit(c)) {
+        t.kind = T.NUMBER;
+        number(l, c);
+    }
+    or (is_name(c)) {
+        for (is_name(peek(l, 0))) { l.at = l.at + 1; }
+        t.kind = T.word(view.cut(l.text, t.start, l.at));
+    }
+    or (c == '"') {
+        t.kind = T.TEXT;
+        text(l, t.start);
+    }
+    or (c == '\'') {
+        t.kind = T.RAW;
+        raw(l, t.start);
+    }
+    or {
+        t.kind = punctuation(l, c);
+        if (t.kind == T.BAD) { diag.add(l.diags, t.start, l.at, "this character is not part of mevl"); }
+    }
+    t.end = l.at;
+    ret t;
+}
+
+# whether only spaces stand between here and the end of the line
+fun rest_is_blank(l: *Lexer) bool {
+    var i: u32 = 0;
+    for (peek(l, i) == ' ' || peek(l, i) == '\t' || peek(l, i) == '\r') { i = i + 1; }
+    ret peek(l, i) == '\n' || peek(l, i) == 0;
+}
+
+# the rest of a number whose first digit is already taken
+fun number(l: *Lexer, first: u8) {
+    if (first == '0' && (peek(l, 0) == 'x' || peek(l, 0) == 'X')) {
+        l.at = l.at + 1;
+        for (is_hex(peek(l, 0)) || peek(l, 0) == '_') { l.at = l.at + 1; }
+        ret;
+    }
+    for (is_digit(peek(l, 0)) || peek(l, 0) == '_') { l.at = l.at + 1; }
+    # a fraction needs a digit after the dot, which leaves 1..10 a range
+    if (peek(l, 0) == '.' && is_digit(peek(l, 1))) {
+        l.at = l.at + 1;
+        for (is_digit(peek(l, 0)) || peek(l, 0) == '_') { l.at = l.at + 1; }
+    }
+    if (peek(l, 0) == 'e' || peek(l, 0) == 'E') {
+        var sign: u32 = 0;
+        if (peek(l, 1) == '+' || peek(l, 1) == '-') { sign = 1; }
+        if (is_digit(peek(l, 1 + sign))) {
+            l.at = l.at + 1 + sign;
+            for (is_digit(peek(l, 0))) { l.at = l.at + 1; }
+        }
+    }
+}
+
+# the rest of a "text". braces hold code, which may hold more text
+fun text(l: *Lexer, start: u32) {
+    for {
+        val c: u8 = peek(l, 0);
+        if (c == 0 || c == '\n') {
+            diag.add(l.diags, start, l.at, "this text is never closed");
+            ret;
+        }
+        l.at = l.at + 1;
+        if (c == '"')                                           { ret; }
+        if (c == '\\' && peek(l, 0) != 0 && peek(l, 0) != '\n') { l.at = l.at + 1; }
+        if (c == '{') {
+            var depth: u32 = 1;
+            for (depth > 0) {
+                val t: Token = next(l);
+                if (t.kind == T.LBRACE) { depth = depth + 1; }
+                if (t.kind == T.RBRACE) { depth = depth - 1; }
+                if (t.kind == T.EOF || t.kind == T.NEWLINE) {
+                    diag.add(l.diags, start, t.start, "this text is never closed");
+                    l.at = t.start;
+                    ret;
+                }
+            }
+        }
+    }
+}
+
+# the rest of a 'raw text'. two quotes in a row are one quote
+fun raw(l: *Lexer, start: u32) {
+    for {
+        val c: u8 = peek(l, 0);
+        if (c == 0 || c == '\n') {
+            diag.add(l.diags, start, l.at, "this text is never closed");
+            ret;
+        }
+        l.at = l.at + 1;
+        if (c == '\'') {
+            if (peek(l, 0) != '\'') { ret; }
+            l.at = l.at + 1;
+        }
+    }
+}
+
+# the kind of the punctuation that starts with c, which is already taken, or BAD
+fun punctuation(l: *Lexer, c: u8) u8 {
+    val n: u8 = peek(l, 0);
+    if (c == '(') { ret T.LPAREN; }
+    if (c == ')') { ret T.RPAREN; }
+    if (c == '[') { ret T.LBRACK; }
+    if (c == ']') { ret T.RBRACK; }
+    if (c == '{') { ret T.LBRACE; }
+    if (c == '}') { ret T.RBRACE; }
+    if (c == ',') { ret T.COMMA; }
+    if (c == ':') { ret T.COLON; }
+    if (c == '@') { ret T.AT; }
+    if (c == '+') { ret T.PLUS; }
+    if (c == '-') { ret T.MINUS; }
+    if (c == '*') { ret T.STAR; }
+    if (c == '%') { ret T.PERCENT; }
+    if (c == '.') {
+        if (n != '.') { ret T.DOT; }
+        l.at = l.at + 1;
+        ret T.DOTDOT;
+    }
+    if (c == '/') {
+        if (n != '/') { ret T.SLASH; }
+        l.at = l.at + 1;
+        ret T.SLASH2;
+    }
+    if (c == '=') {
+        if (n != '=') { ret T.ASSIGN; }
+        l.at = l.at + 1;
+        ret T.EQ;
+    }
+    if (c == '<') {
+        if (n != '=') { ret T.LT; }
+        l.at = l.at + 1;
+        ret T.LE;
+    }
+    if (c == '>') {
+        if (n != '=') { ret T.GT; }
+        l.at = l.at + 1;
+        ret T.GE;
+    }
+    if (c == '!' && n == '=') {
+        l.at = l.at + 1;
+        ret T.NE;
+    }
+    ret T.BAD;
+}
+
+# the tokens of the code inside one pair of text braces, starting after the {
+# and ending in an EOF that sits on the closing }
+# ---
+# a:     allocator the list is made from
+# text:  the whole text of the file
+# start: byte offset just past the {
+# line:  the line the text is on, counted from 1
+# diags: where problems are recorded
+# ret:   the tokens, the last an EOF at the closing } or at the end of the line
+pub fun lex_inner(a: *A.Allocator, text: View, start: u32, line: u32, diags: *Diags) List[Token] {
+    var out:   List[Token] = list.init[Token](a);
+    var l:     Lexer       = Lexer{text: text, at: start, line: line, diags: diags};
+    var depth: u32         = 0;
+    for {
+        var t: Token = next(?l);
+        if (t.kind == T.LBRACE) { depth = depth + 1; }
+        if (t.kind == T.RBRACE) {
+            if (depth == 0) { t.kind = T.EOF; }
+            or              { depth = depth - 1; }
+        }
+        if (t.kind == T.NEWLINE) { t.kind = T.EOF; }
+        list.push[Token](?out, t);
+        if (t.kind == T.EOF) { brk; }
+    }
+    ret out;
+}

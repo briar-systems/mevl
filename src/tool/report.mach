@@ -1,0 +1,51 @@
+# problems as text a person reads: where, what, and the line it is on
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.front.diag.Diag;
+use std.types.view.View;
+
+# one problem as text: its file, line and column with the message, then the
+# line it is on, and under that a ^ for each byte that is wrong
+# ---
+# out: buffer the text is added to
+# d:   the problem
+pub fun render(out: *Buf, d: *Diag) {
+    var line:  u64 = 1;
+    var start: u64 = 0;
+    var i:     u64 = 0;
+    for (i < d.start::u64 && i < d.text.len) {
+        if (d.text.data[i] == '\n') {
+            line  = line + 1;
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    var end: u64 = start;
+    for (end < d.text.len && d.text.data[end] != '\n') { end = end + 1; }
+    val column: u64 = d.start::u64 - start;
+    buf.add(out, d.file);
+    buf.byte(out, ':');
+    buf.uint(out, line);
+    buf.byte(out, ':');
+    buf.uint(out, column + 1);
+    buf.text(out, ": ");
+    buf.add(out, d.message);
+    buf.text(out, "\n    ");
+    buf.add(out, View{data: ?d.text.data[start], len: end - start});
+    buf.text(out, "\n    ");
+    i = 0;
+    for (i < column) {
+        if (d.text.data[start + i] == '\t') { buf.byte(out, '\t'); }
+        or                                  { buf.byte(out, ' '); }
+        i = i + 1;
+    }
+    var marks: u64 = d.end::u64 - d.start::u64;
+    if (marks > end - d.start::u64) { marks = end - d.start::u64; }
+    if (marks == 0)                 { marks = 1; }
+    i = 0;
+    for (i < marks) {
+        buf.byte(out, '^');
+        i = i + 1;
+    }
+    buf.byte(out, '\n');
+}

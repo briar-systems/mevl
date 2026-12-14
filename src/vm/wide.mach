@@ -1,0 +1,743 @@
+# the instructions that work outside the interpreter's loop: the ones that are
+# long, the ones on values whose type is only known as the program runs, and the
+# ones that can make a task wait
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use C: mevl.image.code;
+use F: mevl.image.format;
+use mevl.vm.fail;
+use mevl.vm.heap.Local;
+use O: mevl.vm.object;
+use mevl.vm.ops;
+use S: mevl.vm.state;
+use mevl.vm.state.Chan;
+use mevl.vm.state.Frame;
+use mevl.vm.state.Task;
+use mevl.vm.state.Vm;
+use mevl.vm.state.Worker;
+use mevl.vm.sync;
+use V: mevl.vm.value;
+use mevl.vm.value.Value;
+use std.memory;
+use std.types.bool.bool;
+use std.types.string.str;
+
+pub val MORE:    u8  = 11;           # what next gives when a walk has another item
+val     LONGEST: f64 = 100000000.0;  # the longest array a range may make
+
+# fail because an index picks no item of an array or text
+# ---
+# w:     the worker whose scratch space the message is built in
+# t:     the task that fails
+# index: the index as it was given, which need not be a number
+# len:   how many items there are
+# ret:   FAILED
+pub fun no_item(w: *Worker, t: *Task, index: Value, len: u64) u8 {
+    if (!V.is_num(index)) { ret fail.raise_type(w, t, "an item is picked by a number", index); }
+    val x: f64 = V.as_num(index);
+    if (x != x::i64::f64) { ret fail.raise_text(w, t, "an item is picked by a whole number, and this is ", x); }
+    ret fail.raise_text(w, t, "there is no item ", x, " in an array of ", len);
+}
+
+# fail with a message of four parts: before, the name of a type, after, and what v is
+fun wrong(w: *Worker, t: *Task, before: str, type: u32, after: str, v: Value) u8 {
+    val b: *Buf = ops.scratch(w);
+    buf.text(b, before);
+    ops.type_name(w.vm, b, type);
+    buf.text(b, after);
+    ops.what(w.vm, b, v);
+    ret fail.raise_built(w, t);
+}
+
+# fail because a value is not of the type needed where it goes
+# ---
+# w:    the worker whose scratch space the message is built in
+# t:    the task that fails
+# type: the type needed, as an index into the image's types
+# v:    the value given instead
+# ret:  FAILED
+pub fun wrong_type(w: *Worker, t: *Task, type: u32, v: Value) u8 {
+    ret wrong(w, t, "a ", type, " is needed here, and this is ", v);
+}
+
+# fail because a value is not of the item type of the array or channel it was given to
+# ---
+# w:    the worker whose scratch space the message is built in
+# t:    the task that fails
+# type: the item type, as an index into the image's types
+# v:    the value given
+# ret:  FAILED
+pub fun wrong_item(w: *Worker, t: *Task, type: u32, v: Value) u8 {
+    ret wrong(w, t, "this holds ", type, ", and it was given ", v);
+}
+
+# fail because a native function gave back a value that is not of its declared type
+# ---
+# w:    the worker whose scratch space the message is built in
+# t:    the task that fails
+# type: the declared result type, as an index into the image's types
+# v:    the value the native gave back
+# ret:  FAILED
+pub fun wrong_result(w: *Worker, t: *Task, type: u32, v: Value) u8 {
+    ret wrong(w, t, "a native function declared to give back a ", type, " gave back ", v);
+}
+
+# a one-byte text
+fun char(l: *Local, c: u8) Value {
+    val s: *F.Str = O.str_new(l, 1);
+    O.bytes(s)[0] = c;
+    ret V.obj(s::ptr);
+}
+
+# step a walk over r[0] with its place in r[1]: the next key goes to r[2] and its
+# value to r[3]. an array or text has the item's number as its key
+# ---
+# w:   the worker whose memory the one-byte text of a walk over text comes from
+# t:   the task that fails when r[0] cannot be walked
+# r:   the four registers of the walk
+# ret: MORE, 0 when there are no more, or FAILED when r[0] is not an array, a
+#      record or text
+pub fun next(w: *Worker, t: *Task, r: *Value) u8 {
+    val at: u64 = V.as_num(r[1])::u64;
+    val k:  u8  = V.kind(r[0]);
+    if (k == F.K_ARRAY) {
+        val a: *O.Array = V.head(r[0])::*O.Array;
+        if (at >= a.len) { ret 0; }
+        r[3] = O.array_at(a, at);
+    }
+    or (k == F.K_STR) {
+        val s: *F.Str = V.head(r[0])::*F.Str;
+        if (at >= s.len) { ret 0; }
+        r[3] = char(?w.local, O.bytes(s)[at]);
+    }
+    or (k == F.K_REC) {
+        var place: u64      = at;
+        val e:     *O.Entry = O.rec_next(V.head(r[0])::*O.Rec, ?place);
+        if (e == nil) { ret 0; }
+        r[1] = V.num(place::f64);
+        r[2] = e.key;
+        r[3] = e.value;
+        ret MORE;
+    }
+    or { ret fail.raise_what(w, t, r[0], " is not an array, a record or text to walk"); }
+    r[1] = V.num((at + 1)::f64);
+    r[2] = r[1];
+    ret MORE;
+}
+
+# pull the ends of a slice in to what exists: from and count of what is left.
+# gives 0 when an end is not a number, and then the task has failed
+fun ends(w: *Worker, t: *Task, lo: Value, hi: Value, len: u64, from: *u64, count: *u64) bool {
+    var first: f64 = 1.0;
+    var last:  f64 = len::f64;
+    if (lo != V.NIL) { first = V.as_num(lo); }
+    if (hi != V.NIL) { last = V.as_num(hi); }
+    if ((lo != V.NIL && !V.is_num(lo)) || (hi != V.NIL && !V.is_num(hi)) || first != first || last != last) {
+        fail.raise(t, "the ends of a slice are numbers");
+        ret 0;
+    }
+    if (first < 1.0)     { first = 1.0; }
+    if (last > len::f64) { last = len::f64; }
+    @from  = 0;
+    @count = 0;
+    if (first <= last) {
+        @from  = first::u64 - 1;
+        @count = last::u64 - first::u64 + 1;
+    }
+    ret 1;
+}
+
+# a new text or array of items lo to hi of o. a nil end is the first or the last
+fun slice(w: *Worker, t: *Task, o: Value, lo: Value, hi: Value, out: *Value) u8 {
+    var from:  u64 = 0;
+    var count: u64 = 0;
+    if (V.is(o, F.K_STR)) {
+        val s: *F.Str = V.head(o)::*F.Str;
+        if (!ends(w, t, lo, hi, s.len, ?from, ?count)) { ret S.FAILED; }
+        val made: *F.Str = O.str_new(?w.local, count);
+        memory.raw_copy(O.bytes(made)::ptr, (?O.bytes(s)[from])::ptr, count);
+        @out = V.obj(made::ptr);
+        ret 0;
+    }
+    if (V.is(o, F.K_ARRAY)) {
+        val a: *O.Array = V.head(o)::*O.Array;
+        if (!ends(w, t, lo, hi, a.len, ?from, ?count)) { ret S.FAILED; }
+        val made: *O.Array = O.array_new(?w.local, a.head.aux, count);
+        var i:    u64      = 0;
+        for (i < count) {
+            O.array_push(?w.local, made, O.array_at(a, from + i));
+            i = i + 1;
+        }
+        @out = V.obj(made::ptr);
+        ret 0;
+    }
+    ret fail.raise_what(w, t, o, " is not an array or text to slice");
+}
+
+# read a key of a value whose type is only known now
+fun get(w: *Worker, t: *Task, o: Value, key: Value, out: *Value) u8 {
+    val k: u8 = V.kind(o);
+    if (k == F.K_REC) { @out = O.rec_get(V.head(o)::*O.Rec, key); }
+    or (k == F.K_STRICT && V.is(key, F.K_STR)) {
+        val at: u32 = ops.field_of(w.vm, V.head(o).aux, V.head(key)::*F.Str);
+        if (at == V.head(o).spare::u32) { ret fail.raise_type(w, t, "there is no field of that name", o); }
+        @out = O.fields(V.head(o)::*O.Strict)[at];
+    }
+    or ((k == F.K_ARRAY || k == F.K_STR) && ops.is_text(key, "len")) {
+        if (k == F.K_ARRAY) { @out = V.num((V.head(o)::*O.Array).len::f64); }
+        or                  { @out = V.num((V.head(o)::*F.Str).len::f64); }
+    }
+    or (k == F.K_ARRAY) {
+        val a:  *O.Array = V.head(o)::*O.Array;
+        val at: u64      = ops.place(key, a.len);
+        if (at == a.len) { ret no_item(w, t, key, a.len); }
+        @out = O.array_at(a, at);
+    }
+    or (k == F.K_STR) {
+        val s:  *F.Str = V.head(o)::*F.Str;
+        val at: u64    = ops.place(key, s.len);
+        if (at == s.len) { ret no_item(w, t, key, s.len); }
+        @out = char(?w.local, O.bytes(s)[at]);
+    }
+    or { ret fail.raise_what(w, t, o, " has no keys to read"); }
+    ret 0;
+}
+
+# set a key of a value whose type is only known now. what it holds stays of its type
+fun set(w: *Worker, t: *Task, o: Value, key: Value, v: Value) u8 {
+    val k: u8 = V.kind(o);
+    if (k == F.K_REC) {
+        if (key == V.NIL) { ret fail.raise(t, "nil cannot be a key"); }
+        O.rec_set(?w.local, V.head(o)::*O.Rec, key, v);
+    }
+    or (k == F.K_STRICT && V.is(key, F.K_STR)) {
+        val type: *F.TypeRec = ?w.vm.image.types[V.head(o).aux];
+        val at:   u32        = ops.field_of(w.vm, V.head(o).aux, V.head(key)::*F.Str);
+        if (at == type.count) { ret fail.raise_type(w, t, "there is no field of that name", o); }
+        val want: u32 = w.vm.image.links[type.links + type.count + at];
+        if (v != V.NIL && !ops.conforms(w.vm, v, want)) { ret wrong_type(w, t, want, v); }
+        O.fields(V.head(o)::*O.Strict)[at] = v;
+    }
+    or (k == F.K_ARRAY) {
+        val a:  *O.Array = V.head(o)::*O.Array;
+        val at: u64      = ops.place(key, a.len);
+        val it: *O.Items = a.items;
+        if (at == a.len || at >= it.cap)                      { ret no_item(w, t, key, a.len); }
+        if (v != V.NIL && !ops.conforms(w.vm, v, a.head.aux)) { ret wrong_item(w, t, a.head.aux, v); }
+        O.values(it)[at] = v;
+    }
+    or { ret fail.raise_what(w, t, o, " has no keys to set"); }
+    ret 0;
+}
+
+# go into a function with count values in the registers after at, which is
+# counted from the stack's start. the values are checked when the call was
+# written on an any, where the checker could not see them
+fun enter(w: *Worker, t: *Task, at: u32, fv: Value, count: u32, checked: bool) u8 {
+    val vm: *Vm = w.vm;
+    if (!V.is(fv, F.K_FN)) { ret fail.raise_what(w, t, fv, " is not a function to call"); }
+    val made: *F.Fn    = V.head(fv)::*F.Fn;
+    val p:    *S.Proto = ?vm.protos[made.head.aux];
+    if (!sync.grow(vm, t, at + 1 + p.nregs)) { ret fail.raise(t, "the calls go too deep"); }
+    if (!checked) {
+        val st: u8 = settle(w, t, ?vm.image.funs[made.head.aux], ?t.stack[at + 1], count);
+        if (st != 0) { ret st; }
+    }
+    t.depth           = t.depth + 1;
+    t.frames[t.depth] = Frame{pc: p.pc, fn: made, base: at + 1};
+    ret 0;
+}
+
+# check count values against a function's parameters, and pass nil for the rest
+# ---
+# w:     the worker whose scratch space a failure's message is built in
+# t:     the task that fails
+# f:     the function called
+# args:  the first of the values, in registers with room for every parameter
+# count: how many values were given
+# ret:   0, or FAILED when there are too many values, one is not of its
+#        parameter's type, or f is a file's own code
+pub fun settle(w: *Worker, t: *Task, f: *F.FunRec, args: *Value, count: u32) u8 {
+    val vm: *Vm = w.vm;
+    if (f.type == F.NONE) { ret fail.raise(t, "a file's own code cannot be called"); }
+    val type: *F.TypeRec = ?vm.image.types[f.type];
+    if (count > type.count) { ret fail.raise_text(w, t, "this function takes ", type.count::u64, " values, and it was given ", count::u64); }
+    var i: u32 = 0;
+    for (i < type.count) {
+        if (i >= count) { args[i] = V.NIL; }
+        or (args[i] != V.NIL && !ops.conforms(vm, args[i], vm.image.links[type.links + i])) {
+            ret wrong_type(w, t, vm.image.links[type.links + i], args[i]);
+        }
+        i = i + 1;
+    }
+    ret 0;
+}
+
+# start a task on the function in r[0] with count values after it. r[0] becomes the task
+fun run(w: *Worker, t: *Task, r: *Value, count: u32, checked: bool) u8 {
+    if (!V.is(r[0], F.K_FN)) { ret fail.raise_what(w, t, r[0], " is not a function to run"); }
+    val made: *F.Fn = V.head(r[0])::*F.Fn;
+    if (!checked) {
+        val st: u8 = settle(w, t, ?w.vm.image.funs[made.head.aux], ?r[1], count);
+        if (st != 0) { ret st; }
+    }
+    val started: *Task = sync.spawn(w.vm, ?w.local, made, ?r[1], count);
+    r[0] = V.obj(started::ptr);
+    sync.ready(w.vm, started);
+    ret 0;
+}
+
+# take what another task gave back into out, once it has ended. gives BLOCKED until then
+fun wait(w: *Worker, t: *Task, other: Value, out: *Value) u8 {
+    if (!V.is(other, F.K_TASK)) { ret fail.raise_what(w, t, other, " is not a task to wait for"); }
+    val o: *Task = V.head(other)::*Task;
+    if (o == t) { ret fail.raise(t, "a task cannot wait for itself"); }
+    val st: u8 = sync.join(t, o);
+    if (st != 0) { ret st; }
+    # a task that failed fails whoever waits for it, the same way
+    if (o.failed) {
+        o.taken = 1;
+        ret fail.raise_value(t, o.result);
+    }
+    @out = o.result;
+    ret 0;
+}
+
+# send a value to a channel. unless checked, it is first held to the channel's item type
+fun send(w: *Worker, t: *Task, to: Value, v: Value, checked: bool) u8 {
+    if (!V.is(to, F.K_CHAN)) { ret fail.raise_what(w, t, to, " is not a channel to send to"); }
+    val c: *Chan = V.head(to)::*Chan;
+    if (v == V.NIL)                                     { ret fail.raise(t, "nil cannot be sent"); }
+    if (!checked && !ops.conforms(w.vm, v, c.head.aux)) { ret wrong_item(w, t, c.head.aux, v); }
+    if (!sync.send(w.vm, ?w.local, c, v))               { ret fail.raise(t, "this channel is done, so nothing more can be sent"); }
+    ret 0;
+}
+
+# call a member of a value whose type is only known now. r[0] takes the result,
+# r[1] is the value and count values follow it. at is where r[0] is in the stack
+fun invoke(w: *Worker, t: *Task, at: u32, count: u32, name: *F.Str) u8 {
+    val vm: *Vm    = w.vm;
+    val r:  *Value = ?t.stack[at];
+    val o:  Value  = r[1];
+    val k:  u8     = V.kind(o);
+    val fr: *Frame = ?t.frames[t.depth];
+    if (k == F.K_STRICT) {
+        val member: u32 = ops.member_of(vm, V.head(o).aux, name);
+        if (member != F.NONE) { ret enter(w, t, at, V.obj(vm.protos[member].fn::ptr), count + 1, 0); }
+    }
+    val key: Value = V.obj(name::ptr);
+    if (k == F.K_ARRAY && ops.is_text(key, "push") && count == 1) { ret push(w, t, o, r[2], 0); }
+    if (k == F.K_ARRAY && ops.is_text(key, "pop") && count == 0)  { ret pop(t, o, ?r[0]); }
+    if (k == F.K_CHAN && ops.is_text(key, "send") && count == 1)  { ret send(w, t, o, r[2], 0); }
+    if (k == F.K_CHAN && ops.is_text(key, "take") && count == 0) {
+        park(fr);
+        ret again(fr, sync.receive(t, V.head(o)::*Chan, ?r[0]));
+    }
+    if (k == F.K_CHAN && ops.is_text(key, "done") && count == 0) {
+        sync.close(vm, V.head(o)::*Chan);
+        ret 0;
+    }
+    if (k == F.K_TASK && ops.is_text(key, "wait") && count == 0) {
+        park(fr);
+        ret again(fr, wait(w, t, o, ?r[0]));
+    }
+    if (k == F.K_TASK && ops.is_text(key, "stop") && count == 0) {
+        sync.stop(vm, V.head(o)::*Task);
+        ret 0;
+    }
+    # anything else is a function kept under that name, which gets no this
+    val st: u8 = get(w, t, o, key, ?r[0]);
+    if (st != 0) { ret st; }
+    var i: u32 = 0;
+    for (i < count) {
+        r[i + 1] = r[i + 2];
+        i        = i + 1;
+    }
+    ret enter(w, t, at, r[0], count, 0);
+}
+
+# point a frame back at the instruction it is running. an instruction that
+# may have parked the task is run again when the task goes on, so its frame is
+# left pointing at it. the frame is set that way before the task can park,
+# because once parked it is no longer this thread's
+fun park(fr: *Frame) {
+    fr.pc = skip(fr.pc, -1);
+}
+
+# the outcome of an instruction run after park: unless the task now waits, the
+# frame moves past the instruction again
+fun again(fr: *Frame, st: u8) u8 {
+    if (st != S.BLOCKED) { fr.pc = skip(fr.pc, 1); }
+    ret st;
+}
+
+# the place in the code by instruction words on from pc, or back when by is negative
+#[inline("always")]
+fun skip(pc: *u32, by: i32) *u32 {
+    ret (pc::i64 + by::i64 * 4)::*u32;
+}
+
+# add a value to the end of an array. unless checked, it is first held to the
+# array's item type
+fun push(w: *Worker, t: *Task, to: Value, v: Value, checked: bool) u8 {
+    if (!V.is(to, F.K_ARRAY)) { ret fail.raise_what(w, t, to, " is not an array to push to"); }
+    val a: *O.Array = V.head(to)::*O.Array;
+    if (!checked && v != V.NIL && !ops.conforms(w.vm, v, a.head.aux)) { ret wrong_item(w, t, a.head.aux, v); }
+    O.array_push(?w.local, a, v);
+    ret 0;
+}
+
+# take the last item off an array into out, or nil when the array is empty
+fun pop(t: *Task, from: Value, out: *Value) u8 {
+    if (!V.is(from, F.K_ARRAY)) { ret fail.raise(t, "nil is not an array to pop from"); }
+    val a: *O.Array = V.head(from)::*O.Array;
+    val n: u64      = a.len;
+    @out = V.NIL;
+    if (n > 0) {
+        @out  = O.array_at(a, n - 1);
+        a.len = n - 1;
+    }
+    ret 0;
+}
+
+# item at of an array, for reading or writing. nil when there is none, and then
+# the task has failed
+fun item(w: *Worker, t: *Task, of: Value, at: Value) *Value {
+    if (!V.is(of, F.K_ARRAY)) {
+        fail.raise(t, "nil has no items");
+        ret nil;
+    }
+    val a:  *O.Array = V.head(of)::*O.Array;
+    val it: *O.Items = a.items;
+    val i:  u64      = ops.place(at, a.len);
+    if (i == a.len || i >= it.cap) {
+        no_item(w, t, at, a.len);
+        ret nil;
+    }
+    ret ?O.values(it)[i];
+}
+
+# arithmetic on two values that should be numbers
+fun arith(t: *Task, op: u8, x: Value, y: Value, out: *Value) u8 {
+    if (!V.is_num(x) || !V.is_num(y)) { ret fail.raise(t, "arithmetic needs a number on both sides, and one is nil"); }
+    val n: f64 = V.as_num(x);
+    val d: f64 = V.as_num(y);
+    if (op == C.ADD || op == C.ADDK)   { @out = V.num(n + d); }
+    or (op == C.SUB || op == C.SUBK)   { @out = V.num(n - d); }
+    or (op == C.MUL || op == C.MULK)   { @out = V.num(n * d); }
+    or (op == C.DIV || op == C.DIVK)   { @out = V.num(n / d); }
+    or (op == C.IDIV || op == C.IDIVK) { @out = V.num(V.floor(n / d)); }
+    or                                 { @out = V.num(n - V.floor(n / d) * d); }
+    ret 0;
+}
+
+# whether x is below y, or with equal set at most y, on numbers
+fun below(t: *Task, x: Value, y: Value, equal: bool, out: *bool) u8 {
+    if (!V.is_num(x) || !V.is_num(y)) { ret fail.raise(t, "comparing needs a number on both sides, and one is nil"); }
+    if (equal)                        { @out = V.as_num(x) <= V.as_num(y); }
+    or                                { @out = V.as_num(x) < V.as_num(y); }
+    ret 0;
+}
+
+# run the instruction a task stands at, whole. this is every instruction there
+# is. the interpreter's loop runs the common ones itself, and leaves to this
+# whatever does not go the short way. the frame is moved past the instruction
+# before it runs
+# ---
+# w:   the worker whose thread runs the task
+# t:   the task, which stands at the instruction to run
+# ret: 0 to go on, or DONE, FAILED, BLOCKED or YIELD
+pub fun step(w: *Worker, t: *Task) u8 {
+    val vm: *Vm    = w.vm;
+    val l:  *Local = ?w.local;
+    val fr: *Frame = ?t.frames[t.depth];
+    val r:  *Value = ?t.stack[fr.base];
+    val i:  u32    = @fr.pc;
+    fr.pc = ?fr.pc[1];
+    val op: u8  = C.op(i);
+    val a:  u32 = C.a(i);
+    val b:  u32 = C.b(i);
+    val c:  u32 = C.c(i);
+    if (op == C.NOP || op == C.ARG || op == C.CAPTURE) {}
+    or (op == C.MOVE)                                  { r[a] = r[b]; }
+    or (op == C.LOADK)                                 { r[a] = V.num(vm.image.nums[C.bx(i)]); }
+    or (op == C.LOADI)                                 { r[a] = V.num(C.sbx(i)::f64); }
+    or (op == C.LOADS)                                 { r[a] = vm.texts[C.bx(i)]; }
+    or (op == C.LOADNIL) {
+        var j: u32 = 0;
+        for (j <= b) {
+            r[a + j] = V.NIL;
+            j        = j + 1;
+        }
+    }
+    or (op == C.LOADBOOL) { r[a] = V.truth(b != 0); }
+    or (op == C.LOADFN)   { r[a] = V.obj(vm.protos[C.bx(i)].fn::ptr); }
+    or (op == C.CLOSURE) {
+        val n:    u64    = vm.image.funs[C.bx(i)].ncells::u64;
+        val made: *F.Fn  = O.fn_new(l, C.bx(i), n);
+        val into: *Value = O.cells(made);
+        var j:    u64    = 0;
+        for (j < n) {
+            val from: u32 = fr.pc[j];
+            if (C.a(from) == 0) { into[j] = r[C.b(from)]; }
+            or                  { into[j] = O.cells(fr.fn)[C.b(from)]; }
+            j = j + 1;
+        }
+        fr.pc = ?fr.pc[n];
+        r[a]  = V.obj(made::ptr);
+    }
+    or (op == C.GETG)                                                                                  { r[a] = vm.globals[C.bx(i)]; }
+    or (op == C.SETG)                                                                                  { vm.globals[C.bx(i)] = r[a]; }
+    or (op == C.CELL)                                                                                  { r[a] = V.obj(O.cell_new(l, r[b])::ptr); }
+    or (op == C.CELLGET)                                                                               { r[a] = (V.head(r[b])::*O.Cell).value; }
+    or (op == C.CELLSET)                                                                               { (V.head(r[a])::*O.Cell).value = r[b]; }
+    or (op == C.UPGET)                                                                                 { r[a] = (V.head(O.cells(fr.fn)[b])::*O.Cell).value; }
+    or (op == C.UPSET)                                                                                 { (V.head(O.cells(fr.fn)[a])::*O.Cell).value = r[b]; }
+    or (op == C.ADD || op == C.SUB || op == C.MUL || op == C.DIV || op == C.IDIV || op == C.MOD)       { ret arith(t, op, r[b], r[c], ?r[a]); }
+    or (op == C.ADDK || op == C.SUBK || op == C.MULK || op == C.DIVK || op == C.IDIVK || op == C.MODK) { ret arith(t, op, r[b], V.num(vm.image.nums[c]), ?r[a]); }
+    or (op == C.NEG) {
+        if (!V.is_num(r[b])) { ret fail.raise(t, "arithmetic needs a number, and this is nil"); }
+        r[a] = V.num(0.0 - V.as_num(r[b]));
+    }
+    or (op == C.EQ) { r[a] = V.truth(O.same(r[b], r[c])); }
+    or (op == C.NE) { r[a] = V.truth(!O.same(r[b], r[c])); }
+    or (op == C.LT || op == C.LE) {
+        var yes: bool = 0;
+        val st:  u8   = below(t, r[b], r[c], op == C.LE, ?yes);
+        if (st != 0) { ret st; }
+        r[a] = V.truth(yes);
+    }
+    or (op == C.NOT) { r[a] = V.truth(!V.yes(r[b])); }
+    or (op == C.JMP) { fr.pc = skip(fr.pc, C.sax(i)); }
+    or (op == C.JF) {
+        if (!V.yes(r[a])) { fr.pc = skip(fr.pc, C.sbx(i)); }
+    }
+    or (op == C.JT) {
+        if (V.yes(r[a])) { fr.pc = skip(fr.pc, C.sbx(i)); }
+    }
+    or (op == C.JNN) {
+        if (r[a] != V.NIL) { fr.pc = skip(fr.pc, C.sbx(i)); }
+    }
+    or (op == C.JLT || op == C.JLE || op == C.JEQ) {
+        var yes: bool = 0;
+        if (op == C.JEQ) { yes = O.same(r[b], r[c]); }
+        or {
+            val st: u8 = below(t, r[b], r[c], op == C.JLE, ?yes);
+            if (st != 0) { ret st; }
+        }
+        # a test skips the word after it, a JMP, when it comes out as a says
+        if (yes::u32 == a) { fr.pc = skip(fr.pc, 1); }
+    }
+    or (op == C.JLTK || op == C.JLEK || op == C.JGTK || op == C.JGEK || op == C.JEQK) {
+        val kc:  Value = V.num(vm.image.nums[c]);
+        var yes: bool  = 0;
+        var st:  u8    = 0;
+        if (op == C.JEQK)                 { yes = O.same(r[b], kc); }
+        or (op == C.JLTK || op == C.JLEK) { st = below(t, r[b], kc, op == C.JLEK, ?yes); }
+        or                                { st = below(t, kc, r[b], op == C.JGEK, ?yes); }
+        if (st != 0)                      { ret st; }
+        if (yes::u32 == a)                { fr.pc = skip(fr.pc, 1); }
+    }
+    or (op == C.FORPREP) {
+        if (!V.is_num(r[a]) || !V.is_num(r[a + 1])) { ret fail.raise(t, "a range needs a number at both ends, and one is nil"); }
+        if (V.as_num(r[a]) <= V.as_num(r[a + 1]))   { r[a + 2] = r[a]; }
+        or                                          { fr.pc = skip(fr.pc, C.sbx(i)); }
+    }
+    or (op == C.FORLOOP) {
+        val x: f64 = V.as_num(r[a]) + 1.0;
+        if (x <= V.as_num(r[a + 1])) {
+            r[a]     = V.num(x);
+            r[a + 2] = V.num(x);
+            fr.pc    = skip(fr.pc, C.sbx(i));
+        }
+    }
+    or (op == C.GETF) {
+        if (!V.is_obj(r[b])) { ret fail.raise(t, "nil has no fields to read"); }
+        r[a] = O.fields(V.head(r[b])::*O.Strict)[c];
+    }
+    or (op == C.SETF) {
+        if (!V.is_obj(r[a])) { ret fail.raise(t, "nil has no fields to set"); }
+        O.fields(V.head(r[a])::*O.Strict)[b] = r[c];
+    }
+    or (op == C.GETI) {
+        val at: *Value = item(w, t, r[b], r[c]);
+        if (at == nil) { ret S.FAILED; }
+        r[a] = @at;
+    }
+    or (op == C.SETI || op == C.SETIC) {
+        val at: *Value = item(w, t, r[a], r[b]);
+        if (at == nil)                                                                   { ret S.FAILED; }
+        if (op == C.SETIC && r[c] != V.NIL && !ops.conforms(vm, r[c], V.head(r[a]).aux)) { ret wrong_item(w, t, V.head(r[a]).aux, r[c]); }
+        @at = r[c];
+    }
+    or (op == C.LEN) {
+        if (!V.is_obj(r[b])) { ret fail.raise(t, "nil has no length"); }
+        r[a] = V.num((V.head(r[b])::*O.Array).len::f64);
+    }
+    or (op == C.SLEN) {
+        if (!V.is_obj(r[b])) { ret fail.raise(t, "nil has no length"); }
+        r[a] = V.num((V.head(r[b])::*F.Str).len::f64);
+    }
+    or (op == C.PUSH)  { ret push(w, t, r[a], r[b], 1); }
+    or (op == C.PUSHC) { ret push(w, t, r[a], r[b], 0); }
+    or (op == C.POP)   { ret pop(t, r[b], ?r[a]); }
+    or (op == C.ITERA || op == C.ITER) {
+        val more: u8 = next(w, t, ?r[a]);
+        if (more == MORE) { fr.pc = skip(fr.pc, C.sbx(i)); }
+        or                { ret more; }
+    }
+    or (op == C.CALLF) { ret enter(w, t, fr.base + a, V.obj(vm.protos[C.bx(i)].fn::ptr), vm.protos[C.bx(i)].nparams, 1); }
+    or (op == C.CALL) {
+        if (!V.is_obj(r[a])) { ret fail.raise(t, "nil is not a function to call"); }
+        ret enter(w, t, fr.base + a, r[a], b, 1);
+    }
+    or (op == C.CALLX) { ret enter(w, t, fr.base + a, r[a], b, 0); }
+    or (op == C.RET || op == C.RET0) {
+        var v: Value = V.NIL;
+        if (op == C.RET) { v = r[a]; }
+        if (t.depth == 0) {
+            t.result = v;
+            ret S.DONE;
+        }
+        t.stack[fr.base - 1] = v;
+        t.depth              = t.depth - 1;
+    }
+    or (op == C.CALLN) {
+        val nat:  *S.Bound = ?vm.bound[C.bx(i)];
+        val call: *S.Call  = ?w.call;
+        call.task   = t;
+        call.args   = ?r[a + 1];
+        call.count  = nat.nparams;
+        call.failed = 0;
+        call.parked = 0;
+        # a native that parks the task gives nothing back
+        r[a] = V.NIL;
+        val v: Value = nat.call(call).bits;
+        if (call.parked)                                                  { ret S.BLOCKED; }
+        if (call.failed)                                                  { ret S.FAILED; }
+        if (!nat.loose && v != V.NIL && !ops.conforms(vm, v, nat.result)) { ret wrong_result(w, t, nat.result, v); }
+        r[a] = v;
+    }
+    or (op == C.INVOKE) { ret invoke(w, t, fr.base + a, b, F.text(?vm.image, C.ax(@fr.pc))); }
+    or (op == C.CHECK) {
+        if (r[a] != V.NIL && !ops.conforms(vm, r[a], C.bx(i))) { ret wrong_type(w, t, C.bx(i), r[a]); }
+    }
+    or (op == C.TRY) { sync.open(vm, t, S.Handler{kind: S.H_TRY, reg: a::u8, depth: t.depth, pc: skip(fr.pc, C.sbx(i))}); }
+    or (op == C.LEAVE) {
+        var n: u32 = a;
+        for (n > 0) {
+            t.open = t.open - 1;
+            if (t.handlers[t.open].kind == S.H_LOCK) { sync.release(vm, t, t.handlers[t.open].key); }
+            n = n - 1;
+        }
+    }
+    or (op == C.FAIL) { ret fail.raise_value(t, r[a]); }
+    or (op == C.TEXT) { r[a] = ops.join(w, ?r[b], c); }
+    or (op == C.CAT || op == C.LTS || op == C.LES) {
+        if (!V.is(r[b], F.K_STR) || !V.is(r[c], F.K_STR)) { ret fail.raise(t, "text is needed on both sides, and one is nil"); }
+        val x: *F.Str = V.head(r[b])::*F.Str;
+        val y: *F.Str = V.head(r[c])::*F.Str;
+        if (op == C.CAT) { r[a] = ops.cat(l, x, y); }
+        or (op == C.LTS) { r[a] = V.truth(O.str_order(x, y) < 0); }
+        or               { r[a] = V.truth(O.str_order(x, y) <= 0); }
+    }
+    or (op == C.ADDX || op == C.LTX || op == C.LEX) {
+        val x: Value = r[b];
+        val y: Value = r[c];
+        if (V.is_num(x) && V.is_num(y)) {
+            if (op == C.ADDX) { r[a] = V.num(V.as_num(x) + V.as_num(y)); }
+            or (op == C.LTX)  { r[a] = V.truth(V.as_num(x) < V.as_num(y)); }
+            or                { r[a] = V.truth(V.as_num(x) <= V.as_num(y)); }
+        }
+        or (V.is(x, F.K_STR) && V.is(y, F.K_STR)) {
+            if (op == C.ADDX) { r[a] = ops.cat(l, V.head(x)::*F.Str, V.head(y)::*F.Str); }
+            or (op == C.LTX)  { r[a] = V.truth(O.str_order(V.head(x)::*F.Str, V.head(y)::*F.Str) < 0); }
+            or                { r[a] = V.truth(O.str_order(V.head(x)::*F.Str, V.head(y)::*F.Str) <= 0); }
+        }
+        or {
+            val m: *Buf = ops.scratch(w);
+            buf.text(m, "two numbers or two texts are needed here, and these are ");
+            ops.what(vm, m, x);
+            buf.text(m, " and ");
+            ops.what(vm, m, y);
+            ret fail.raise_built(w, t);
+        }
+    }
+    or (op == C.IS) { r[a] = V.truth(ops.conforms(vm, r[b], C.ax(@fr.pc))); }
+    or (op == C.AS) {
+        if (ops.conforms(vm, r[b], C.ax(@fr.pc))) { r[a] = r[b]; }
+        or                                        { r[a] = V.NIL; }
+    }
+    or (op == C.NEWREC)  { r[a] = V.obj(O.rec_new(l, b)::ptr); }
+    or (op == C.NEWS)    { r[a] = V.obj(ops.strict(vm, l, C.bx(i))::ptr); }
+    or (op == C.NEWARR)  { r[a] = V.obj(O.array_new(l, C.bx(i), 0)::ptr); }
+    or (op == C.NEWCHAN) { r[a] = V.obj(sync.chan_new(l, C.bx(i))::ptr); }
+    or (op == C.GETK || op == C.GETV) {
+        if (!V.is_obj(r[b])) { ret fail.raise(t, "nil has no keys to read"); }
+        var key: Value = r[c];
+        if (op == C.GETK) { key = vm.texts[c]; }
+        r[a] = O.rec_get(V.head(r[b])::*O.Rec, key);
+    }
+    or (op == C.SETK || op == C.SETV) {
+        if (!V.is_obj(r[a])) { ret fail.raise(t, "nil has no keys to set"); }
+        var key: Value = r[b];
+        if (op == C.SETK) { key = vm.texts[b]; }
+        if (key == V.NIL) { ret fail.raise(t, "nil cannot be a key"); }
+        O.rec_set(l, V.head(r[a])::*O.Rec, key, r[c]);
+    }
+    or (op == C.GETX) { ret get(w, t, r[b], r[c], ?r[a]); }
+    or (op == C.SETX) { ret set(w, t, r[a], r[b], r[c]); }
+    or (op == C.GETS) {
+        if (!V.is(r[b], F.K_STR)) { ret fail.raise(t, "nil has no bytes to read"); }
+        val s:  *F.Str = V.head(r[b])::*F.Str;
+        val at: u64    = ops.place(r[c], s.len);
+        if (at == s.len) { ret no_item(w, t, r[c], s.len); }
+        r[a] = char(l, O.bytes(s)[at]);
+    }
+    or (op == C.SLICE) { ret slice(w, t, r[b], r[c], r[c + 1], ?r[a]); }
+    or (op == C.RANGE) {
+        if (!V.is_num(r[b]) || !V.is_num(r[c])) { ret fail.raise(t, "a range needs a number at both ends, and one is nil"); }
+        val lo: f64 = V.as_num(r[b]);
+        val hi: f64 = V.as_num(r[c]);
+        if (hi - lo > LONGEST) { ret fail.raise(t, "this range is too long to make into an array"); }
+        val made: *O.Array = O.array_new(l, vm.image.head.num, 0);
+        var x:    f64      = lo;
+        for (x <= hi) {
+            O.array_push(l, made, V.num(x));
+            x = x + 1.0;
+        }
+        r[a] = V.obj(made::ptr);
+    }
+    or (op == C.RUN)  { ret run(w, t, ?r[a], b, 1); }
+    or (op == C.RUNX) { ret run(w, t, ?r[a], b, 0); }
+    or (op == C.WAIT) {
+        park(fr);
+        ret again(fr, wait(w, t, r[b], ?r[a]));
+    }
+    or (op == C.STOP) {
+        if (!V.is(r[a], F.K_TASK)) { ret fail.raise(t, "nil is not a task to stop"); }
+        sync.stop(vm, V.head(r[a])::*Task);
+    }
+    or (op == C.SEND)  { ret send(w, t, r[a], r[b], 1); }
+    or (op == C.SENDC) { ret send(w, t, r[a], r[b], 0); }
+    or (op == C.TAKE) {
+        if (!V.is(r[b], F.K_CHAN)) { ret fail.raise(t, "nil is not a channel to take from"); }
+        park(fr);
+        ret again(fr, sync.receive(t, V.head(r[b])::*Chan, ?r[a]));
+    }
+    or (op == C.DONE) {
+        if (!V.is(r[a], F.K_CHAN)) { ret fail.raise(t, "nil is not a channel to end"); }
+        sync.close(vm, V.head(r[a])::*Chan);
+    }
+    or (op == C.LOCK) {
+        var key: Value = sync.WHOLE;
+        if (b == 0)                   { key = r[a]; }
+        if (!V.is_obj(key) && b == 0) { ret fail.raise_what(w, t, key, " is not a record or an array to lock"); }
+        park(fr);
+        val st: u8 = again(fr, sync.acquire(vm, t, key));
+        if (st != 0) { ret st; }
+        sync.open(vm, t, S.Handler{kind: S.H_LOCK, depth: t.depth, key: key});
+    }
+    or { ret fail.raise(t, "the image holds an instruction this vm does not know"); }
+    ret 0;
+}

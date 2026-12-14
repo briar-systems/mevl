@@ -1,0 +1,133 @@
+# a growing byte buffer for building text
+use A: std.allocator;
+use mevl.core.list;
+use mevl.core.list.List;
+use mevl.core.view;
+use std.format;
+use std.io.writer;
+use std.types.result.res;
+use std.types.string.str;
+use std.types.view.View;
+
+pub def Buf: List[u8];  # a growing run of bytes, which is a List of u8 and is read as one
+
+# an empty buffer
+# ---
+# a:   allocator the bytes come from, which must outlive the buffer
+# ret: the buffer, holding nothing
+pub fun init(a: *A.Allocator) Buf {
+    ret list.init[u8](a);
+}
+
+# give a buffer's memory back and leave it empty
+# ---
+# b: buffer to end
+pub fun dnit(b: *Buf) {
+    list.dnit[u8](b);
+}
+
+# add one byte to the end
+# ---
+# b: buffer to add to
+# c: the byte
+pub fun byte(b: *Buf, c: u8) {
+    list.push[u8](b, c);
+}
+
+# add the bytes of a view to the end
+# ---
+# b: buffer to add to
+# v: bytes to copy in
+pub fun add(b: *Buf, v: View) {
+    list.reserve[u8](b, v.len);
+    var i: u64 = 0;
+    for (i < v.len) {
+        b.items[b.len + i] = v.data[i];
+        i                  = i + 1;
+    }
+    b.len = b.len + v.len;
+}
+
+# add the bytes of a string to the end
+# ---
+# b: buffer to add to
+# s: zero-ended string, copied without its zero
+pub fun text(b: *Buf, s: str) {
+    add(b, view.of(s));
+}
+
+# add n spaces to the end
+# ---
+# b: buffer to add to
+# n: how many spaces
+pub fun pad(b: *Buf, n: u64) {
+    var i: u64 = 0;
+    for (i < n) {
+        byte(b, ' ');
+        i = i + 1;
+    }
+}
+
+# add n zero bytes to the end
+# ---
+# b: buffer to add to
+# n: how many bytes
+pub fun zeros(b: *Buf, n: u64) {
+    var i: u64 = 0;
+    for (i < n) {
+        byte(b, 0);
+        i = i + 1;
+    }
+}
+
+# add a whole number to the end, in decimal digits
+# ---
+# b: buffer to add to
+# n: the number
+pub fun uint(b: *Buf, n: u64) {
+    var digits: [20]u8;
+    var at:     u64 = 20;
+    var rest:   u64 = n;
+    for {
+        at         = at - 1;
+        digits[at] = '0' + (rest % 10)::u8;
+        rest       = rest / 10;
+        if (rest == 0) { brk; }
+    }
+    add(b, View{data: ?digits[at], len: 20 - at});
+}
+
+# add a number to the end the way mevl shows it: whole numbers with no fraction
+# ---
+# b: buffer to add to
+# n: the number. nan is written as nan
+pub fun number(b: *Buf, n: f64) {
+    if (n != n) {
+        text(b, "nan");
+        ret;
+    }
+    if (n == n::i64::f64 && n < 1.0e15 && n > -1.0e15) {
+        var whole: i64 = n::i64;
+        if (whole < 0) {
+            byte(b, '-');
+            whole = 0 - whole;
+        }
+        uint(b, whole::u64);
+        ret;
+    }
+    var space: [40]u8;
+    var mem:   writer.Memory;
+    var w:     writer.Writer               = writer.memory(?mem, ?space[0], 40);
+    val wrote: res[u64, writer.WriteError] = format.write_f64(?w, n);
+    add(b, View{data: ?space[0], len: mem.len});
+}
+
+# what a buffer holds. a 0 follows the bytes, so the view's data is a str as well
+# ---
+# b:   buffer to read
+# ret: the buffer's own bytes, not a copy, so they last until it is next written to
+pub fun view_of(b: *Buf) View {
+    list.reserve[u8](b, 1);
+    b.items[b.len] = 0;
+    ret View{data: b.items, len: b.len};
+}

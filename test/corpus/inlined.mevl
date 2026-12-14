@@ -1,0 +1,194 @@
+use std.console
+use lib.small
+
+# small functions are put in place of their calls. nothing a program can see
+# changes, the place a failure names included
+def vec as {
+    x: num = 0
+    y: num = 0
+}
+
+fun vec.dot(o: vec) num do
+    ret this.x * o.x + this.y * o.y
+end
+
+fun vec.len2() num do
+    ret this.dot(this)
+end
+
+fun square(n: num) num do
+    ret n * n
+end
+
+fun hyp2(a: num, b: num) num do
+    ret square(a) + square(b)
+end
+
+fun scaled(n: num, by: num = square(n)) num do
+    ret n * by
+end
+
+fun pick(yes: bool, a: any, b: any = "other") any do
+    ret yes and a or b
+end
+
+fun down(n: num) num do
+    ret n > 0 and down(n - 1) or 0
+end
+
+fun first(xs: []num) num do
+    ret xs[1]
+end
+
+fun describe(v: vec) str do
+    ret "({v.x}, {v.y})"
+end
+
+var calls: num = 0
+fun counted() num do
+    calls = calls + 1
+    ret calls
+end
+
+fun twice(n: num) num do
+    ret n + n
+end
+
+console.print(square(4))          #> 16
+console.print(hyp2(3, 4))         #> 25
+console.print(scaled(3))          #> 27
+console.print(scaled(3, 2))       #> 6
+console.print(scaled(3, nil))     #> 27
+console.print(pick(true, 1))      #> 1
+console.print(pick(false, 1))     #> other
+console.print(pick(false, 1, 2))  #> 2
+console.print(down(5))            #> 0
+console.print(first([7, 8]))      #> 7
+var v: vec = vec{ x: 3, y: 4 }
+console.print(v.len2())            #> 25
+console.print(v.dot(vec{ x: 1 }))  #> 3
+console.print(describe(v))         #> (3, 4)
+# what a call is given is worked out once, and in order
+console.print(twice(counted()))            #> 2
+console.print(hyp2(counted(), counted()))  #> 13
+console.print(calls)                       #> 3
+console.print(square(square(square(2))))   #> 256
+var total: num = 0
+for i in 1..100 do
+    total = total + square(i) - twice(i)
+end
+console.print(total)  #> 328250
+var f: fun(num) num = square
+console.print(f(5))  #> 25
+var t: task = run square(6)
+console.print(t.wait())  #> 36
+
+# a failure names the function it happened in, and the calls that led there
+var none: num = nil
+var e: err = try do
+    console.print(hyp2(1, none))
+end
+console.print(e.message)        #> arithmetic needs a number on both sides, and one is nil
+console.print(e.name)           #> square
+console.print(e.line)           #> 20
+console.print(e.file)           #> test/corpus/inlined.mevl
+console.print(e.trace.len)      #> 3
+console.print(e.trace[1].name)  #> square
+console.print(e.trace[2].name)  #> hyp2
+console.print(e.trace[2].line)  #> 24
+console.print(e.trace[3].name)  #> inlined
+console.print(e.trace[3].line)  #> 89
+
+e = try do
+    console.print(first([]))
+end
+console.print(e.name)           #> first
+console.print(e.line)           #> 40
+console.print(e.trace[2].line)  #> 103
+
+var lost: vec = nil
+e = try do
+    console.print(lost.len2())
+end
+console.print(e.message)        #> nil has no fields to read
+console.print(e.name)           #> dot
+console.print(e.trace[2].name)  #> len2
+console.print(e.trace[3].name)  #> inlined
+
+e = try do
+    console.print(scaled(none))
+end
+console.print(e.name)           #> square
+console.print(e.trace[2].name)  #> scaled
+console.print(e.trace[2].line)  #> 27
+console.print(e.trace.len)      #> 3
+
+# a small function of another file fails as itself, in its own file
+console.print(small.half(9))  #> 4.5
+e = try do
+    console.print(small.half(none))
+end
+console.print(e.name)           #> half
+console.print(e.file)           #> test/corpus/lib/small.mevl
+console.print(e.line)           #> 3
+console.print(e.trace[2].file)  #> test/corpus/inlined.mevl
+console.print(e.trace.len)      #> 2
+
+# inside a function what a call is given is read where it lives. the value
+# must not land on a variable it has yet to read
+fun either(a: any, b: any) any do
+    ret a or b
+end
+
+fun boxed(a: num, b: num) []num do
+    ret [b, a]
+end
+
+fun joined(a: str, b: str) str do
+    ret "{b}{a}"
+end
+
+fun second(a: num, b: num) num do
+    ret b * 100 + a
+end
+
+fun swap_sub(a: num, b: num) num do
+    ret b - a
+end
+
+var bumps: num = 0
+fun locals() do
+    var x: any = nil
+    var y: any = 7
+    x = either(x, y)
+    console.print(x)  #> 7
+    x = either(y, x)
+    console.print(x)  #> 7
+    var p:  num   = 1
+    var q:  num   = 2
+    var xs: []num = [0]
+    xs = boxed(p, q)
+    console.print(xs)  #> [2, 1]
+    var s: str = "a"
+    var t: str = "b"
+    s = joined(s, t)
+    console.print(s)  #> ba
+    s = joined(t, s)
+    console.print(s)  #> bab
+    p = swap_sub(p, q)
+    console.print(p)  #> 1
+    q = swap_sub(p, q)
+    console.print(q)  #> 1
+    # a variable given as it is, and then changed by a later argument
+    var n: num = 1
+    var bump: fun() num = fun() num do
+        n = n + 10
+        ret n
+    end
+    console.print(second(n, bump()))  #> 1101
+    console.print(n)                  #> 11
+    var m: num = 1
+    m = second(m, second(m, m))
+    console.print(m)  #> 10101
+end
+locals()

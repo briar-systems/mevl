@@ -1,0 +1,318 @@
+# values as code outside the interpreter holds them: made, read and changed.
+# a value stays good until the host's next call into the vm, and longer when
+# held. inside a native it stays good until the native gives back
+use mevl.core.view;
+use F: mevl.image.format;
+use mevl.vm.heap.Local;
+use mevl.vm.machine;
+use O: mevl.vm.object;
+use mevl.vm.ops;
+use mevl.vm.sched;
+use mevl.vm.state.Vm;
+use V: mevl.vm.value;
+use std.types.string;
+use std.types.view.View;
+
+# a value of a program as the host holds it. it is a type of its own, made,
+# read and changed only through the functions here
+pub def Value: V.Handle;
+
+pub val NIL: Value = Value{bits: V.NIL};  # the value nil
+
+# the free cells of the thread that is calling
+fun local(vm: *Vm) *Local {
+    ret ?sched.worker(vm).local;
+}
+
+# say why something asked of the vm was not done. gives 0
+# ---
+# vm:  the vm that was asked
+# why: the reason, which failure then gives. the vm keeps the text itself, no copy
+# ret: 0 always, for the caller to give back in turn
+pub fun refuse(vm: *Vm, why: string.str) u1 {
+    vm.failure = V.NIL;
+    vm.message = view.of(why);
+    ret 0;
+}
+
+# a number as a value
+# ---
+# n:   the number
+# ret: the value. every nan becomes the plain one
+pub fun num(n: f64) Value {
+    ret V.handle(V.clean(n));
+}
+
+# a bool as a value
+# ---
+# b:   the bool
+# ret: true for 1, false for 0
+pub fun bool(b: u1) Value {
+    ret V.handle(V.truth(b));
+}
+
+# a text holding a copy of some bytes
+# ---
+# vm:   the vm the text is made in
+# text: the bytes to copy
+# ret:  the text
+pub fun str(vm: *Vm, text: View) Value {
+    ret V.handle(V.obj(O.str_of(local(vm), text)::ptr));
+}
+
+# an empty record
+# ---
+# vm:  the vm the record is made in
+# ret: a plain record, which takes any key
+pub fun record(vm: *Vm) Value {
+    ret V.handle(V.obj(O.rec_new(local(vm), 0)::ptr));
+}
+
+# an empty array that takes any value
+# ---
+# vm:  the vm the array is made in
+# ret: the array, nil when the vm holds no program yet
+pub fun array(vm: *Vm) Value {
+    if (vm.globals == nil) { ret NIL; }
+    ret V.handle(V.obj(O.array_new(local(vm), vm.image.head.any, 0)::ptr));
+}
+
+# a record of a type a file of the program defines, exactly as name{} makes it
+# in the program: each field at its default, or nil where it has none. nil when
+# there is no such type
+# ---
+# vm:   the vm that holds the program
+# file: the file that defines the type, by the path a use names it by
+# name: the type's name
+# ret:  the record, nil when the file defines no record type of that name
+pub fun make(vm: *Vm, file: string.str, name: string.str) Value {
+    val e: *u32 = machine.find(vm, view.of(file), view.of(name));
+    if (e == nil || e[1] != F.EXPORT_TYPE || vm.image.types[e[2]].kind != F.T_STRICT) { ret NIL; }
+    ret V.handle(V.obj(ops.strict(vm, local(vm), e[2])::ptr));
+}
+
+# whether a value is nil
+# ---
+# v:   the value
+# ret: 1 when it is
+pub fun is_nil(v: Value) u1 {
+    ret v.bits == V.NIL;
+}
+
+# whether a value is a number
+# ---
+# v:   the value
+# ret: 1 when it is
+pub fun is_num(v: Value) u1 {
+    ret V.is_num(v.bits);
+}
+
+# whether a value is true or false
+# ---
+# v:   the value
+# ret: 1 when it is
+pub fun is_bool(v: Value) u1 {
+    ret v.bits == V.TRUE || v.bits == V.FALSE;
+}
+
+# whether a value is text
+# ---
+# v:   the value
+# ret: 1 when it is
+pub fun is_str(v: Value) u1 {
+    ret V.is(v.bits, F.K_STR);
+}
+
+# whether a value is a record, plain or strict
+# ---
+# v:   the value
+# ret: 1 when it is
+pub fun is_record(v: Value) u1 {
+    ret V.is(v.bits, F.K_REC) || V.is(v.bits, F.K_STRICT);
+}
+
+# whether a value is an array
+# ---
+# v:   the value
+# ret: 1 when it is
+pub fun is_array(v: Value) u1 {
+    ret V.is(v.bits, F.K_ARRAY);
+}
+
+# whether a value is a function
+# ---
+# v:   the value
+# ret: 1 when it is
+pub fun is_fun(v: Value) u1 {
+    ret V.is(v.bits, F.K_FN);
+}
+
+# whether two values are equal as == has it in a program
+# ---
+# a:   one value
+# b:   the other
+# ret: 1 when they are
+pub fun equal(a: Value, b: Value) u1 {
+    ret O.same(a.bits, b.bits);
+}
+
+# a value as a number, 0 when it is not one
+# ---
+# v:   the value
+# ret: the number, 0 when the value is not a number
+pub fun as_num(v: Value) f64 {
+    if (V.is_num(v.bits)) { ret V.as_num(v.bits); }
+    ret 0.0;
+}
+
+# whether a value counts as yes: anything but nil and false
+# ---
+# v:   the value
+# ret: 1 when it does
+pub fun as_bool(v: Value) u1 {
+    ret V.yes(v.bits);
+}
+
+# the bytes of a text, which belong to the vm. a 0 follows them, so data reads
+# as a str as well. empty when the value is not text
+# ---
+# v:   the value
+# ret: the text's own bytes, good for as long as the value is. empty when the
+#      value is not text
+pub fun as_str(v: Value) View {
+    if (V.is(v.bits, F.K_STR)) { ret O.text(V.head(v.bits)::*F.Str); }
+    ret View{data: "", len: 0};
+}
+
+# what a record holds under a key, or in a field. nil when there is nothing
+# ---
+# vm:  the vm the record is of
+# of:  the record, plain or strict
+# key: the key, or the field's name
+# ret: the value. nil when there is no such key or field, or of is not a record
+pub fun at(vm: *Vm, of: Value, key: string.str) Value {
+    val o: V.Value = of.bits;
+    val k: *F.Str  = O.str_of(local(vm), view.of(key));
+    if (V.is(o, F.K_REC))     { ret V.handle(O.rec_get(V.head(o)::*O.Rec, V.obj(k::ptr))); }
+    if (!V.is(o, F.K_STRICT)) { ret NIL; }
+    val field: u32 = ops.field_of(vm, V.head(o).aux, k);
+    if (field == V.head(o).spare::u32) { ret NIL; }
+    ret V.handle(O.fields(V.head(o)::*O.Strict)[field]);
+}
+
+# set a key of a record, or a field to a value of its type
+# ---
+# vm:  the vm the record is of
+# of:  the record, plain or strict
+# key: the key, or the field's name
+# v:   the value. nil takes a key out of a plain record, and any field takes nil
+# ret: 1 when it was set. 0 when of is not a record, when it has no such field,
+#      or when the value is not of the field's type, and failure says which
+pub fun put(vm: *Vm, of: Value, key: string.str, v: Value) u1 {
+    val o: V.Value = of.bits;
+    val k: *F.Str  = O.str_of(local(vm), view.of(key));
+    if (V.is(o, F.K_REC)) {
+        O.rec_set(local(vm), V.head(o)::*O.Rec, V.obj(k::ptr), v.bits);
+        ret 1;
+    }
+    if (!V.is(o, F.K_STRICT)) { ret refuse(vm, "only a record has keys to set"); }
+    val type:  *F.TypeRec = ?vm.image.types[V.head(o).aux];
+    val field: u32        = ops.field_of(vm, V.head(o).aux, k);
+    if (field == type.count)                                                                           { ret refuse(vm, "there is no field of that name"); }
+    if (v.bits != V.NIL && !ops.conforms(vm, v.bits, vm.image.links[type.links + type.count + field])) { ret refuse(vm, "the value is not of the field's type"); }
+    O.fields(V.head(o)::*O.Strict)[field] = v.bits;
+    ret 1;
+}
+
+# how many items an array holds, or bytes a text
+# ---
+# v:   the array or the text
+# ret: the count, 0 for a value that is neither
+pub fun len(v: Value) u64 {
+    if (V.is(v.bits, F.K_ARRAY)) { ret (V.head(v.bits)::*O.Array).len; }
+    if (V.is(v.bits, F.K_STR))   { ret (V.head(v.bits)::*F.Str).len; }
+    ret 0;
+}
+
+# an item of an array, counted from 0 as the host counts. nil when there is none
+# ---
+# v:   the array
+# i:   which item, counted from 0. a program counts the same array from 1
+# ret: the item. nil when the array holds no such item, or v is not an array
+pub fun item(v: Value, i: u64) Value {
+    if (!V.is(v.bits, F.K_ARRAY) || i >= (V.head(v.bits)::*O.Array).len) { ret NIL; }
+    ret V.handle(O.array_at(V.head(v.bits)::*O.Array, i));
+}
+
+# add an item of the array's item type at its end
+# ---
+# vm:  the vm the array is of
+# to:  the array
+# v:   the item. an array of any item type takes nil
+# ret: 1 when it was added. 0 when to is not an array, or the item is not of
+#      its item type, and failure says which
+pub fun push(vm: *Vm, to: Value, v: Value) u1 {
+    if (!V.is(to.bits, F.K_ARRAY))                                         { ret refuse(vm, "only an array can be pushed to"); }
+    if (v.bits != V.NIL && !ops.conforms(vm, v.bits, V.head(to.bits).aux)) { ret refuse(vm, "the value is not of the array's item type"); }
+    O.array_push(local(vm), V.head(to.bits)::*O.Array, v.bits);
+    ret 1;
+}
+
+# a host record as a mevl record: one key for each field. a field is a number
+# of any kind, a u1, a str, a View, a Value or another record
+# ---
+# [T]: the host's record type. a field of any other type does not compile
+# vm:  the vm the record is made in
+# x:   the host record to read
+# ret: a plain record. text is copied into it, and a Value field that is nil
+#      leaves no key
+pub fun from[T](vm: *Vm, x: *T) Value {
+    val made: Value = record(vm);
+    $each f in $fields(T) {
+        var v: Value = NIL;
+        $if (f.type == Value)                          { v = x.[f]; }
+        $or (f.type == View)                           { v = str(vm, x.[f]); }
+        $or ($is_record(f.type))                       { v = from[f.type](vm, ?x.[f]); }
+        $or (f.type == u1)                             { v = bool(x.[f]); }
+        $or ($is_integer(f.type) || $is_float(f.type)) { v = num(x.[f]::f64); }
+        $or (f.type == string.str)                     { v = str(vm, view.of(x.[f])); }
+        $or                                            { $error("vm.from: a field must be a number, a u1, a str, a View, a vm.Value or a record"); }
+        put(vm, made, f.name, v);
+    }
+    ret made;
+}
+
+# fill a host record from a mevl record, field by field. a key that is absent
+# or of another kind leaves its field as it was, and gives 0. a View field is
+# given the vm's own bytes
+# ---
+# [T]: the host's record type. a field of any other type does not compile
+# vm:  the vm the record is of
+# of:  the mevl record to read, plain or strict
+# x:   the host record to fill
+# ret: 1 when every field was filled. 0 when of is not a record, or a field
+#      was left as it was. a Value field takes whatever is there, nil included
+pub fun into[T](vm: *Vm, of: Value, x: *T) u1 {
+    var whole: u1 = is_record(of);
+    $each f in $fields(T) {
+        val v: Value = at(vm, of, f.name);
+        $if (f.type == Value) { x.[f] = v; }
+        $or (f.type == View) {
+            if (is_str(v)) { x.[f] = as_str(v); }
+            or             { whole = 0; }
+        }
+        $or ($is_record(f.type)) {
+            if (!into[f.type](vm, v, ?x.[f])) { whole = 0; }
+        }
+        $or (f.type == u1) {
+            if (is_bool(v)) { x.[f] = v.bits == V.TRUE; }
+            or              { whole = 0; }
+        }
+        $or ($is_integer(f.type) || $is_float(f.type)) {
+            if (is_num(v)) { x.[f] = V.as_num(v.bits)::f.type; }
+            or             { whole = 0; }
+        }
+        $or { $error("vm.into: a field must be a number, a u1, a View, a vm.Value or a record"); }
+    }
+    ret whole;
+}

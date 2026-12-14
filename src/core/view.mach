@@ -1,0 +1,70 @@
+# helpers over View, a borrowed span of bytes
+use std.types.bool.bool;
+use std.types.string.str;
+use std.types.string.str_len;
+use std.types.view.View;
+
+# a string as a view
+# ---
+# s:   zero-ended string
+# ret: its bytes without the zero, borrowed from s
+pub fun of(s: str) View {
+    ret View{data: s, len: str_len(s)};
+}
+
+# whether two views hold the same bytes
+# ---
+# a:   one view
+# b:   the other
+# ret: 1 when their lengths and their bytes match
+pub fun eq(a: View, b: View) bool {
+    if (a.len != b.len) { ret 0; }
+    var i: u64 = 0;
+    for (i < a.len) {
+        if (a.data[i] != b.data[i]) { ret 0; }
+        i = i + 1;
+    }
+    ret 1;
+}
+
+# whether a view holds the bytes of a string
+# ---
+# a:   the view
+# s:   zero-ended string to hold it against
+# ret: 1 when a is s without its zero
+pub fun is(a: View, s: str) bool {
+    ret eq(a, of(s));
+}
+
+# fnv-1a over the bytes
+# ---
+# v:   bytes to hash
+# ret: their 32-bit hash
+pub fun hash(v: View) u32 {
+    var h: u32 = 2166136261;
+    var i: u64 = 0;
+    for (i < v.len) {
+        h = (h ^ v.data[i]::u32) * 16777619;
+        i = i + 1;
+    }
+    ret h;
+}
+
+# the part of v from start up to end
+# ---
+# v:     view to cut from
+# start: offset of the first byte kept
+# end:   offset one past the last byte kept
+# ret:   that part, borrowed from v
+pub fun cut(v: View, start: u32, end: u32) View {
+    ret View{data: ?v.data[start], len: (end - start)::u64};
+}
+
+# whether a view's last bytes are those of another
+# ---
+# v:    view to look at the end of
+# tail: bytes it may end with
+# ret:  1 when v ends with tail
+pub fun ends(v: View, tail: View) bool {
+    ret v.len >= tail.len && eq(View{data: ?v.data[v.len - tail.len], len: tail.len}, tail);
+}

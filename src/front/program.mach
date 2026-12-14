@@ -1,0 +1,326 @@
+# a program: its files in the order they run, and the one table of its types
+use A: std.allocator;
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.list;
+use mevl.core.list.List;
+use mevl.core.mem;
+use mevl.core.view;
+use mevl.front.diag;
+use mevl.front.diag.Diags;
+use mevl.front.lexer;
+use mevl.front.lexer.Lexed;
+use mevl.front.parser;
+use N: mevl.front.tree;
+use mevl.front.tree.Node;
+use mevl.front.tree.Type;
+use std.types.bool.bool;
+use std.types.view.View;
+
+# a file to load
+# ---
+# file: the name to show for the file
+# text: its whole text
+pub rec Source {
+    file: View;
+    text: View;
+}
+
+# how a use path becomes text
+# ---
+# ctx:  the host's own state, passed back to find as its first argument
+# find: given ctx and a dotted path, fills the Source and gives 1, or gives 0
+#       for no such file
+pub rec Resolver {
+    ctx:  ptr;
+    find: fun(ptr, View, *Source) bool;
+}
+
+# one file of a program
+# ---
+# index: its place in Program.modules. the prelude is 0
+# path:  the dotted path it is used by, empty for the prelude
+# file:  the name to show for the file
+# text:  its whole text
+# lexed: its tokens and line starts
+# tree:  its FILE node
+# names: its top-level names
+pub rec Module {
+    index: u32;
+    path:  View;
+    file:  View;
+    text:  View;
+    lexed: Lexed;
+    tree:  *Node;
+    names: List[*Node];
+}
+
+# a whole program: every file, type and function of it
+# ---
+# a:        allocator everything in the program is made from
+# diags:    where problems are recorded
+# resolver: how a use path becomes a file
+# modules:  dependencies first, so this is the order the files run in
+# loading:  the files whose uses are being loaded right now, to catch a circle
+# types:    every type, each at the index its id says
+# funs:     every function, a file's own top-level code included
+# globals:  how many global variables have been given a slot
+# t_error:  the type of what did not check
+# t_nil:    the type of nil
+# t_num:    the num type
+# t_str:    the str type
+# t_bool:   the bool type
+# t_any:    the any type
+# t_rec:    the rec type
+# t_task:   the task type
+# t_none:   what a call of a function with no result has
+# t_module: what a name that refers to a module has
+# t_err:    the built-in err record, declared by the prelude
+pub rec Program {
+    a:        *A.Allocator;
+    diags:    *Diags;
+    resolver: Resolver;
+    modules:  List[*Module];
+    loading:  List[*Module];
+    types:    List[*Type];
+    funs:     List[*Node];
+    globals:  u32;
+    t_error:  *Type;
+    t_nil:    *Type;
+    t_num:    *Type;
+    t_str:    *Type;
+    t_bool:   *Type;
+    t_any:    *Type;
+    t_rec:    *Type;
+    t_task:   *Type;
+    t_none:   *Type;
+    t_module: *Type;
+    t_err:    *Type;
+}
+
+val PRELUDE: [_]u8 = "def err as {\n    message: str\n    file: str\n    line: num\n    name: str\n    trace: []err\n}\n";  # what every program starts with
+
+# a new program that holds only the prelude and the built-in types
+# ---
+# a:        allocator everything in the program is made from
+# diags:    where problems are recorded
+# resolver: how a use path becomes a file
+# ret:      the program, ready for load
+pub fun init(a: *A.Allocator, diags: *Diags, resolver: Resolver) *Program {
+    val p: *Program = mem.make[Program](a, 1);
+    p.a        = a;
+    p.diags    = diags;
+    p.resolver = resolver;
+    p.modules  = list.init[*Module](a);
+    p.loading  = list.init[*Module](a);
+    p.types    = list.init[*Type](a);
+    p.funs     = list.init[*Node](a);
+    p.t_error  = type(p, N.T_ERROR);
+    p.t_nil    = type(p, N.T_NIL);
+    p.t_num    = type(p, N.T_NUM);
+    p.t_str    = type(p, N.T_STR);
+    p.t_bool   = type(p, N.T_BOOL);
+    p.t_any    = type(p, N.T_ANY);
+    p.t_rec    = type(p, N.T_REC);
+    p.t_task   = type(p, N.T_TASK);
+    p.t_none   = type(p, N.T_NONE);
+    p.t_module = type(p, N.T_MODULE);
+    val prelude: *Module = add(p, view.of(""), Source{file: view.of("<mevl>"), text: View{data: ?PRELUDE[0], len: $length_of(PRELUDE)}});
+    list.push[*Module](?p.modules, prelude);
+    ret p;
+}
+
+# a new type in the table
+# ---
+# p:    the program whose table it joins
+# kind: what sort of type it is: T_*
+# ret:  the type, with the next id and nothing else set
+pub fun type(p: *Program, kind: u8) *Type {
+    val t: *Type = mem.make[Type](p.a, 1);
+    t.kind = kind;
+    t.id   = p.types.len::u32;
+    list.push[*Type](?p.types, t);
+    ret t;
+}
+
+# the one array type over an item type, made on first use
+# ---
+# p:    the program whose table holds it
+# item: the type of each item
+# ret:  the array type
+pub fun array_of(p: *Program, item: *Type) *Type {
+    if (item.array_of == nil) {
+        item.array_of      = type(p, N.T_ARRAY);
+        item.array_of.elem = item;
+    }
+    ret item.array_of;
+}
+
+# the one channel type over an item type, made on first use
+# ---
+# p:    the program whose table holds it
+# item: the type of each thing sent
+# ret:  the channel type
+pub fun chan_of(p: *Program, item: *Type) *Type {
+    if (item.chan_of == nil) {
+        item.chan_of      = type(p, N.T_CHAN);
+        item.chan_of.elem = item;
+    }
+    ret item.chan_of;
+}
+
+# the one function type with these parameters and this result, made on first use
+# ---
+# p:      the program whose table holds it
+# params: the parameter types in order, which a new type copies
+# count:  how many parameter types there are
+# result: the type given back, or nil for none
+# ret:    the function type
+pub fun fun_of(p: *Program, params: **Type, count: u32, result: *Type) *Type {
+    var i: u64 = 0;
+    for (i < p.types.len) {
+        val t: *Type = p.types.items[i];
+        if (t.kind == N.T_FUN && t.nparams == count && t.elem == result) {
+            var same: bool = 1;
+            var j:    u32  = 0;
+            for (j < count) {
+                if (t.params[j] != params[j]) { same = 0; }
+                j = j + 1;
+            }
+            if (same) { ret t; }
+        }
+        i = i + 1;
+    }
+    val t: *Type = type(p, N.T_FUN);
+    t.params  = mem.make[*Type](p.a, count::u64);
+    t.nparams = count;
+    t.elem    = result;
+    var j: u32 = 0;
+    for (j < count) {
+        t.params[j] = params[j];
+        j           = j + 1;
+    }
+    ret t;
+}
+
+# lex and parse one file into a module
+fun add(p: *Program, path: View, source: Source) *Module {
+    val m: *Module = mem.make[Module](p.a, 1);
+    m.path       = path;
+    m.file       = source.file;
+    m.text       = source.text;
+    m.names      = list.init[*Node](p.a);
+    p.diags.file = m.file;
+    p.diags.text = m.text;
+    m.lexed      = lexer.lex(p.a, m.text, p.diags);
+    m.tree       = parser.parse(p.a, ?m.lexed, p.diags);
+    ret m;
+}
+
+# the loaded file with a dotted path, or nil
+# ---
+# p:    the program to look in
+# path: the dotted path the file is used by
+# ret:  the module, or nil when no file with that path has finished loading
+pub fun find(p: *Program, path: View) *Module {
+    var i: u64 = 0;
+    for (i < p.modules.len) {
+        if (view.eq(p.modules.items[i].path, path)) { ret p.modules.items[i]; }
+        i = i + 1;
+    }
+    ret nil;
+}
+
+# load a file and every file it uses, each once, the used ones first
+# ---
+# p:      the program the files join
+# path:   the dotted path the file is used by
+# source: the file's name and text
+# ret:    the file's module, now the last in Program.modules
+pub fun load(p: *Program, path: View, source: Source) *Module {
+    val m: *Module = add(p, path, source);
+    list.push[*Module](?p.loading, m);
+    var u: *Node = m.tree.list;
+    for (u != nil) {
+        if (u.kind == N.USE) { require(p, m, u); }
+        u = u.next;
+    }
+    list.pop[*Module](?p.loading);
+    m.index = p.modules.len::u32;
+    list.push[*Module](?p.modules, m);
+    ret m;
+}
+
+# load the file a USE names, unless it is loaded already. a file still loading is a circle, recorded as a problem
+fun require(p: *Program, from: *Module, u: *Node) {
+    if (find(p, u.name) != nil) { ret; }
+    p.diags.file = from.file;
+    p.diags.text = from.text;
+    var i: u64 = 0;
+    for (i < p.loading.len) {
+        if (view.eq(p.loading.items[i].path, u.name)) {
+            diag.add(p.diags, u.start, u.end, "two files cannot use each other");
+            ret;
+        }
+        i = i + 1;
+    }
+    var source: Source;
+    if (!p.resolver.find(p.resolver.ctx, u.name, ?source)) {
+        diag.add(p.diags, u.start, u.end, "there is no file for '", u.name, "'");
+        ret;
+    }
+    load(p, u.name, source);
+    p.diags.file = from.file;
+    p.diags.text = from.text;
+}
+
+# write a type the way it is written in source
+# ---
+# b: the buffer to add to
+# t: the type. nil reads as nothing
+pub fun show(b: *Buf, t: *Type) {
+    if (t == nil || t.kind == N.T_NONE) { buf.text(b, "nothing"); }
+    or (t.kind == N.T_NIL)              { buf.text(b, "nil"); }
+    or (t.kind == N.T_NUM)              { buf.text(b, "num"); }
+    or (t.kind == N.T_STR)              { buf.text(b, "str"); }
+    or (t.kind == N.T_BOOL)             { buf.text(b, "bool"); }
+    or (t.kind == N.T_ANY)              { buf.text(b, "any"); }
+    or (t.kind == N.T_REC)              { buf.text(b, "rec"); }
+    or (t.kind == N.T_TASK)             { buf.text(b, "task"); }
+    or (t.kind == N.T_MODULE)           { buf.text(b, "a file"); }
+    or (t.kind == N.T_STRICT)           { buf.add(b, t.name); }
+    or (t.kind == N.T_ARRAY) {
+        buf.text(b, "[]");
+        show(b, t.elem);
+    }
+    or (t.kind == N.T_CHAN) {
+        buf.byte(b, '@');
+        show(b, t.elem);
+    }
+    or (t.kind == N.T_FUN) {
+        buf.text(b, "fun(");
+        var i: u32 = 0;
+        for (i < t.nparams) {
+            if (i > 0) { buf.text(b, ", "); }
+            show(b, t.params[i]);
+            i = i + 1;
+        }
+        buf.byte(b, ')');
+        if (t.elem != nil) {
+            buf.byte(b, ' ');
+            show(b, t.elem);
+        }
+    }
+    or { buf.text(b, "?"); }
+}
+
+# a type the way it is written in source, as text of its own
+# ---
+# p:   the program whose allocator the text is made from
+# t:   the type. nil reads as nothing
+# ret: the text
+pub fun shown(p: *Program, t: *Type) View {
+    var b: Buf = buf.init(p.a);
+    show(?b, t);
+    ret buf.view_of(?b);
+}

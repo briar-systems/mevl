@@ -1,0 +1,560 @@
+# the answers to what an editor asks about a place in a file. each reads the
+# request, checks the file, and writes its answer as json
+use mevl.build;
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.list;
+use mevl.core.list.List;
+use mevl.core.view;
+use checker: mevl.front.check;
+use P:       mevl.front.program;
+use mevl.front.program.Module;
+use mevl.front.program.Program;
+use mevl.front.program.Source;
+use T: mevl.front.token;
+use N: mevl.front.tree;
+use mevl.front.tree.Node;
+use mevl.front.tree.Type;
+use mevl.lsp.docs;
+use mevl.lsp.docs.Doc;
+use mevl.lsp.json;
+use mevl.lsp.query;
+use mevl.lsp.query.Mention;
+use mevl.lsp.session;
+use mevl.lsp.session.Analysis;
+use mevl.lsp.session.Call;
+use mevl.lsp.session.Server;
+use mevl.tool.format;
+use std.types.bool.bool;
+use std.types.string.str;
+use std.types.view.View;
+
+# the protocol's number for a symbol that is a method. the SYMBOL_ values
+# number its kinds of symbol, and the ITEM_ values its kinds of completion
+val SYMBOL_METHOD: u64 = 6;
+
+val SYMBOL_FIELD: u64 = 8;
+
+val SYMBOL_FUNCTION: u64 = 12;
+
+val SYMBOL_VARIABLE: u64 = 13;
+
+val SYMBOL_CONSTANT: u64 = 14;
+
+val SYMBOL_STRUCT: u64 = 23;
+
+val ITEM_METHOD: u64 = 2;
+
+val ITEM_FUNCTION: u64 = 3;
+
+val ITEM_FIELD: u64 = 5;
+
+val ITEM_VARIABLE: u64 = 6;
+
+val ITEM_MODULE: u64 = 9;
+
+val ITEM_KEYWORD: u64 = 14;
+
+val ITEM_CONSTANT: u64 = 21;
+
+val ITEM_STRUCT: u64 = 22;
+
+# the edit that puts a file in the one layout, for textDocument/formatting. it
+# replaces the whole text, and there is none when the file is laid out already
+# ---
+# c: the request, whose result takes the answer
+pub fun formatting(c: *Call) {
+    val doc: *Doc = docs.find(?c.s.docs, session.text(c, "textDocument.uri"));
+    if (doc == nil) { ret; }
+    val laid: View = format.format(c.s.scratch, doc.text);
+    buf.byte(c.result, '[');
+    if (!view.eq(laid, doc.text)) {
+        buf.text(c.result, "{\"range\":");
+        docs.range(c.result, doc.text, 0, doc.text.len::u32);
+        buf.text(c.result, ",\"newText\":");
+        json.quote(c.result, laid);
+        buf.byte(c.result, '}');
+    }
+    buf.byte(c.result, ']');
+}
+
+# the file a request is about, checked, and what is written at the place it names
+# ---
+# doc:    the open file the request names
+# an:     the program checked with that file first
+# all:    every name written in the file
+# offset: the byte of the file's text the request's position names
+# hit:    the name at the place, or nil
+# home:   where the declaration that name means is written, or nil
+rec Spot {
+    doc:    *Doc;
+    an:     Analysis;
+    all:    List[Mention];
+    offset: u32;
+    hit:    *Mention;
+    home:   *Module;
+}
+
+# fill a Spot from a request. gives 0 when the file it names is not open
+fun spot(c: *Call, at: *Spot) bool {
+    at.doc = docs.find(?c.s.docs, session.text(c, "textDocument.uri"));
+    if (at.doc == nil) { ret 0; }
+    session.analyze(c.s, at.doc.file, at.doc.text, ?at.an);
+    at.all = list.init[Mention](c.s.scratch);
+    query.mentions(at.an.m, ?at.all);
+    at.offset = docs.offset(at.doc.text, json.whole(json.get(c.params, "position.line")), json.whole(json.get(c.params, "position.character")));
+    at.hit    = query.at(at.an.m, ?at.all, at.offset);
+    at.home   = nil;
+    if (at.hit != nil && at.hit.decl != nil) { at.home = query.owner(at.an.p, at.hit.decl); }
+    ret 1;
+}
+
+# the line of a text a place is on, without the space around it. from takes
+# the byte the line starts at, its space included
+fun line(text: View, at: u32, from: *u32) View {
+    var start: u32 = at;
+    var end:   u32 = at;
+    for (start > 0 && text.data[start - 1] != '\n') { start = start - 1; }
+    for (end < text.len::u32 && text.data[end] != '\n') { end = end + 1; }
+    @from = start;
+    for (start < end && (text.data[start] == ' ' || text.data[start] == '\t')) { start = start + 1; }
+    for (end > start && (text.data[end - 1] == ' ' || text.data[end - 1] == '\t' || text.data[end - 1] == '\r')) { end = end - 1; }
+    ret view.cut(text, start, end);
+}
+
+# where a declaration's own text ends: a function at the end of its body, a
+# def at its closing brace, anything else at the end of its last line
+fun close(m: *Module, d: *Node) u32 {
+    if (d.kind == N.FUN && d.b != nil) { ret d.b.end; }
+    var end: u32 = query.extent(d);
+    if (d.kind == N.DEF && N.has(d, N.STRICT)) {
+        for (end < m.text.len::u32 && m.text.data[end] != '}') { end = end + 1; }
+        if (end < m.text.len::u32) { ret end + 1; }
+    }
+    for (end < m.text.len::u32 && m.text.data[end] != '\n') { end = end + 1; }
+    ret end;
+}
+
+# what a declaration is, as the code that declares it, and under that the
+# comment written above it
+fun describe(b: *Buf, p: *Program, d: *Node) {
+    val m: *Module = query.owner(p, d);
+    val k: u8      = d.kind;
+    buf.text(b, "```mevl\n");
+    var from: u32 = 0;
+    if (m != nil && (k == N.FUN || k == N.DEF || k == N.VAR || k == N.USE)) {
+        var code: View = line(m.text, d.start, ?from);
+        if (k == N.DEF)                      { code = view.cut(m.text, query.start(m.text, code), close(m, d)); }
+        if (view.ends(code, view.of(" do"))) { code.len = code.len - 3; }
+        buf.add(b, code);
+    }
+    or {
+        buf.add(b, d.name);
+        buf.text(b, ": ");
+        P.show(b, d.type);
+    }
+    buf.text(b, "\n```");
+    if (m == nil || (k != N.FUN && k != N.DEF && k != N.VAR)) { ret; }
+    # the comment is the run of # lines that ends on the line above
+    var first: u32 = from;
+    for (first > 0) {
+        var start: u32  = 0;
+        val above: View = line(m.text, first - 1, ?start);
+        if (above.len == 0 || above.data[0] != '#') { brk; }
+        first = start;
+    }
+    for (first < from) {
+        var start: u32  = 0;
+        var said:  View = line(m.text, first, ?start);
+        said = View{data: ?said.data[1], len: said.len - 1};
+        if (said.len > 0 && said.data[0] == ' ') { said = View{data: ?said.data[1], len: said.len - 1}; }
+        buf.text(b, "\n\n");
+        buf.add(b, said);
+        for (first < m.text.len::u32 && m.text.data[first] != '\n') { first = first + 1; }
+        first = first + 1;
+    }
+}
+
+# what the name at a place means, for textDocument/hover: the code that
+# declares it, the comment above that, and the range of the name
+# ---
+# c: the request, whose result takes the answer
+pub fun hover(c: *Call) {
+    var at: Spot;
+    if (!spot(c, ?at) || at.hit == nil || at.hit.decl == nil) { ret; }
+    var said: Buf = buf.init(c.s.scratch);
+    describe(?said, at.an.p, at.hit.decl);
+    buf.text(c.result, "{\"contents\":{\"kind\":\"markdown\",\"value\":");
+    json.quote(c.result, buf.view_of(?said));
+    buf.text(c.result, "},\"range\":");
+    val from: u32 = query.start(at.doc.text, at.hit.name);
+    docs.range(c.result, at.doc.text, from, from + at.hit.name.len::u32);
+    buf.byte(c.result, '}');
+}
+
+# where the name at a place is declared, for textDocument/definition. on the
+# line that uses a file the name means the file itself, and there is no
+# answer for a declaration that is not in a file on disk
+# ---
+# c: the request, whose result takes the answer
+pub fun definition(c: *Call) {
+    var at: Spot;
+    if (!spot(c, ?at) || at.home == nil) { ret; }
+    val d: *Node = at.hit.decl;
+    # on the line that uses a file, the file itself is what the name means
+    if (d.kind == N.USE && at.hit.name.data == d.name2.data && d.type != nil && d.type.kind == N.T_MODULE) {
+        val used: *Module = at.an.p.modules.items[d.slot];
+        if (session.on_disk(used.file)) { session.location(c.result, used.file, used.text, 0, 0); }
+        ret;
+    }
+    if (!session.on_disk(at.home.file)) { ret; }
+    val from: u32 = query.start(at.home.text, query.name_of(d));
+    session.location(c.result, at.home.file, at.home.text, from, from + query.name_of(d).len::u32);
+}
+
+# one place in a file
+# ---
+# file:  the file's name
+# text:  the file's whole text
+# start: byte offset of the place's first byte
+# end:   byte offset just past its last
+rec Place {
+    file:  View;
+    text:  View;
+    start: u32;
+    end:   u32;
+}
+
+# add each place a program writes a name that means the declaration written
+# at one place, unless it is there already
+fun gather(s: *Server, p: *Program, file: View, start: u32, out: *List[Place]) {
+    var i: u64 = 0;
+    for (i < p.modules.len) {
+        val m:   *Module       = p.modules.items[i];
+        var all: List[Mention] = list.init[Mention](s.scratch);
+        if (session.on_disk(m.file)) { query.mentions(m, ?all); }
+        var k: u64 = 0;
+        for (k < all.len) {
+            val name: View    = all.items[k].name;
+            var home: *Module = nil;
+            if (all.items[k].decl != nil) { home = query.owner(p, all.items[k].decl); }
+            var is: bool = home != nil && view.eq(home.file, file) && query.start(home.text, query.name_of(all.items[k].decl)) == start;
+            var j:  u64  = 0;
+            for (is && j < out.len) {
+                if (view.eq(out.items[j].file, m.file) && out.items[j].start == query.start(m.text, name)) { is = 0; }
+                j = j + 1;
+            }
+            if (is) {
+                val from: u32 = query.start(m.text, name);
+                list.push[Place](out, Place{file: m.file, text: m.text, start: from, end: from + name.len::u32});
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+}
+
+# whether other files can name a declaration
+fun shared(d: *Node) bool {
+    ret d.kind == N.DEF || d.kind == N.FIELD || (d.kind == N.FUN && d.name.len > 0) || (d.kind == N.VAR && d.home == N.HOME_GLOBAL);
+}
+
+# every place the name at a spot is written: in its own program, and when
+# other files can name it, in the program of each file under the editor's folder
+fun everywhere(c: *Call, at: *Spot, out: *List[Place]) {
+    val s:     *Server = c.s;
+    val start: u32     = query.start(at.home.text, query.name_of(at.hit.decl));
+    val file:  View    = at.home.file;
+    gather(s, at.an.p, file, start, out);
+    if (!shared(at.hit.decl) || s.root.len == 0) { ret; }
+    var all: List[View] = list.init[View](s.scratch);
+    build.under(s.scratch, s.root, 0, ?all);
+    var i: u64 = 0;
+    for (i < all.len) {
+        var from: Source;
+        if (!view.eq(all.items[i], at.doc.file) && (session.unsaved(s::ptr, all.items[i], ?from) || build.read(s.scratch, all.items[i], ?from))) {
+            var an: Analysis;
+            session.analyze(s, from.file, from.text, ?an);
+            gather(s, an.p, file, start, out);
+        }
+        i = i + 1;
+    }
+}
+
+# every place the name at a place is written, for textDocument/references.
+# where it is declared is one of them
+# ---
+# c: the request, whose result takes the answer
+pub fun references(c: *Call) {
+    var at: Spot;
+    if (!spot(c, ?at) || at.home == nil) { ret; }
+    var places: List[Place] = list.init[Place](c.s.scratch);
+    everywhere(c, ?at, ?places);
+    buf.byte(c.result, '[');
+    var i: u64 = 0;
+    for (i < places.len) {
+        val q: *Place = ?places.items[i];
+        if (i > 0) { buf.byte(c.result, ','); }
+        session.location(c.result, q.file, q.text, q.start, q.end);
+        i = i + 1;
+    }
+    buf.byte(c.result, ']');
+}
+
+# why the name at a spot cannot be given another, or nil when it can
+fun fixed(at: *Spot) str {
+    if (at.hit == nil || at.hit.decl == nil) { ret "there is nothing here to rename"; }
+    if (at.home == nil)                      { ret "this is part of the language, and keeps its name"; }
+    if (!session.on_disk(at.home.file))      { ret "this belongs to std, and keeps its name"; }
+    ret nil;
+}
+
+# the range of the name at a place, for textDocument/prepareRename. there is
+# no answer when the name cannot be given another
+# ---
+# c: the request, whose result takes the answer
+pub fun renameable(c: *Call) {
+    var at: Spot;
+    if (!spot(c, ?at) || fixed(?at) != nil) { ret; }
+    val from: u32 = query.start(at.doc.text, at.hit.name);
+    docs.range(c.result, at.doc.text, from, from + at.hit.name.len::u32);
+}
+
+# the edits that give the name at a place another in every file that writes
+# it, for textDocument/rename. it is refused when the name cannot be given
+# another, the new one is no name, or the change would make or unmake a constant
+# ---
+# c: the request. its result takes the answer, or its refused the reason
+pub fun rename(c: *Call) {
+    var at: Spot;
+    if (!spot(c, ?at)) { ret; }
+    c.refused = fixed(?at);
+    if (c.refused != nil) { ret; }
+    val name: View = session.text(c, "newName");
+    var good: bool = name.len > 0 && T.word(name) == T.NAME && (name.data[0] < '0' || name.data[0] > '9');
+    var i:    u64  = 0;
+    for (i < name.len) {
+        if (!wordy(name.data[i])) { good = 0; }
+        i = i + 1;
+    }
+    if (!good) {
+        c.refused = "a name is letters, digits and _, starts with no digit, and is no keyword";
+        ret;
+    }
+    # a name in capitals is never assigned again, so the change would be more than a name
+    if (checker.is_constant(name) != checker.is_constant(query.name_of(at.hit.decl))) {
+        c.refused = "a name in capitals is a constant: a rename cannot make one or unmake one";
+        ret;
+    }
+    var places: List[Place] = list.init[Place](c.s.scratch);
+    everywhere(c, ?at, ?places);
+    buf.text(c.result, "{\"changes\":{");
+    var files: u64 = 0;
+    i = 0;
+    for (i < places.len) {
+        # each file once, at the first of its places, with all of them
+        var seen: bool = 0;
+        var j:    u64  = 0;
+        for (j < i) {
+            if (view.eq(places.items[j].file, places.items[i].file)) { seen = 1; }
+            j = j + 1;
+        }
+        if (!seen) {
+            if (files > 0) { buf.byte(c.result, ','); }
+            buf.byte(c.result, '"');
+            docs.uri_of(c.result, places.items[i].file);
+            buf.text(c.result, "\":[");
+            j = i;
+            for (j < places.len) {
+                val q: *Place = ?places.items[j];
+                if (view.eq(q.file, places.items[i].file)) {
+                    if (j > i) { buf.byte(c.result, ','); }
+                    buf.text(c.result, "{\"range\":");
+                    docs.range(c.result, q.text, q.start, q.end);
+                    buf.text(c.result, ",\"newText\":");
+                    json.quote(c.result, name);
+                    buf.byte(c.result, '}');
+                }
+                j = j + 1;
+            }
+            buf.byte(c.result, ']');
+            files = files + 1;
+        }
+        i = i + 1;
+    }
+    buf.text(c.result, "}}");
+}
+
+# one symbol of a file, left open for the caller to add children and close
+fun symbol(b: *Buf, m: *Module, d: *Node, kind: u64) {
+    var from: u32 = 0;
+    line(m.text, d.start, ?from);
+    var name: Buf = buf.init(b.a);
+    if (N.has(d, N.METHOD)) {
+        buf.add(?name, d.name2);
+        buf.byte(?name, '.');
+    }
+    buf.add(?name, d.name);
+    buf.text(b, "{\"name\":");
+    json.quote(b, buf.view_of(?name));
+    buf.text(b, ",\"kind\":");
+    buf.uint(b, kind);
+    buf.text(b, ",\"range\":");
+    docs.range(b, m.text, from, close(m, d));
+    buf.text(b, ",\"selectionRange\":");
+    docs.range(b, m.text, d.start, d.end);
+}
+
+# what a file declares at its top, for textDocument/documentSymbol: its
+# functions, methods, variables, constants and defs, each def with its fields
+# ---
+# c: the request, whose result takes the answer
+pub fun symbols(c: *Call) {
+    val doc: *Doc = docs.find(?c.s.docs, session.text(c, "textDocument.uri"));
+    if (doc == nil) { ret; }
+    var an: Analysis;
+    session.analyze(c.s, doc.file, doc.text, ?an);
+    buf.byte(c.result, '[');
+    var count: u64   = 0;
+    var d:     *Node = an.m.tree.list;
+    for (d != nil) {
+        var kind: u64 = 0;
+        if (d.kind == N.FUN && N.has(d, N.METHOD))          { kind = SYMBOL_METHOD; }
+        or (d.kind == N.FUN)                                { kind = SYMBOL_FUNCTION; }
+        or (d.kind == N.DEF)                                { kind = SYMBOL_STRUCT; }
+        or (d.kind == N.VAR && checker.is_constant(d.name)) { kind = SYMBOL_CONSTANT; }
+        or (d.kind == N.VAR)                                { kind = SYMBOL_VARIABLE; }
+        if (kind != 0 && query.within(doc.text, d.name)) {
+            if (count > 0) { buf.byte(c.result, ','); }
+            symbol(c.result, an.m, d, kind);
+            # a def's fields are listed under it
+            var f: *Node = d.list;
+            if (d.kind == N.DEF && f != nil) {
+                buf.text(c.result, ",\"children\":[");
+                for (f != nil) {
+                    symbol(c.result, an.m, f, SYMBOL_FIELD);
+                    buf.byte(c.result, '}');
+                    if (f.next != nil) { buf.byte(c.result, ','); }
+                    f = f.next;
+                }
+                buf.byte(c.result, ']');
+            }
+            buf.byte(c.result, '}');
+            count = count + 1;
+        }
+        d = d.next;
+    }
+    buf.byte(c.result, ']');
+}
+
+# whether a byte can be part of a name
+fun wordy(c: u8) bool {
+    ret ((c | 32) >= 'a' && (c | 32) <= 'z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+# one thing a name being typed could become. type is shown beside it, unless nil
+fun offer(c: *Call, label: View, kind: u64, type: *Type) {
+    if (label.len == 0)   { ret; }
+    if (c.result.len > 1) { buf.byte(c.result, ','); }
+    buf.text(c.result, "{\"label\":");
+    json.quote(c.result, label);
+    buf.text(c.result, ",\"kind\":");
+    buf.uint(c.result, kind);
+    if (type != nil) {
+        var shown: Buf = buf.init(c.s.scratch);
+        P.show(?shown, type);
+        buf.text(c.result, ",\"detail\":");
+        json.quote(c.result, buf.view_of(?shown));
+    }
+    buf.byte(c.result, '}');
+}
+
+# offer a declaration's name, as the kind of thing it declares
+fun offer_decl(c: *Call, d: *Node) {
+    var kind: u64 = ITEM_VARIABLE;
+    if (d.kind == N.FUN && N.has(d, N.METHOD))          { kind = ITEM_METHOD; }
+    or (d.kind == N.FUN)                                { kind = ITEM_FUNCTION; }
+    or (d.kind == N.DEF)                                { kind = ITEM_STRUCT; }
+    or (d.kind == N.USE)                                { kind = ITEM_MODULE; }
+    or (d.kind == N.FIELD)                              { kind = ITEM_FIELD; }
+    or (d.kind == N.VAR && checker.is_constant(d.name)) { kind = ITEM_CONSTANT; }
+    var type: *Type = d.type;
+    if (d.kind == N.DEF || d.kind == N.USE) { type = nil; }
+    offer(c, query.name_of(d), kind, type);
+}
+
+# what a file lets another reach through its name: its defs when types is
+# set, and all else but its methods when not
+fun offer_file(c: *Call, m: *Module, types: bool) {
+    var i: u64 = 0;
+    for (i < m.names.len) {
+        val d: *Node = m.names.items[i];
+        if (d.kind != N.USE && !N.has(d, N.METHOD) && (d.kind == N.DEF) == types) { offer_decl(c, d); }
+        i = i + 1;
+    }
+}
+
+# what could be typed at a place, for textDocument/completion. after a dot
+# that is what the thing before the dot holds, and anywhere else every name
+# the place can see and every keyword
+# ---
+# c: the request, whose result takes the answer
+pub fun completion(c: *Call) {
+    var at: Spot;
+    if (!spot(c, ?at)) { ret; }
+    val text: View = at.doc.text;
+    buf.byte(c.result, '[');
+    # the word being typed starts where the letters before the place stop
+    var word: u32 = at.offset;
+    for (word > 0 && wordy(text.data[word - 1])) { word = word - 1; }
+    val m: *Node = query.member_at(at.an.m.tree, at.offset);
+    if (word > 0 && text.data[word - 1] == '.') {
+        var of: *Type = nil;
+        if (m != nil)                           { of = m.a.type; }
+        if (of != nil && of.kind == N.T_MODULE) { offer_file(c, at.an.p.modules.items[m.a.decl.slot], 0); }
+        or (of != nil && of.kind == N.T_STRICT) {
+            var f: *Node = of.def.list;
+            for (f != nil) {
+                offer_decl(c, f);
+                f = f.next;
+            }
+            f = of.def.b;
+            for (f != nil) {
+                offer_decl(c, f);
+                f = f.peer;
+            }
+        }
+        or (of != nil) {
+            var i: u64 = 0;
+            for (i < $length_of(N.BUILTINS)) {
+                var kind: u64 = ITEM_FIELD;
+                if (N.BUILTINS[i].called)        { kind = ITEM_METHOD; }
+                if (N.BUILTINS[i].on == of.kind) { offer(c, view.of(N.BUILTINS[i].name), kind, nil); }
+                i = i + 1;
+            }
+        }
+        or {
+            # in a type, the name before the dot is a file, and its types are what follow
+            var from: u32 = word - 1;
+            for (from > 0 && wordy(text.data[from - 1])) { from = from - 1; }
+            val used: *Node = checker.find_in(at.an.m, view.cut(text, from, word - 1));
+            if (used != nil && used.kind == N.USE && used.type != nil && used.type.kind == N.T_MODULE) { offer_file(c, at.an.p.modules.items[used.slot], 1); }
+        }
+    }
+    or {
+        var seen: List[*Node] = list.init[*Node](c.s.scratch);
+        query.visible(at.an.p, at.an.m, at.offset, ?seen);
+        var i: u64 = 0;
+        for (i < seen.len) {
+            if (!N.has(seen.items[i], N.METHOD)) { offer_decl(c, seen.items[i]); }
+            i = i + 1;
+        }
+        i = 0;
+        for (i < $length_of(T.WORDS)) {
+            offer(c, view.of(T.WORDS[i]), ITEM_KEYWORD, nil);
+            i = i + 1;
+        }
+        offer(c, view.of("task"), ITEM_KEYWORD, nil);
+    }
+    buf.byte(c.result, ']');
+}

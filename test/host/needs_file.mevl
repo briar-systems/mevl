@@ -1,0 +1,3 @@
+use std.file
+
+file.write("out/never.txt", "")

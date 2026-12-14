@@ -1,0 +1,74 @@
+# working with arrays
+
+fun before(a: any, b: any) bool do
+    ret a < b
+end
+
+# put the items in order, smallest first. less says when one item goes before another
+fun sort(items: []any, less: fun(any, any) bool = before) do
+    var count: num = items.len
+    if count < 2 do
+        ret
+    end
+    var half:  num   = count // 2
+    var left:  []any = items[..half]
+    var right: []any = items[half + 1..]
+    sort(left, less)
+    sort(right, less)
+    var l: num = 1
+    var r: num = 1
+    for at in 1..count do
+        if r > right.len or (l <= left.len and not less(right[r], left[l])) do
+            items[at] = left[l]
+            l         = l + 1
+        end
+        or do
+            items[at] = right[r]
+            r         = r + 1
+        end
+    end
+end
+
+# put value in at a position, moving the later items up
+fun insert(items: []any, at: num, value: any) do
+    items.push(value)
+    var i: num = items.len
+    for i > at do
+        items[i] = items[i - 1]
+        i        = i - 1
+    end
+    items[at] = value
+end
+
+# take the item at a position out, moving the later items down, and give it back
+fun remove(items: []any, at: num) any do
+    var gone: any = items[at]
+    for i in at..items.len - 1 do
+        items[i] = items[i + 1]
+    end
+    items.pop()
+    ret gone
+end
+
+# the position of the first item equal to value, or nil
+fun find(items: []any, value: any) num do
+    for i, item in items do
+        if item == value do
+            ret i
+        end
+    end
+    ret nil
+end
+
+# turn the order of the items around
+fun reverse(items: []any) do
+    var low:  num = 1
+    var high: num = items.len
+    for low < high do
+        var held: any = items[low]
+        items[low]  = items[high]
+        items[high] = held
+        low         = low + 1
+        high        = high - 1
+    end
+end

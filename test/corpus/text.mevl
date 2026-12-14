@@ -1,0 +1,53 @@
+use std.console
+
+var name: str = "ada"
+console.print("hello")                       #> hello
+console.print("hello {name}")                #> hello ada
+console.print("{name} is {1 + 2}")           #> ada is 3
+console.print("a\tb")                        #> a	b
+console.print("quote \" brace \{ slash \\")  #> quote " brace { slash \
+console.print('raw {name} \n')               #> raw {name} \n
+console.print('it''s')                       #> it's
+console.print("" + "x" + "")                 #> x
+console.print(name + "!" + name)             #> ada!ada
+console.print(name.len)                      #> 3
+console.print("".len)                        #> 0
+console.print(name[1])                       #> a
+console.print(name[3])                       #> a
+console.print(name[2])                       #> d
+console.print(name[1..2])                    #> ad
+console.print(name[2..])                     #> da
+console.print(name[..1])                     #> a
+console.print(name[..])                      #> ada
+console.print(name[3..2])                    #>
+console.print(name[0..99])                   #> ada
+console.print("abc" < "abd")                 #> true
+console.print("abc" < "ab")                  #> false
+console.print("ab" <= "ab")                  #> true
+console.print("b" > "a")                     #> true
+console.print("a" >= "b")                    #> false
+console.print(name == "ada")                 #> true
+console.print(name == "ad" + "a")            #> true
+console.print(name != "ada")                 #> false
+console.print("{true} {false} {nil}")        #> true false nil
+console.print("{1.5} {[1, 2]} {name}")       #> 1.5 [1, 2] ada
+console.print("{"inner {name}"}")            #> inner ada
+
+var built: str = ""
+for c in name do
+    built = c + built
+end
+console.print(built)  #> ada
+for i, c in "xyz" do
+    console.write("{i}{c}.")
+end
+console.print("")  #> 1x.2y.3z.
+
+var long: str = "one" + \
+    "two"
+console.print(long)  #> onetwo
+
+var missing: err = try do
+    console.print(name[4])
+end
+console.print(missing.message)  #> there is no item 4 in an array of 3

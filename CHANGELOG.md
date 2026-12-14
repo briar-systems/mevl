@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-14
+
+The first version.
+
+### Added
+
+- The language, as `doc/language.md` and `syntax.mevl` describe it: typed variables that start at the default of their type, `num`, `str`, `bool`, `any`, plain and strict records with field defaults held as data, typed arrays, functions as values, members of strict types, `try` and `fail` with an `err` that carries a trace, tasks with `run`, channels and `lock`, and files joined by `use`.
+- A compiler from source to bytecode, and a vm with a stop-the-world collector that runs tasks on every core.
+- An optimizer driven by a table of passes: constant folding and propagation, removal of code that cannot run, inlining of small functions with the failure trace kept exact, jump threading, and a sweep of unreached instructions.
+- Images: a whole program compiled to one `.mevlc` file, loaded from disk or embedded in a host and run in place.
+- The host module `mevl.vm`: a vm, natives supplied by name, values, records carried across with `from` and `into`, calls into a program, and sandboxing by what the host supplies.
+- The standard library: `console`, `math`, `bits`, `parse`, `text`, `list`, `time` and `file`.
+- The `mevl` command: `run`, `build`, `check`, `fmt`, `dump`, `lsp` and `version`.
+- A formatter with one layout and no options.
+- A language server: problems as you type, formatting, hover, definition, references, rename, an outline and completion.
+- `demo/embedding/`, a host that compiles its script when it is built and embeds the image.

@@ -1,0 +1,3 @@
+use cycle.b
+
+var A: num = 1

@@ -1,0 +1,4 @@
+# reading values out of text
+
+# the number a text spells, or nil when it does not spell one
+fun num(text: str) num

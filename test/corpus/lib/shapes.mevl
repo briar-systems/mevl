@@ -1,0 +1,20 @@
+use std.console
+
+console.print("shapes loads first")
+
+def ball as {
+    x:      num = 0
+    radius: num = 1
+}
+
+fun ball.area() num do
+    ret 3 * this.radius * this.radius
+end
+
+var made: num = 0
+var UNIT: num = 1
+
+fun make(radius: num) ball do
+    made = made + 1
+    ret ball{ radius: radius }
+end

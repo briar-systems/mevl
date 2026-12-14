@@ -1,0 +1,171 @@
+use std.console
+
+# nil goes anywhere, and fails when it is used as what it is not
+var n:  num          = nil
+var s:  str          = nil
+var xs: []num        = nil
+var r:  rec          = nil
+var f:  fun(num) num = nil
+var t:  task         = nil
+var ch: @num         = nil
+var b:  bool         = nil
+
+fun message(e: err) str do
+    if e == nil do
+        ret "no failure"
+    end
+    ret e.message
+end
+
+console.print(n)          #> nil
+console.print("{s}")      #> nil
+console.print(n == nil)   #> true
+console.print(s == nil)   #> true
+console.print(xs == nil)  #> true
+console.print(not b)      #> true
+if b do
+    console.print("never")
+end
+
+console.print(message(try do n = n + 1 end))
+#> arithmetic needs a number on both sides, and one is nil
+console.print(message(try do n = 1 - n end))
+#> arithmetic needs a number on both sides, and one is nil
+console.print(message(try do n = n * 2 end))
+#> arithmetic needs a number on both sides, and one is nil
+console.print(message(try do n = n / 2 end))
+#> arithmetic needs a number on both sides, and one is nil
+console.print(message(try do n = n // 2 end))
+#> arithmetic needs a number on both sides, and one is nil
+console.print(message(try do n = n % 2 end))
+#> arithmetic needs a number on both sides, and one is nil
+console.print(message(try do n = -n end))
+#> arithmetic needs a number, and this is nil
+console.print(message(try do b = n < 1 end))
+#> comparing needs a number on both sides, and one is nil
+console.print(message(try do b = 1 <= n end))
+#> comparing needs a number on both sides, and one is nil
+console.print(message(try do b = s < "a" end))
+#> text is needed on both sides, and one is nil
+console.print(message(try do s = s + "a" end))
+#> text is needed on both sides, and one is nil
+console.print(message(try do n = s.len end))
+#> nil has no length
+console.print(message(try do s = s[1] end))
+#> nil has no bytes to read
+console.print(message(try do s = s[1..2] end))
+#> nil is not an array or text to slice
+console.print(message(try do n = xs.len end))
+#> nil has no length
+console.print(message(try do n = xs[1] end))
+#> nil has no items
+console.print(message(try do xs[1] = 1 end))
+#> nil has no items
+console.print(message(try do xs.push(1) end))
+#> nil is not an array to push to
+console.print(message(try do n = xs.pop() end))
+#> nil is not an array to pop from
+console.print(message(try do xs = xs[1..2] end))
+#> nil is not an array or text to slice
+console.print(message(try do
+    for x in xs do
+    end
+end))
+#> nil is not an array, a record or text to walk
+console.print(message(try do n = r.field end))
+#> nil has no keys to read
+console.print(message(try do r.field = 1 end))
+#> nil has no keys to set
+console.print(message(try do n = r["key"] end))
+#> nil has no keys to read
+console.print(message(try do n = f(1) end))
+#> nil is not a function to call
+console.print(message(try do t.wait() end))
+#> nil is not a task to wait for
+console.print(message(try do t.stop() end))
+#> nil is not a task to stop
+console.print(message(try do ch.send(1) end))
+#> nil is not a channel to send to
+console.print(message(try do n = ch.take() end))
+#> nil is not a channel to take from
+console.print(message(try do ch.done() end))
+#> nil is not a channel to end
+console.print(message(try do
+    for v in ch do
+    end
+end))
+#> nil is not a channel to take from
+console.print(message(try do
+    lock r do
+    end
+end))
+#> nil is not a record or an array to lock
+console.print(message(try do
+    for i in 1..n do
+    end
+end))
+#> a range needs a number at both ends, and one is nil
+console.print(message(try do xs = 1..n end))
+#> a range needs a number at both ends, and one is nil
+console.print(message(try do xs = 1..200000000 end))
+#> this range is too long to make into an array
+
+def point as {
+    x: num
+}
+fun point.double() num do
+    ret this.x * 2
+end
+var p: point = nil
+console.print(message(try do n = p.x end))
+#> nil has no fields to read
+console.print(message(try do p.x = 1 end))
+#> nil has no fields to set
+console.print(message(try do n = p.double() end))
+#> nil has no fields to read
+p = point{ x: nil }
+console.print(message(try do n = p.double() end))
+#> arithmetic needs a number on both sides, and one is nil
+
+# a place with no value starts at the default of its type: 0, "", false, [] or {}.
+# it is nil only when the type has none, or when nil is written
+def starts as {
+    count: num
+    name:  str
+    lit:   bool
+    items: []num
+    notes: rec
+    after: starts
+    what:  any
+    call:  fun(num) num
+    gone:  num = nil
+}
+console.print(starts{})
+#> starts{count: 0, name: "", lit: false, items: [], notes: {}, after: nil, what: nil, call: nil, gone: nil}
+var count: num
+var name:  str
+var lit:   bool
+var items: []num
+var notes: rec
+var after: starts
+var what:  any
+var job:   task
+var pipe:  @num
+var GONE:  num = nil
+console.print("{count} '{name}' {lit} {items} {notes} {after} {what} {job} {pipe} {GONE}")
+#> 0 '' false [] {} nil nil nil nil nil
+
+# an array or a record that a place starts with is its own, made again each time round
+fun fresh() num do
+    var total: num
+    for i in 1..3 do
+        var seen: []num
+        seen.push(i)
+        total = total + seen.len
+    end
+    ret total
+end
+console.print(fresh())  #> 3
+items.push(1)
+notes.seen = true
+console.print("{items} {notes}")  #> [1] {seen: true}

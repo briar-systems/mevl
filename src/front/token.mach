@@ -1,0 +1,113 @@
+# the tokens of mevl source
+use mevl.core.view;
+use std.types.string.str;
+use std.types.view.View;
+
+# one token of source text
+# ---
+# kind:  what it is: one of the constants from EOF to VAR
+# start: byte offset of its first byte
+# end:   byte offset just past its last byte
+# line:  the line it starts on, counted from 1
+pub rec Token {
+    kind:  u8;
+    start: u32;
+    end:   u32;
+    line:  u32;
+}
+
+pub val EOF:      u8 = 0;
+pub val NEWLINE:  u8 = 1;
+pub val CONTINUE: u8 = 2;  # a backslash that joins this line to the next
+pub val COMMENT:  u8 = 3;
+pub val NAME:     u8 = 4;
+pub val NUMBER:   u8 = 5;
+pub val TEXT:     u8 = 6;
+pub val RAW:      u8 = 7;
+pub val BAD:      u8 = 8;  # a byte that starts no token
+
+pub val LPAREN:  u8 = 10;
+pub val RPAREN:  u8 = 11;
+pub val LBRACK:  u8 = 12;
+pub val RBRACK:  u8 = 13;
+pub val LBRACE:  u8 = 14;
+pub val RBRACE:  u8 = 15;
+pub val COMMA:   u8 = 16;
+pub val COLON:   u8 = 17;
+pub val DOT:     u8 = 18;
+pub val DOTDOT:  u8 = 19;
+pub val AT:      u8 = 20;
+pub val ASSIGN:  u8 = 21;
+pub val EQ:      u8 = 22;
+pub val NE:      u8 = 23;
+pub val LT:      u8 = 24;
+pub val LE:      u8 = 25;
+pub val GT:      u8 = 26;
+pub val GE:      u8 = 27;
+pub val PLUS:    u8 = 28;
+pub val MINUS:   u8 = 29;
+pub val STAR:    u8 = 30;
+pub val SLASH:   u8 = 31;
+pub val SLASH2:  u8 = 32;
+pub val PERCENT: u8 = 33;
+
+pub val AND:   u8 = 40;
+pub val ANY:   u8 = 41;
+pub val AS:    u8 = 42;
+pub val BOOL:  u8 = 43;
+pub val BRK:   u8 = 44;
+pub val CNT:   u8 = 45;
+pub val DEF:   u8 = 46;
+pub val DO:    u8 = 47;
+pub val END:   u8 = 48;
+pub val FAIL:  u8 = 49;
+pub val FALSE: u8 = 50;
+pub val FOR:   u8 = 51;
+pub val FUN:   u8 = 52;
+pub val IF:    u8 = 53;
+pub val IN:    u8 = 54;
+pub val IS:    u8 = 55;
+pub val LOCK:  u8 = 56;
+pub val NIL:   u8 = 57;
+pub val NOT:   u8 = 58;
+pub val NUM:   u8 = 59;
+pub val OR:    u8 = 60;
+pub val REC:   u8 = 61;
+pub val RET:   u8 = 62;
+pub val RUN:   u8 = 63;
+pub val STR:   u8 = 64;
+pub val THIS:  u8 = 65;
+pub val TRUE:  u8 = 66;
+pub val TRY:   u8 = 67;
+pub val USE:   u8 = 68;
+pub val VAR:   u8 = 69;
+
+pub val WORD_COUNT: u64 = 30;
+
+# the keywords as written, in the order of their kinds from AND to VAR
+pub val WORDS: [30]str = [30]str{
+    "and", "any", "as", "bool", "brk", "cnt", "def", "do", "end", "fail",
+    "false", "for", "fun", "if", "in", "is", "lock", "nil", "not", "num",
+    "or", "rec", "ret", "run", "str", "this", "true", "try", "use", "var"
+};
+
+# the keyword a word spells, or NAME
+# ---
+# v:   the word, a run of name bytes
+# ret: the keyword's token kind, or NAME when it is no keyword
+pub fun word(v: View) u8 {
+    var i: u64 = 0;
+    for (i < WORD_COUNT) {
+        if (view.is(v, WORDS[i])) { ret AND + i::u8; }
+        i = i + 1;
+    }
+    ret NAME;
+}
+
+# whether a token kind is a keyword
+# ---
+# kind: the token kind
+# ret:  1 for a kind from AND to VAR
+pub fun is_word(kind: u8) u1 {
+    ret kind >= AND && kind <= VAR;
+}

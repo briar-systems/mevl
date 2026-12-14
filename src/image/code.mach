@@ -1,0 +1,390 @@
+# the instructions an image holds. an instruction is one 32-bit word:
+# op in the low byte, then a, b and c one byte each. bx is b and c read as one
+# 16-bit number, sbx is bx signed, ax is a, b and c read as one number, and
+# sax is ax signed. R[x] is register x of the running function.
+# every word of code is an instruction, so code can be walked without knowing
+# what each one means. INFO has one row for each, in the order of the numbers.
+# the instructions up to LEAVE are the ones the interpreter's loop runs itself,
+# and they are numbered together so that the loop finds each in one step
+use std.types.string.str;
+
+pub val NOP:      u8 = 0;    # do nothing
+pub val MOVE:     u8 = 1;    # R[a] = R[b]
+pub val LOADK:    u8 = 2;    # R[a] = number bx of the image
+pub val LOADI:    u8 = 3;    # R[a] = sbx as a number
+pub val LOADS:    u8 = 4;    # R[a] = text bx of the image
+pub val LOADNIL:  u8 = 5;    # R[a] up to R[a + b] = nil
+pub val LOADBOOL: u8 = 6;    # R[a] = true when b is not 0, else false
+pub val LOADFN:   u8 = 7;    # R[a] = function bx as a value. it captures nothing
+pub val GETG:     u8 = 8;    # R[a] = global bx
+pub val SETG:     u8 = 9;    # global bx = R[a]
+pub val CELLGET:  u8 = 10;   # R[a] = what the cell in R[b] holds
+pub val CELLSET:  u8 = 11;   # the cell in R[a] now holds R[b]
+pub val UPGET:    u8 = 12;   # R[a] = what this function's own cell b holds
+pub val UPSET:    u8 = 13;   # this function's own cell a now holds R[b]
+pub val ADD:      u8 = 14;   # R[a] = R[b] + R[c], on numbers
+pub val SUB:      u8 = 15;   # R[a] = R[b] - R[c]
+pub val MUL:      u8 = 16;   # R[a] = R[b] * R[c]
+pub val DIV:      u8 = 17;   # R[a] = R[b] / R[c]
+pub val IDIV:     u8 = 18;   # R[a] = R[b] / R[c], rounded down
+pub val MOD:      u8 = 19;   # R[a] = what is left of R[b] / R[c], with the sign of R[c]
+pub val ADDK:     u8 = 20;   # R[a] = R[b] + number c of the image
+pub val SUBK:     u8 = 21;   # R[a] = R[b] - number c of the image
+pub val MULK:     u8 = 22;   # R[a] = R[b] * number c of the image
+pub val DIVK:     u8 = 23;   # R[a] = R[b] / number c of the image
+pub val IDIVK:    u8 = 24;   # R[a] = floor(R[b] / K[c]) on numbers
+pub val MODK:     u8 = 25;   # R[a] = R[b] mod K[c] on numbers
+pub val NEG:      u8 = 26;   # R[a] = -R[b]
+pub val EQ:       u8 = 27;   # R[a] = whether R[b] and R[c] are equal
+pub val NE:       u8 = 28;   # R[a] = whether R[b] and R[c] are not equal
+pub val LT:       u8 = 29;   # R[a] = R[b] < R[c], on numbers
+pub val LE:       u8 = 30;   # R[a] = R[b] <= R[c], on numbers
+pub val NOT:      u8 = 31;   # R[a] = true when R[b] counts as no
+pub val JMP:      u8 = 32;   # go sax words on from the next instruction
+pub val JF:       u8 = 33;   # go sbx on when R[a] counts as no
+pub val JT:       u8 = 34;   # go sbx on when R[a] counts as yes
+pub val JNN:      u8 = 35;   # go sbx on when R[a] is not nil
+pub val JLT:      u8 = 36;   # skip the next word, a JMP, when whether R[b] < R[c] on numbers is the same as a
+pub val JLE:      u8 = 37;   # skip the next word, a JMP, when whether R[b] <= R[c] on numbers is the same as a
+pub val JEQ:      u8 = 38;   # skip the next word, a JMP, when whether R[b] equals R[c] is the same as a
+pub val JLTK:     u8 = 39;   # skip the next word, a JMP, when whether R[b] < K[c] on numbers is the same as a
+pub val JLEK:     u8 = 40;   # skip the next word, a JMP, when whether R[b] <= K[c] on numbers is the same as a
+pub val JGTK:     u8 = 41;   # skip the next word, a JMP, when whether R[b] > K[c] on numbers is the same as a
+pub val JGEK:     u8 = 42;   # skip the next word, a JMP, when whether R[b] >= K[c] on numbers is the same as a
+pub val JEQK:     u8 = 43;   # skip the next word, a JMP, when whether R[b] is the number K[c] is the same as a
+pub val FORPREP:  u8 = 44;   # start a count: R[a] is where it stands and R[a + 1] its last value. go sbx on when there is nothing to count, else R[a + 2] = R[a]
+pub val FORLOOP:  u8 = 45;   # step a count: R[a] += 1, and while it is within R[a + 1], R[a + 2] = R[a] and go sbx on
+pub val GETF:     u8 = 46;   # R[a] = field c of strict record R[b]
+pub val SETF:     u8 = 47;   # field b of strict record R[a] = R[c]
+pub val GETI:     u8 = 48;   # R[a] = item R[c] of array R[b]
+pub val SETI:     u8 = 49;   # item R[b] of array R[a] = R[c]
+pub val LEN:      u8 = 50;   # R[a] = the length of array R[b]
+pub val SLEN:     u8 = 51;   # R[a] = the length of text R[b]
+pub val PUSH:     u8 = 52;   # add R[b] to the end of array R[a]
+pub val POP:      u8 = 53;   # R[a] = the last item of array R[b], removed
+pub val ITERA:    u8 = 54;   # ITER when R[a] is known to be an array
+pub val CALLF:    u8 = 55;   # R[a] = function bx called with the registers from R[a + 1], as many as it takes
+pub val CALL:     u8 = 56;   # R[a] = the function in R[a] called with R[a + 1] up to R[a + b]
+pub val RET:      u8 = 57;   # give back R[a]
+pub val RET0:     u8 = 58;   # give back nothing
+pub val CHECK:    u8 = 59;   # fail unless R[a] is nil or of type bx
+pub val ARG:      u8 = 60;   # a number too wide for the instruction before it: a type or a text
+pub val CAPTURE:  u8 = 61;   # after a CLOSURE: take the cell in R[b] when a is 0, or this function's own cell b when a is 1
+pub val TRY:      u8 = 62;   # from here a failure sets R[a] to its err and goes sbx on
+pub val LEAVE:    u8 = 63;   # end the a innermost try and lock blocks, letting their locks go
+pub val CLOSURE:  u8 = 64;   # R[a] = function bx closed over the cells the next words name, one CAPTURE each
+pub val CELL:     u8 = 65;   # R[a] = a new cell holding R[b]
+pub val ADDX:     u8 = 66;   # R[a] = R[b] + R[c] on two anys: numbers add, texts join
+pub val CAT:      u8 = 67;   # R[a] = text R[b] joined to text R[c]
+pub val TEXT:     u8 = 68;   # R[a] = R[b] up to R[b + c - 1], each shown as text, joined
+pub val LTS:      u8 = 69;   # R[a] = R[b] < R[c], on texts
+pub val LES:      u8 = 70;   # R[a] = R[b] <= R[c], on texts
+pub val LTX:      u8 = 71;   # R[a] = R[b] < R[c], on two anys
+pub val LEX:      u8 = 72;   # R[a] = R[b] <= R[c], on two anys
+pub val IS:       u8 = 73;   # R[a] = whether R[b] is of the type in the next word, an ARG
+pub val AS:       u8 = 74;   # R[a] = R[b] when it is of the type in the next word, an ARG, else nil
+pub val NEWREC:   u8 = 75;   # R[a] = a new plain record
+pub val GETK:     u8 = 76;   # R[a] = R[b][text c of the image], on a plain record
+pub val SETK:     u8 = 77;   # R[a][text b of the image] = R[c], on a plain record
+pub val GETV:     u8 = 78;   # R[a] = R[b][R[c]], on a plain record
+pub val SETV:     u8 = 79;   # R[a][R[b]] = R[c], on a plain record
+pub val NEWS:     u8 = 80;   # R[a] = a new strict record of type bx, each field at its default
+pub val GETX:     u8 = 81;   # R[a] = R[b] at the key R[c], worked out from what R[b] is
+pub val SETX:     u8 = 82;   # R[a] at the key R[b] = R[c], worked out from what R[a] is
+pub val NEWARR:   u8 = 83;   # R[a] = a new empty array of item type bx
+pub val SETIC:    u8 = 84;   # SETI through an []any, where the array's own item type is checked
+pub val PUSHC:    u8 = 85;   # PUSH through an []any, where the array's own item type is checked
+pub val GETS:     u8 = 86;   # R[a] = the one-byte text at position R[c] of text R[b]
+pub val SLICE:    u8 = 87;   # R[a] = a copy of R[b] from position R[c] to R[c + 1]. a nil end is left open
+pub val RANGE:    u8 = 88;   # R[a] = the array of numbers from R[b] to R[c]
+pub val ITER:     u8 = 89;   # step a walk over R[a] with its place kept in R[a + 1]: R[a + 2] = the next key and R[a + 3] its value, or go sbx on when there are no more
+pub val CALLX:    u8 = 90;   # CALL on an any: the value and what it is given are checked first
+pub val CALLN:    u8 = 91;   # R[a] = native function bx called the same way
+pub val INVOKE:   u8 = 92;   # R[a] = the member of R[a + 1] named by the text in the next word, an ARG, called with R[a + 2] up to R[a + 1 + b]
+pub val RUN:      u8 = 93;   # R[a] = a task running the function in R[a] with R[a + 1] up to R[a + b]
+pub val RUNX:     u8 = 94;   # RUN on an any: the value and what it is given are checked first
+pub val WAIT:     u8 = 95;   # R[a] = what task R[b] gave back, once it has ended
+pub val STOP:     u8 = 96;   # ask task R[a] to stop
+pub val NEWCHAN:  u8 = 97;   # R[a] = a new channel of item type bx
+pub val SEND:     u8 = 98;   # put R[b] into channel R[a]
+pub val SENDC:    u8 = 99;   # SEND through an @any, where the channel's own item type is checked
+pub val TAKE:     u8 = 100;  # R[a] = the oldest item of channel R[b], waiting for one. nil once it is done and empty
+pub val DONE:     u8 = 101;  # no more will be sent on channel R[a]
+pub val FAIL:     u8 = 102;  # fail with R[a], a message or an err
+pub val LOCK:     u8 = 103;  # take the lock of R[a], or the program's one lock when b is 1
+
+pub val COUNT: u64 = 104;  # how many instructions there are
+
+# how an instruction's operands are read
+pub val ABC:  u8 = 0;
+pub val ABX:  u8 = 1;
+pub val ASBX: u8 = 2;
+pub val AX:   u8 = 3;
+pub val SAX:  u8 = 4;
+
+# what is known of an instruction without running it
+# ---
+# name: its name in lowercase, as a listing of code prints it
+# form: how its operands are read: ABC, ABX, ASBX, AX or SAX
+# jump: 1 when the signed operand is how far to go
+# skip: 1 when it may skip the word after it, which must then stay where it is
+pub rec Info {
+    name: str;
+    form: u8;
+    jump: u8;
+    skip: u8;
+}
+
+# one row for each instruction, in the order of the numbers
+pub val INFO: [104]Info = [104]Info{
+    Info{name: "nop", form: ABC, jump: 0, skip: 0},
+    Info{name: "move", form: ABC, jump: 0, skip: 0},
+    Info{name: "loadk", form: ABX, jump: 0, skip: 0},
+    Info{name: "loadi", form: ASBX, jump: 0, skip: 0},
+    Info{name: "loads", form: ABX, jump: 0, skip: 0},
+    Info{name: "loadnil", form: ABC, jump: 0, skip: 0},
+    Info{name: "loadbool", form: ABC, jump: 0, skip: 0},
+    Info{name: "loadfn", form: ABX, jump: 0, skip: 0},
+    Info{name: "getg", form: ABX, jump: 0, skip: 0},
+    Info{name: "setg", form: ABX, jump: 0, skip: 0},
+    Info{name: "cellget", form: ABC, jump: 0, skip: 0},
+    Info{name: "cellset", form: ABC, jump: 0, skip: 0},
+    Info{name: "upget", form: ABC, jump: 0, skip: 0},
+    Info{name: "upset", form: ABC, jump: 0, skip: 0},
+    Info{name: "add", form: ABC, jump: 0, skip: 0},
+    Info{name: "sub", form: ABC, jump: 0, skip: 0},
+    Info{name: "mul", form: ABC, jump: 0, skip: 0},
+    Info{name: "div", form: ABC, jump: 0, skip: 0},
+    Info{name: "idiv", form: ABC, jump: 0, skip: 0},
+    Info{name: "mod", form: ABC, jump: 0, skip: 0},
+    Info{name: "addk", form: ABC, jump: 0, skip: 0},
+    Info{name: "subk", form: ABC, jump: 0, skip: 0},
+    Info{name: "mulk", form: ABC, jump: 0, skip: 0},
+    Info{name: "divk", form: ABC, jump: 0, skip: 0},
+    Info{name: "idivk", form: ABC, jump: 0, skip: 0},
+    Info{name: "modk", form: ABC, jump: 0, skip: 0},
+    Info{name: "neg", form: ABC, jump: 0, skip: 0},
+    Info{name: "eq", form: ABC, jump: 0, skip: 0},
+    Info{name: "ne", form: ABC, jump: 0, skip: 0},
+    Info{name: "lt", form: ABC, jump: 0, skip: 0},
+    Info{name: "le", form: ABC, jump: 0, skip: 0},
+    Info{name: "not", form: ABC, jump: 0, skip: 0},
+    Info{name: "jmp", form: SAX, jump: 1, skip: 0},
+    Info{name: "jf", form: ASBX, jump: 1, skip: 0},
+    Info{name: "jt", form: ASBX, jump: 1, skip: 0},
+    Info{name: "jnn", form: ASBX, jump: 1, skip: 0},
+    Info{name: "jlt", form: ABC, jump: 0, skip: 1},
+    Info{name: "jle", form: ABC, jump: 0, skip: 1},
+    Info{name: "jeq", form: ABC, jump: 0, skip: 1},
+    Info{name: "jltk", form: ABC, jump: 0, skip: 1},
+    Info{name: "jlek", form: ABC, jump: 0, skip: 1},
+    Info{name: "jgtk", form: ABC, jump: 0, skip: 1},
+    Info{name: "jgek", form: ABC, jump: 0, skip: 1},
+    Info{name: "jeqk", form: ABC, jump: 0, skip: 1},
+    Info{name: "forprep", form: ASBX, jump: 1, skip: 0},
+    Info{name: "forloop", form: ASBX, jump: 1, skip: 0},
+    Info{name: "getf", form: ABC, jump: 0, skip: 0},
+    Info{name: "setf", form: ABC, jump: 0, skip: 0},
+    Info{name: "geti", form: ABC, jump: 0, skip: 0},
+    Info{name: "seti", form: ABC, jump: 0, skip: 0},
+    Info{name: "len", form: ABC, jump: 0, skip: 0},
+    Info{name: "slen", form: ABC, jump: 0, skip: 0},
+    Info{name: "push", form: ABC, jump: 0, skip: 0},
+    Info{name: "pop", form: ABC, jump: 0, skip: 0},
+    Info{name: "itera", form: ASBX, jump: 1, skip: 0},
+    Info{name: "callf", form: ABX, jump: 0, skip: 0},
+    Info{name: "call", form: ABC, jump: 0, skip: 0},
+    Info{name: "ret", form: ABC, jump: 0, skip: 0},
+    Info{name: "ret0", form: ABC, jump: 0, skip: 0},
+    Info{name: "check", form: ABX, jump: 0, skip: 0},
+    Info{name: "arg", form: AX, jump: 0, skip: 0},
+    Info{name: "capture", form: ABC, jump: 0, skip: 0},
+    Info{name: "try", form: ASBX, jump: 1, skip: 0},
+    Info{name: "leave", form: ABC, jump: 0, skip: 0},
+    Info{name: "closure", form: ABX, jump: 0, skip: 0},
+    Info{name: "cell", form: ABC, jump: 0, skip: 0},
+    Info{name: "addx", form: ABC, jump: 0, skip: 0},
+    Info{name: "cat", form: ABC, jump: 0, skip: 0},
+    Info{name: "text", form: ABC, jump: 0, skip: 0},
+    Info{name: "lts", form: ABC, jump: 0, skip: 0},
+    Info{name: "les", form: ABC, jump: 0, skip: 0},
+    Info{name: "ltx", form: ABC, jump: 0, skip: 0},
+    Info{name: "lex", form: ABC, jump: 0, skip: 0},
+    Info{name: "is", form: ABC, jump: 0, skip: 0},
+    Info{name: "as", form: ABC, jump: 0, skip: 0},
+    Info{name: "newrec", form: ABC, jump: 0, skip: 0},
+    Info{name: "getk", form: ABC, jump: 0, skip: 0},
+    Info{name: "setk", form: ABC, jump: 0, skip: 0},
+    Info{name: "getv", form: ABC, jump: 0, skip: 0},
+    Info{name: "setv", form: ABC, jump: 0, skip: 0},
+    Info{name: "news", form: ABX, jump: 0, skip: 0},
+    Info{name: "getx", form: ABC, jump: 0, skip: 0},
+    Info{name: "setx", form: ABC, jump: 0, skip: 0},
+    Info{name: "newarr", form: ABX, jump: 0, skip: 0},
+    Info{name: "setic", form: ABC, jump: 0, skip: 0},
+    Info{name: "pushc", form: ABC, jump: 0, skip: 0},
+    Info{name: "gets", form: ABC, jump: 0, skip: 0},
+    Info{name: "slice", form: ABC, jump: 0, skip: 0},
+    Info{name: "range", form: ABC, jump: 0, skip: 0},
+    Info{name: "iter", form: ASBX, jump: 1, skip: 0},
+    Info{name: "callx", form: ABC, jump: 0, skip: 0},
+    Info{name: "calln", form: ABX, jump: 0, skip: 0},
+    Info{name: "invoke", form: ABC, jump: 0, skip: 0},
+    Info{name: "run", form: ABC, jump: 0, skip: 0},
+    Info{name: "runx", form: ABC, jump: 0, skip: 0},
+    Info{name: "wait", form: ABC, jump: 0, skip: 0},
+    Info{name: "stop", form: ABC, jump: 0, skip: 0},
+    Info{name: "newchan", form: ABX, jump: 0, skip: 0},
+    Info{name: "send", form: ABC, jump: 0, skip: 0},
+    Info{name: "sendc", form: ABC, jump: 0, skip: 0},
+    Info{name: "take", form: ABC, jump: 0, skip: 0},
+    Info{name: "done", form: ABC, jump: 0, skip: 0},
+    Info{name: "fail", form: ABC, jump: 0, skip: 0},
+    Info{name: "lock", form: ABC, jump: 0, skip: 0}
+};
+
+# an instruction of the ABC form. no operand is cut to its width, so each must fit
+# ---
+# op:  the instruction's number
+# a:   operand a, at most 255
+# b:   operand b, at most 255
+# c:   operand c, at most 255
+# ret: the instruction word
+pub fun make(op: u8, a: u32, b: u32, c: u32) u32 {
+    ret op::u32 | (a << 8) | (b << 16) | (c << 24);
+}
+
+# an instruction of the ABX form. no operand is cut to its width, so each must fit
+# ---
+# op:  the instruction's number
+# a:   operand a, at most 255
+# bx:  operand bx, at most MAX_BX
+# ret: the instruction word
+pub fun make_bx(op: u8, a: u32, bx: u32) u32 {
+    ret op::u32 | (a << 8) | (bx << 16);
+}
+
+# an instruction of the ASBX form. no operand is cut to its width, so each must fit
+# ---
+# op:  the instruction's number
+# a:   operand a, at most 255
+# sbx: operand sbx, from -32768 to MAX_SBX
+# ret: the instruction word
+pub fun make_sbx(op: u8, a: u32, sbx: i32) u32 {
+    ret op::u32 | (a << 8) | (((sbx + 32768)::u32) << 16);
+}
+
+# an instruction of the AX form
+# ---
+# op:  the instruction's number
+# ax:  operand ax, at most MAX_AX
+# ret: the instruction word
+pub fun make_ax(op: u8, ax: u32) u32 {
+    ret op::u32 | (ax << 8);
+}
+
+# an instruction of the SAX form
+# ---
+# op:  the instruction's number
+# sax: operand sax, from -8388608 to 8388607
+# ret: the instruction word
+pub fun make_sax(op: u8, sax: i32) u32 {
+    ret op::u32 | (((sax + 8388608)::u32) << 8);
+}
+
+# which instruction a word is
+# ---
+# i:   an instruction word
+# ret: the instruction's number, its low byte
+#[inline("always")]
+pub fun op(i: u32) u8 {
+    ret (i & 0xff)::u8;
+}
+
+# operand a of an instruction
+# ---
+# i:   an instruction word
+# ret: its second byte
+#[inline("always")]
+pub fun a(i: u32) u32 {
+    ret (i >> 8) & 0xff;
+}
+
+# operand b of an instruction
+# ---
+# i:   an instruction word
+# ret: its third byte
+#[inline("always")]
+pub fun b(i: u32) u32 {
+    ret (i >> 16) & 0xff;
+}
+
+# operand c of an instruction
+# ---
+# i:   an instruction word
+# ret: its high byte
+#[inline("always")]
+pub fun c(i: u32) u32 {
+    ret i >> 24;
+}
+
+# operand bx of an instruction
+# ---
+# i:   an instruction word
+# ret: b and c read as one 16-bit number
+#[inline("always")]
+pub fun bx(i: u32) u32 {
+    ret i >> 16;
+}
+
+# operand sbx of an instruction
+# ---
+# i:   an instruction word
+# ret: bx as a signed number, from -32768 to MAX_SBX
+#[inline("always")]
+pub fun sbx(i: u32) i32 {
+    ret (i >> 16)::i32 - 32768;
+}
+
+# operand ax of an instruction
+# ---
+# i:   an instruction word
+# ret: a, b and c read as one 24-bit number
+#[inline("always")]
+pub fun ax(i: u32) u32 {
+    ret i >> 8;
+}
+
+# operand sax of an instruction
+# ---
+# i:   an instruction word
+# ret: ax as a signed number, from -8388608 to 8388607
+#[inline("always")]
+pub fun sax(i: u32) i32 {
+    ret (i >> 8)::i32 - 8388608;
+}
+
+# the limits of the operands
+pub val MAX_REG: u32 = 255;
+pub val MAX_BX:  u32 = 65535;
+pub val MAX_SBX: i32 = 32767;
+pub val MAX_AX:  u32 = 16777215;
+
+# how far the jump at a word goes, counted from the word after it
+# ---
+# i:   an instruction whose row of INFO has jump set
+# ret: the distance in words, below 0 for a jump back
+pub fun jump_of(i: u32) i32 {
+    if (INFO[op(i)].form == SAX) { ret sax(i); }
+    ret sbx(i);
+}
+
+# a jump made to go a different distance, with nothing else about it changed
+# ---
+# i:   an instruction whose row of INFO has jump set
+# by:  the new distance in words, counted from the word after it
+# ret: the instruction word
+pub fun with_jump(i: u32, by: i32) u32 {
+    if (INFO[op(i)].form == SAX) { ret make_sax(op(i), by); }
+    ret make_sbx(op(i), a(i), by);
+}

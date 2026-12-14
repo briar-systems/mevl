@@ -1,0 +1,6 @@
+use std.console
+
+# every task waits and nothing can wake one
+var never: @num = []
+console.print("before")      #> before
+console.print(never.take())  #! every task is waiting

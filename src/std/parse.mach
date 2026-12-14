@@ -1,0 +1,39 @@
+# the natives of std.parse: the mach side of the functions parse.mevl declares
+# with no body
+use mevl.vm.native;
+use mevl.core.number;
+use mevl.vm.handle;
+use mevl.vm.handle.Value;
+use mevl.vm.machine;
+use mevl.vm.state.Call;
+use mevl.vm.state.Vm;
+use V: mevl.vm.value;
+use std.types.bool.bool;
+use std.types.view.View;
+
+fun blank(c: u8) bool {
+    ret c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+# a number as mevl writes one, with a sign before it and spaces around it allowed
+fun num(c: *Call) Value {
+    var text: View = native.text(c, 0);
+    for (text.len > 0 && blank(text.data[0])) { text = View{data: ?text.data[1], len: text.len - 1}; }
+    for (text.len > 0 && blank(text.data[text.len - 1])) { text.len = text.len - 1; }
+    var minus: bool = 0;
+    if (text.len > 0 && (text.data[0] == '-' || text.data[0] == '+')) {
+        minus = text.data[0] == '-';
+        text  = View{data: ?text.data[1], len: text.len - 1};
+    }
+    var n: f64 = 0.0;
+    if (!number.read(text, ?n)) { ret handle.NIL; }
+    if (minus)                  { n = 0.0 - n; }
+    ret handle.num(n);
+}
+
+# supply the natives of std.parse to a vm
+# ---
+# vm: the vm they are bound in
+pub fun install(vm: *Vm) {
+    machine.bind(vm, "std.parse.num", num);
+}

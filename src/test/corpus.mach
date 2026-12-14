@@ -1,0 +1,224 @@
+# the corpus: every file of test/corpus is a program that says what it prints,
+# and is run each way a program can be run.
+#
+#     console.print(1 + 2)    #> 3
+#     fail "no"               #! no
+#
+# a #> is a line the program prints. a file with a #! must fail, when it is
+# compiled or when it runs, with every #! text in what the failure says
+use A: std.allocator;
+use mevl.build;
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.mem;
+use mevl.core.view;
+use mevl.vm;
+use std.allocator.heap;
+use std.collections.vector.Vector;
+use fs: std.filesystem;
+use std.io.writer;
+use std.memory;
+use std.types.bool.bool;
+use std.types.error.err;
+use std.types.result.res;
+use std.types.string.str;
+use std.types.view.View;
+
+#[testing]
+val DIR: str = "test/corpus";
+
+# a way to run a program: from its source
+#[testing]
+val PLAIN: u8 = 0;
+# a way to run a program: from its source, on one thread, with every instruction run the long way
+#[testing]
+val CAREFUL: u8 = 1;
+# a way to run a program: from an image compiled with no optimizer
+#[testing]
+val IMAGE: u8 = 2;
+
+# write a text to stderr
+#[testing]
+fun say(v: View) {
+    var w:     writer.Writer          = fs.writer(fs.STDERR);
+    val wrote: err[writer.WriteError] = writer.write_all(?w, v.data, v.len);
+}
+
+# a vm's out and err, which add what they are told to the Buf that ctx is
+#[testing]
+fun capture(ctx: ptr, text: View) {
+    buf.add(ctx::*Buf, text);
+}
+
+# gather what follows each mark of a kind in a source, one line apiece
+#[testing]
+fun marked(source: View, kind: u8, out: *Buf) {
+    var i: u64 = 0;
+    for (i + 3 <= source.len) {
+        val before: bool = i == 0 || source.data[i - 1] == ' ' || source.data[i - 1] == '\n';
+        if (before && source.data[i] == '#' && source.data[i + 1] == kind && (source.data[i + 2] == ' ' || source.data[i + 2] == '\n')) {
+            i = i + 2;
+            if (source.data[i] == ' ') { i = i + 1; }
+            for (i < source.len && source.data[i] != '\n') {
+                buf.byte(out, source.data[i]);
+                i = i + 1;
+            }
+            buf.byte(out, '\n');
+        }
+        or { i = i + 1; }
+    }
+}
+
+#[testing]
+fun contains(text: View, part: View) bool {
+    var at: u64 = 0;
+    for (at + part.len <= text.len) {
+        if (memory.raw_equal(?text.data[at], part.data, part.len)) { ret 1; }
+        at = at + 1;
+    }
+    ret 0;
+}
+
+# the line of a text that starts at a place, and the place after it
+#[testing]
+fun line(text: View, at: *u64) View {
+    val start: u64 = @at;
+    var end:   u64 = start;
+    for (end < text.len && text.data[end] != '\n') { end = end + 1; }
+    @at = end + 1;
+    ret View{data: ?text.data[start], len: end - start};
+}
+
+# say where what was printed first parts from what was wanted
+#[testing]
+fun differ(wants: View, got: View) {
+    var w: u64 = 0;
+    var g: u64 = 0;
+    for (w < wants.len || g < got.len) {
+        var wanted:  View = view.of("(nothing more)");
+        var printed: View = view.of("(nothing more)");
+        if (w < wants.len) { wanted = line(wants, ?w); }
+        if (g < got.len)   { printed = line(got, ?g); }
+        if (!view.eq(wanted, printed)) {
+            say(view.of("   wanted: "));
+            say(wanted);
+            say(view.of("\n   got:    "));
+            say(printed);
+            say(view.of("\n"));
+            ret;
+        }
+    }
+}
+
+# run one file one way. gives 1 when it did what it says
+#[testing]
+fun run(a: *A.Allocator, name: View, how: u8) bool {
+    var file: Buf = buf.init(a);
+    buf.text(?file, DIR);
+    buf.byte(?file, '/');
+    buf.add(?file, name);
+    buf.byte(?file, 0);
+    val path:   View                        = View{data: file.items, len: file.len - 1};
+    val source: res[Vector[u8], fs.FsError] = fs.read_bytes(a, file.items);
+    if (sel source.err) { ret 0; }
+    val text:  View = View{data: source.ok.data, len: source.ok.len};
+    var wants: Buf  = buf.init(a);
+    var fails: Buf  = buf.init(a);
+    var got:   Buf  = buf.init(a);
+    marked(text, '>', ?wants);
+    marked(text, '!', ?fails);
+    var script: vm.Vm;
+    var o:      vm.Options = vm.Options{out: capture, err: capture, ctx: (?got)::ptr};
+    if (how == CAREFUL) {
+        o.careful = 1;
+        o.threads = 1;
+    }
+    vm.init(?script, a, o);
+    var loaded: bool = 0;
+    if (how == IMAGE) {
+        # compiled with no optimizer, and through bytes that are not the compiler's own
+        var image: View;
+        var said:  View;
+        if (build.file(a, path, 0, ?image, ?said)) {
+            val copy: *u64 = mem.make[u64](a, (image.len + 7) / 8);
+            memory.raw_copy(copy::*u8, image.data, image.len);
+            loaded = vm.load(?script, View{data: copy::*u8, len: image.len});
+        }
+        or { script.message = said; }
+    }
+    or          { loaded = vm.load_file(?script, file.items); }
+    if (loaded) { vm.drain(?script); }
+    var why:  View = vm.failure(?script);
+    var good: bool = buf.view_of(?wants).len == got.len && contains(buf.view_of(?got), buf.view_of(?wants));
+    if (fails.len == 0 && !loaded) { good = 0; }
+    if (fails.len != 0) {
+        if (loaded) { good = 0; }
+        # every line of the fails is a text the failure must hold
+        var start: u64 = 0;
+        var i:     u64 = 0;
+        for (i < fails.len) {
+            if (fails.items[i] == '\n') {
+                if (!contains(why, View{data: ?fails.items[start], len: i - start})) { good = 0; }
+                start = i + 1;
+            }
+            i = i + 1;
+        }
+    }
+    if (!good) {
+        say(view.of("-- "));
+        say(name);
+        say(view.of("\n"));
+        differ(buf.view_of(?wants), buf.view_of(?got));
+        if (fails.len != 0) {
+            say(view.of("   it should fail with: "));
+            say(buf.view_of(?fails));
+        }
+        if (!loaded) {
+            say(view.of("   it failed with: "));
+            say(why);
+        }
+    }
+    vm.dnit(?script);
+    ret good;
+}
+
+# run every file of the corpus one way. gives how many did not do what they say
+#[testing]
+fun all(how: u8) i32 {
+    var src: heap.Source;
+    var h:   heap.Heap;
+    var a:   A.Allocator;
+    heap.native_source(?src);
+    val begun:  err[A.Error]                       = heap.init(?h, ?src, 0);
+    val made:   err[A.Error]                       = heap.allocator(?a, ?h);
+    var listed: res[Vector[fs.Listed], fs.FsError] = fs.read_dir(?a, DIR);
+    if (sel listed.err) { ret 99; }
+    var bad: i32 = 0;
+    var ran: i32 = 0;
+    var i:   u64 = 0;
+    for (i < listed.ok.len) {
+        if (sel listed.ok.data[i].name) {
+            val name: View = view.of(listed.ok.data[i].name);
+            if (name.len > 5 && view.eq(View{data: ?name.data[name.len - 5], len: 5}, view.of(".mevl"))) {
+                ran = ran + 1;
+                if (!run(?a, name, how)) { bad = bad + 1; }
+            }
+        }
+        i = i + 1;
+    }
+    # an empty corpus is a harness that tests nothing
+    if (ran == 0) { ret 98; }
+    ret bad;
+}
+
+test corpus__plain {
+    ret all(PLAIN);
+}
+
+test corpus__careful {
+    ret all(CAREFUL);
+}
+
+test corpus__image {
+    ret all(IMAGE);
+}

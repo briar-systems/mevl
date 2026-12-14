@@ -1,0 +1,515 @@
+# the interpreter: the loop that runs a task's instructions
+#
+# wide.step is every instruction, whole. the loop here runs the common ones
+# itself when they go the plain way: numbers that are numbers, items that
+# exist, calls with room on the stack. whatever it does not finish it hands to
+# wide.step untouched, so nothing here ever fails or waits
+use C: mevl.image.code;
+use F: mevl.image.format;
+use mevl.vm.fail;
+use O: mevl.vm.object;
+use mevl.vm.ops;
+use S: mevl.vm.state;
+use mevl.vm.state.Frame;
+use mevl.vm.state.Task;
+use mevl.vm.state.Vm;
+use mevl.vm.state.Worker;
+use V: mevl.vm.value;
+use mevl.vm.value.Value;
+use mevl.vm.wide;
+
+val SLICE: i32 = 2048;  # how many loop turns and calls a task gets before it looks whether it should yield
+
+# the place in the code by instruction words on from pc, or back when by is negative
+#[inline("always")]
+fun skip(pc: *u32, by: i32) *u32 {
+    ret (pc::i64 + by::i64 * 4)::*u32;
+}
+
+val UNSURE: u32 = 2;  # what alike gives when two values must be looked into to be told apart
+
+# whether two values are equal, as far as their bits alone can say: 0, 1 or UNSURE
+#[inline("always")]
+fun alike(x: Value, y: Value) u32 {
+    if (V.is_num(x) && V.is_num(y)) { ret (V.as_num(x) == V.as_num(y))::u32; }
+    if (x == y)                     { ret 1; }
+    if (V.is_obj(x) && V.is_obj(y)) { ret UNSURE; }
+    ret 0;
+}
+
+# a register read as a float. a value that is not a number reads as a nan,
+# which no test passes: x <= x is how a result is known to be a number
+#[inline("always")]
+fun num(r: *Value, at: u32) f64 {
+    ret (r::*f64)[at];
+}
+
+# set a register to a number
+#[inline("always")]
+fun put(r: *Value, at: u32, n: f64) {
+    (r::*f64)[at] = n;
+}
+
+# run a task until it cannot go on. after BLOCKED the task may already be
+# running on another thread
+# ---
+# w:   the worker whose thread runs the task
+# t:   the task to run, which no other thread is running
+# ret: why it stopped: DONE, FAILED, YIELD or BLOCKED
+pub fun run(w: *Worker, t: *Task) u8 {
+    val vm:    *Vm = w.vm;
+    var ticks: i32 = SLICE;
+    for {
+        # a careful vm runs every instruction whole, to test that both ways agree
+        if (!vm.careful) { ticks = quickly(vm, t, ticks); }
+        if (ticks != 0) {
+            var why: u8 = wide.step(w, t);
+            ticks = ticks - 1;
+            # a failure that a try takes in is no reason to stop
+            if (why == S.FAILED && fail.unwind(w, t)) { why = 0; }
+            if (why != 0)                             { ret why; }
+        }
+        if (ticks == 0) {
+            ticks = SLICE;
+            if (vm.heap.due != 0 || vm.first != nil || t.stop != 0 || vm.active == 0) { ret S.YIELD; }
+        }
+    }
+    ret S.DONE;
+}
+
+# run a task's instructions for as long as they go the plain way, and for at
+# most the ticks it has left. gives the ticks still left: when there are some,
+# the task stands at an instruction that this did not finish
+fun quickly(vm: *Vm, t: *Task, left: i32) i32 {
+    # where the task stands is kept here while the loop runs, and given back after it
+    val k:       *f64   = vm.image.nums;
+    val stack:   *Value = t.stack;
+    val top:     *Value = ?stack[t.nstack];
+    val deepest: u32    = t.nframes - 2;
+    var ticks:   i32    = left;
+    var depth:   u32    = t.depth;
+    var f:       *Frame = ?t.frames[depth];
+    var pc:      *u32   = f.pc;
+    var r:       *Value = ?stack[f.base];
+    for {
+        val i:  u32 = @pc;
+        val op: u8  = C.op(i);
+        pc = ?pc[1];
+        if (op == C.NOP) { cnt; }
+        or (op == C.MOVE) {
+            r[C.a(i)] = r[C.b(i)];
+            cnt;
+        }
+        or (op == C.LOADK) {
+            r[C.a(i)] = k[C.bx(i)]:~u64;
+            cnt;
+        }
+        or (op == C.LOADI) {
+            put(r, C.a(i), (C.sbx(i))::f64);
+            cnt;
+        }
+        or (op == C.LOADS) {
+            r[C.a(i)] = vm.texts[C.bx(i)];
+            cnt;
+        }
+        or (op == C.LOADNIL) {
+            var j: u32 = 0;
+            for (j <= C.b(i)) {
+                r[C.a(i) + j] = V.NIL;
+                j             = j + 1;
+            }
+            cnt;
+        }
+        or (op == C.LOADBOOL) {
+            r[C.a(i)] = V.FALSE + C.b(i)::u64;
+            cnt;
+        }
+        or (op == C.LOADFN) {
+            r[C.a(i)] = V.obj(vm.protos[C.bx(i)].fn::ptr);
+            cnt;
+        }
+        or (op == C.GETG) {
+            r[C.a(i)] = vm.globals[C.bx(i)];
+            cnt;
+        }
+        or (op == C.SETG) {
+            vm.globals[C.bx(i)] = r[C.a(i)];
+            cnt;
+        }
+        or (op == C.CELLGET) {
+            r[C.a(i)] = (V.head(r[C.b(i)])::*O.Cell).value;
+            cnt;
+        }
+        or (op == C.CELLSET) {
+            (V.head(r[C.a(i)])::*O.Cell).value = r[C.b(i)];
+            cnt;
+        }
+        or (op == C.UPGET) {
+            r[C.a(i)] = (V.head(O.cells(f.fn)[C.b(i)])::*O.Cell).value;
+            cnt;
+        }
+        or (op == C.UPSET) {
+            (V.head(O.cells(f.fn)[C.a(i)])::*O.Cell).value = r[C.b(i)];
+            cnt;
+        }
+        or (op == C.ADD) {
+            val x: f64 = num(r, C.b(i)) + num(r, C.c(i));
+            if (x <= x) {
+                put(r, C.a(i), x);
+                cnt;
+            }
+        }
+        or (op == C.SUB) {
+            val x: f64 = num(r, C.b(i)) - num(r, C.c(i));
+            if (x <= x) {
+                put(r, C.a(i), x);
+                cnt;
+            }
+        }
+        or (op == C.MUL) {
+            val x: f64 = num(r, C.b(i)) * num(r, C.c(i));
+            if (x <= x) {
+                put(r, C.a(i), x);
+                cnt;
+            }
+        }
+        or (op == C.DIV) {
+            val x: f64 = num(r, C.b(i)) / num(r, C.c(i));
+            if (x <= x) {
+                put(r, C.a(i), x);
+                cnt;
+            }
+        }
+        or (op == C.IDIV) {
+            val x: f64 = V.floor(num(r, C.b(i)) / num(r, C.c(i)));
+            if (x <= x) {
+                put(r, C.a(i), x);
+                cnt;
+            }
+        }
+        or (op == C.MOD) {
+            val n: f64 = num(r, C.b(i));
+            val d: f64 = num(r, C.c(i));
+            val x: f64 = n - V.floor(n / d) * d;
+            if (x <= x) {
+                put(r, C.a(i), x);
+                cnt;
+            }
+        }
+        or (op == C.ADDK) {
+            val x: f64 = num(r, C.b(i)) + k[C.c(i)];
+            if (x <= x) {
+                put(r, C.a(i), x);
+                cnt;
+            }
+        }
+        or (op == C.SUBK) {
+            val x: f64 = num(r, C.b(i)) - k[C.c(i)];
+            if (x <= x) {
+                put(r, C.a(i), x);
+                cnt;
+            }
+        }
+        or (op == C.MULK) {
+            val x: f64 = num(r, C.b(i)) * k[C.c(i)];
+            if (x <= x) {
+                put(r, C.a(i), x);
+                cnt;
+            }
+        }
+        or (op == C.DIVK) {
+            val x: f64 = num(r, C.b(i)) / k[C.c(i)];
+            if (x <= x) {
+                put(r, C.a(i), x);
+                cnt;
+            }
+        }
+        or (op == C.IDIVK) {
+            val x: f64 = V.floor(num(r, C.b(i)) / k[C.c(i)]);
+            if (x <= x) {
+                put(r, C.a(i), x);
+                cnt;
+            }
+        }
+        or (op == C.MODK) {
+            val n: f64 = num(r, C.b(i));
+            val d: f64 = k[C.c(i)];
+            val x: f64 = n - V.floor(n / d) * d;
+            if (x <= x) {
+                put(r, C.a(i), x);
+                cnt;
+            }
+        }
+        or (op == C.NEG) {
+            val x: f64 = 0.0 - num(r, C.b(i));
+            if (x <= x) {
+                put(r, C.a(i), x);
+                cnt;
+            }
+        }
+        or (op == C.EQ || op == C.NE) {
+            val e: u32 = alike(r[C.b(i)], r[C.c(i)]);
+            if (e != UNSURE) {
+                r[C.a(i)] = V.FALSE + (e ^ (op == C.NE)::u32)::u64;
+                cnt;
+            }
+        }
+        or (op == C.LT) {
+            val x: f64 = num(r, C.b(i));
+            val y: f64 = num(r, C.c(i));
+            if (x < y || x >= y) {
+                r[C.a(i)] = V.truth(x < y);
+                cnt;
+            }
+        }
+        or (op == C.LE) {
+            val x: f64 = num(r, C.b(i));
+            val y: f64 = num(r, C.c(i));
+            if (x <= y || x > y) {
+                r[C.a(i)] = V.truth(x <= y);
+                cnt;
+            }
+        }
+        or (op == C.NOT) {
+            r[C.a(i)] = V.truth(!V.yes(r[C.b(i)]));
+            cnt;
+        }
+        or (op == C.JMP) {
+            val by: i32 = C.sax(i);
+            pc = skip(pc, by);
+            if (by < 0) {
+                ticks = ticks - 1;
+                if (ticks == 0) { brk; }
+            }
+            cnt;
+        }
+        or (op == C.JF) {
+            if (!V.yes(r[C.a(i)])) { pc = skip(pc, C.sbx(i)); }
+            cnt;
+        }
+        or (op == C.JT) {
+            if (V.yes(r[C.a(i)])) { pc = skip(pc, C.sbx(i)); }
+            cnt;
+        }
+        or (op == C.JNN) {
+            if (r[C.a(i)] != V.NIL) { pc = skip(pc, C.sbx(i)); }
+            cnt;
+        }
+        or (op == C.JLT) {
+            # a test skips the word after it, a JMP, when it comes out as a says
+            val x: f64 = num(r, C.b(i));
+            val y: f64 = num(r, C.c(i));
+            if (x < y || x >= y) {
+                if ((x < y)::u32 == C.a(i)) { pc = ?pc[1]; }
+                cnt;
+            }
+        }
+        or (op == C.JLE) {
+            val x: f64 = num(r, C.b(i));
+            val y: f64 = num(r, C.c(i));
+            if (x <= y || x > y) {
+                if ((x <= y)::u32 == C.a(i)) { pc = ?pc[1]; }
+                cnt;
+            }
+        }
+        or (op == C.JEQ) {
+            val e: u32 = alike(r[C.b(i)], r[C.c(i)]);
+            if (e != UNSURE) {
+                if (e == C.a(i)) { pc = ?pc[1]; }
+                cnt;
+            }
+        }
+        or (op == C.JLTK) {
+            val x: f64 = num(r, C.b(i));
+            if (x <= x) {
+                if ((x < k[C.c(i)])::u32 == C.a(i)) { pc = ?pc[1]; }
+                cnt;
+            }
+        }
+        or (op == C.JLEK) {
+            val x: f64 = num(r, C.b(i));
+            if (x <= x) {
+                if ((x <= k[C.c(i)])::u32 == C.a(i)) { pc = ?pc[1]; }
+                cnt;
+            }
+        }
+        or (op == C.JGTK) {
+            val x: f64 = num(r, C.b(i));
+            if (x <= x) {
+                if ((x > k[C.c(i)])::u32 == C.a(i)) { pc = ?pc[1]; }
+                cnt;
+            }
+        }
+        or (op == C.JGEK) {
+            val x: f64 = num(r, C.b(i));
+            if (x <= x) {
+                if ((x >= k[C.c(i)])::u32 == C.a(i)) { pc = ?pc[1]; }
+                cnt;
+            }
+        }
+        or (op == C.JEQK) {
+            # a value that is not a number reads as a nan, which equals nothing
+            if ((num(r, C.b(i)) == k[C.c(i)])::u32 == C.a(i)) { pc = ?pc[1]; }
+            cnt;
+        }
+        or (op == C.FORLOOP) {
+            val x: f64 = num(r, C.a(i)) + 1.0;
+            if (x <= num(r, C.a(i) + 1)) {
+                r[C.a(i)] = V.num(x);
+                put(r, C.a(i) + 2, x);
+                pc    = skip(pc, C.sbx(i));
+                ticks = ticks - 1;
+                if (ticks == 0) { brk; }
+            }
+            cnt;
+        }
+        or (op == C.GETF) {
+            if (V.is_obj(r[C.b(i)])) {
+                r[C.a(i)] = O.fields(V.head(r[C.b(i)])::*O.Strict)[C.c(i)];
+                cnt;
+            }
+        }
+        or (op == C.SETF) {
+            if (V.is_obj(r[C.a(i)])) {
+                O.fields(V.head(r[C.a(i)])::*O.Strict)[C.b(i)] = r[C.c(i)];
+                cnt;
+            }
+        }
+        or (op == C.GETK) {
+            if (V.is_obj(r[C.b(i)])) {
+                r[C.a(i)] = O.rec_get(V.head(r[C.b(i)])::*O.Rec, vm.texts[C.c(i)]);
+                cnt;
+            }
+        }
+        or (op == C.GETV) {
+            if (V.is_obj(r[C.b(i)])) {
+                r[C.a(i)] = O.rec_get(V.head(r[C.b(i)])::*O.Rec, r[C.c(i)]);
+                cnt;
+            }
+        }
+        or (op == C.SETK) {
+            # a key that is new needs room made for it, which is not the plain way
+            if (V.is_obj(r[C.a(i)]) && O.rec_put(V.head(r[C.a(i)])::*O.Rec, vm.texts[C.b(i)], r[C.c(i)])) { cnt; }
+        }
+        or (op == C.SETV) {
+            if (V.is_obj(r[C.a(i)]) && r[C.b(i)] != V.NIL && O.rec_put(V.head(r[C.a(i)])::*O.Rec, r[C.b(i)], r[C.c(i)])) { cnt; }
+        }
+        or (op == C.CHECK) {
+            if (r[C.a(i)] == V.NIL || ops.conforms(vm, r[C.a(i)], C.bx(i))) { cnt; }
+        }
+        or (op == C.GETI) {
+            if (V.is_obj(r[C.b(i)])) {
+                val arr: *O.Array = V.head(r[C.b(i)])::*O.Array;
+                val it:  *O.Items = arr.items;
+                val x:   f64      = num(r, C.c(i));
+                val at:  u64      = (x::i64 - 1)::u64;
+                if ((at + 1)::i64::f64 == x && at < arr.len && at < it.cap) {
+                    r[C.a(i)] = O.values(it)[at];
+                    cnt;
+                }
+            }
+        }
+        or (op == C.SETI) {
+            if (V.is_obj(r[C.a(i)])) {
+                val arr: *O.Array = V.head(r[C.a(i)])::*O.Array;
+                val it:  *O.Items = arr.items;
+                val x:   f64      = num(r, C.b(i));
+                val at:  u64      = (x::i64 - 1)::u64;
+                if ((at + 1)::i64::f64 == x && at < arr.len && at < it.cap) {
+                    O.values(it)[at] = r[C.c(i)];
+                    cnt;
+                }
+            }
+        }
+        or (op == C.LEN) {
+            if (V.is_obj(r[C.b(i)])) {
+                put(r, C.a(i), (V.head(r[C.b(i)])::*O.Array).len::f64);
+                cnt;
+            }
+        }
+        or (op == C.SLEN) {
+            if (V.is_obj(r[C.b(i)])) {
+                put(r, C.a(i), (V.head(r[C.b(i)])::*F.Str).len::f64);
+                cnt;
+            }
+        }
+        or (op == C.ITERA) {
+            if (V.is_obj(r[C.a(i)])) {
+                val arr: *O.Array = V.head(r[C.a(i)])::*O.Array;
+                val it:  *O.Items = arr.items;
+                val at:  u64      = num(r, C.a(i) + 1)::u64;
+                if (at < arr.len && at < it.cap) {
+                    put(r, C.a(i) + 1, (at + 1)::f64);
+                    r[C.a(i) + 2] = r[C.a(i) + 1];
+                    r[C.a(i) + 3] = O.values(it)[at];
+                    pc            = skip(pc, C.sbx(i));
+                    ticks         = ticks - 1;
+                    if (ticks == 0) { brk; }
+                }
+                cnt;
+            }
+        }
+        or (op == C.CALLF) {
+            val p:  *S.Proto = ?vm.protos[C.bx(i)];
+            val to: *Value   = ?r[C.a(i) + 1];
+            if ((?to[p.nregs])::u64 <= top::u64 && depth < deepest) {
+                f.pc      = pc;
+                f[1].fn   = p.fn;
+                f[1].base = f.base + C.a(i) + 1;
+                f         = ?f[1];
+                depth     = depth + 1;
+                r         = to;
+                pc        = p.pc;
+                ticks     = ticks - 1;
+                if (ticks == 0) { brk; }
+                cnt;
+            }
+        }
+        or (op == C.CALL) {
+            # the value called is a function or nil
+            if (V.is_obj(r[C.a(i)])) {
+                val made: *F.Fn    = V.head(r[C.a(i)])::*F.Fn;
+                val p:    *S.Proto = ?vm.protos[made.head.aux];
+                val to:   *Value   = ?r[C.a(i) + 1];
+                if ((?to[p.nregs])::u64 <= top::u64 && depth < deepest) {
+                    f.pc      = pc;
+                    f[1].fn   = made;
+                    f[1].base = f.base + C.a(i) + 1;
+                    f         = ?f[1];
+                    depth     = depth + 1;
+                    r         = to;
+                    pc        = p.pc;
+                    ticks     = ticks - 1;
+                    if (ticks == 0) { brk; }
+                    cnt;
+                }
+            }
+        }
+        or (op == C.RET) {
+            if (depth != 0) {
+                @((r::u64 - 8)::*Value) = r[C.a(i)];
+                depth                   = depth - 1;
+                f                       = (f::u64 - $size_of(Frame))::*Frame;
+                pc                      = f.pc;
+                r                       = ?stack[f.base];
+                cnt;
+            }
+        }
+        or (op == C.RET0) {
+            if (depth != 0) {
+                @((r::u64 - 8)::*Value) = V.NIL;
+                depth                   = depth - 1;
+                f                       = (f::u64 - $size_of(Frame))::*Frame;
+                pc                      = f.pc;
+                r                       = ?stack[f.base];
+                cnt;
+            }
+        }
+        or (op == C.ARG) { cnt; }
+        pc = skip(pc, -1);
+        brk;
+    }
+    f.pc    = pc;
+    t.depth = depth;
+    ret ticks;
+}

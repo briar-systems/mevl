@@ -1,0 +1,40 @@
+# working with text. positions count bytes, from 1
+
+# where part first appears in text at or after from, or nil
+fun find(text: str, part: str, from: num = 1) num
+fun upper(text: str) str
+fun lower(text: str) str
+
+# text with the spaces at both ends removed
+fun trim(text: str) str
+
+# the pieces of text between each by
+fun split(text: str, by: str) []str
+
+# the items of an array as one text, with by between them
+fun join(parts: []any, by: str = "") str
+
+# text with every old turned into new
+fun replace(text: str, old: str, new: str) str
+
+# the number of the byte at a position
+fun byte(text: str, at: num = 1) num
+
+# the one-byte text for a number from 0 to 255
+fun char(code: num) str
+
+fun starts(text: str, part: str) bool do
+    ret text[..part.len] == part
+end
+
+fun ends(text: str, part: str) bool do
+    ret part.len <= text.len and text[text.len - part.len + 1..] == part
+end
+
+fun repeat(text: str, times: num) str do
+    var out: str = ""
+    for i in 1..times do
+        out = out + text
+    end
+    ret out
+end

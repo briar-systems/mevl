@@ -1,0 +1,167 @@
+use std.console
+use std.time
+
+fun square(n: num) num do
+    ret n * n
+end
+
+var t: task = run square(7)
+console.print(t.wait())   #> 49
+console.print(t.wait())   #> 49
+console.print(t is task)  #> true
+
+var many: []task = []
+for i in 1..20 do
+    many.push(run square(i))
+end
+var total: num = 0
+for each in many do
+    total = total + each.wait()
+end
+console.print(total)  #> 2870
+
+fun produce(out: @num, count: num) do
+    for i in 1..count do
+        out.send(i)
+    end
+    out.done()
+end
+
+var ch: @num = []
+run produce(ch, 100)
+var sum: num = 0
+for v in ch do
+    sum = sum + v
+end
+console.print(sum)        #> 5050
+console.print(ch.take())  #> nil
+
+var ready: @str = ["a", "b"]
+console.print(ready.take())  #> a
+console.print(ready.take())  #> b
+ready.send("c")
+ready.done()
+console.print(ready.take())  #> c
+console.print(ready.take())  #> nil
+var e: err = try do
+    ready.send("d")
+end
+console.print(e.message)  #> this channel is done, so nothing more can be sent
+e = try do
+    ready.send(nil)
+end
+console.print(e.message)  #> nil cannot be sent
+
+var shared: rec = { count: 0 }
+fun bump(times: num) do
+    for i in 1..times do
+        lock shared do
+            shared.count = shared.count + 1
+        end
+    end
+end
+var workers: []task = []
+for i in 1..8 do
+    workers.push(run bump(2000))
+end
+for w in workers do
+    w.wait()
+end
+console.print(shared.count)  #> 16000
+
+var whole: num = 0
+fun bump_whole(times: num) do
+    for i in 1..times do
+        lock do
+            lock do
+                whole = whole + 1
+            end
+        end
+    end
+end
+workers = []
+for i in 1..4 do
+    workers.push(run bump_whole(1000))
+end
+for w in workers do
+    w.wait()
+end
+console.print(whole)  #> 4000
+
+fun locked_return() num do
+    lock shared do
+        ret 1
+    end
+end
+fun locked_fail() do
+    lock shared do
+        fail "inside a lock"
+    end
+end
+fun locked_break() do
+    for i in 1..3 do
+        lock shared do
+            brk
+        end
+    end
+end
+console.print(locked_return())  #> 1
+e = try do
+    locked_fail()
+end
+console.print(e.message)  #> inside a lock
+locked_break()
+var after: task = run bump(10)
+after.wait()
+console.print(shared.count)  #> 16010
+
+fun fails_later() num do
+    fail "in a task"
+end
+var bad: task = run fails_later()
+e = try do
+    bad.wait()
+end
+console.print(e.message)  #> in a task
+console.print(e.name)     #> fails_later
+
+fun waits_forever(c: @num) num do
+    ret c.take()
+end
+var never: @num = []
+var stuck: task = run waits_forever(never)
+time.sleep(0.01)
+stuck.stop()
+console.print(stuck.wait())  #> nil
+
+fun slow(n: num) num do
+    time.sleep(0.02)
+    ret n
+end
+var started: num  = time.clock()
+var a:       task = run slow(1)
+var b:       task = run slow(2)
+console.print(a.wait() + b.wait())         #> 3
+console.print(time.clock() - started < 1)  #> true
+
+var pings: @num = []
+var pongs: @num = []
+fun ponger() do
+    for v in pings do
+        pongs.send(v + 1)
+    end
+    pongs.done()
+end
+run ponger()
+var hops: num = 0
+for i in 1..50 do
+    pings.send(hops)
+    hops = pongs.take()
+end
+pings.done()
+console.print(hops)  #> 50
+
+var loose: any = run square(3)
+console.print(loose.wait())  #> 9
+var anych: any = ch
+console.print(anych.take())  #> nil
