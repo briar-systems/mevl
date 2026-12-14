@@ -120,7 +120,7 @@ pub fun native(vm: *Vm, name: string.str, f: Native) {
 }
 
 # take away every native whose name starts with a prefix, std's included. a
-# program that needs one of them then does not load
+# program that names one of them then does not load
 # ---
 # vm:     the vm to take them from, before load
 # prefix: how the names of the natives to take away start, such as "std.file"
@@ -134,7 +134,7 @@ pub fun forbid(vm: *Vm, prefix: string.str) {
 # vm:    the vm to load. it holds one program, so a second load is refused
 # image: the bytes of the image, which the vm reads where they lie
 # ret:   1 when the program is loaded. 0 when the image was refused, the host
-#        does not supply a native it needs, or its top-level code failed, and
+#        does not supply a native it names, or its top-level code failed, and
 #        failure says why
 pub fun load(vm: *Vm, image: View) u1 {
     ret machine.load(vm, image.data, image.len);

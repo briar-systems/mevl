@@ -605,6 +605,8 @@ pub fun step(w: *Worker, t: *Task) u8 {
     or (op == C.CALLN) {
         val nat:  *S.Bound = ?vm.bound[C.bx(i)];
         val call: *S.Call  = ?w.call;
+        # a native the program never names can be missing, and is reached only through the host
+        if (nat.call == nil) { ret fail.raise_text(w, t, "this host does not supply '", O.text(F.text(?vm.image, vm.image.natives[C.bx(i)].name)), "'"); }
         call.task   = t;
         call.args   = ?r[a + 1];
         call.count  = nat.nparams;

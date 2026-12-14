@@ -84,7 +84,7 @@ Tasks run only inside `load`, `call` and `drain`, on the calling thread and on t
 
 A vm that is running cannot be entered again. A native, or the `out` or `err` of the options, that calls `call` on its own vm gets 0 with a failure that says so, and `drain` there does nothing. A native that is handed a function to call keeps it with `hold`, and the host calls it once its own call has returned.
 
-A task that sleeps holds up whoever waits for it. `call` on a function that calls `time.sleep` takes as long as the sleep, and `drain` gives back only when no task is asleep, so it never does while one sleeps in a loop. A host that cannot wait supplies its own native as `std.time.sleep`, one that fails or gives back at once.
+A task that sleeps holds up whoever waits for it. `call` on a function that calls `time.sleep` takes as long as the sleep, and `drain` gives back only when no task is asleep, so it never does while one sleeps in a loop. A host that cannot wait sets a limit, takes `std.time.sleep` away with `forbid`, or supplies its own native under that name.
 
 ## A program that does not stop
 
@@ -110,7 +110,7 @@ vm.forbid(?script, "std.file");
 vm.forbid(?script, "std.console.read");
 ```
 
-A program that declares a native the host has not supplied does not load, and `failure` names the first one that is missing. Nothing of it runs.
+A program that names a native the host has not supplied does not load, and `failure` names the first one that is missing. Nothing of it runs. Only the natives its code names count: a program that says `use std.console` and prints loads without `console.read`. A native it declares and never names may be missing, and so may the rest of a module it uses a part of. The host can still reach such a function with `get`, and calling it fails.
 
 That holds for a program loaded from source. A compiled image is trusted, so load a file the host did not write with `load_source` and never with `load_image`. [Shipping a compiled program](#shipping-a-compiled-program) has the rest.
 
@@ -232,6 +232,6 @@ vm.load(?script, View{data: ?GAME[0], len: $length_of(GAME)});
 
 An image is read where it lies. Nothing is copied or patched, so it can sit in read-only memory. `demo/embedding/mach.toml` has a build step that compiles the script whenever it changes, before the host is built.
 
-An image names its natives, and a host that lacks one refuses it. It is otherwise trusted: `load` and `load_image` check that it is an image of this version, not that its instructions are sound. Load only images you built.
+An image lists the natives its program names, and a host that lacks one refuses it. It is otherwise trusted: `load` and `load_image` check that it is an image of this version, not that its instructions are sound. Load only images you built.
 
 Source is the other way round. `load_source` puts a file through the compiler, which lets a program do only what the language allows, so it is the one to use for files the host did not write, such as mods. No function looks at a file to decide which it is: `load_source` refuses a compiled file without running any of it, and `load_image` refuses source.

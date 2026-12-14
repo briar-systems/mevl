@@ -425,6 +425,17 @@ test host__natives {
     if (vm.load_source(?script, "test/host/needs_file.mevl"))         { ret 15; }
     if (!holds(vm.failure(?script), "this program needs 'std.file.")) { ret 16; }
     vm.dnit(?script);
+
+    # a native taken away stops only the programs that name it: this one prints, and never reads
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    vm.forbid(?script, "std.console.read");
+    vm.native(?script, "nested.again", again);
+    if (!vm.load_source(?script, "test/host/nested.mevl"))          { ret 18; }
+    if (!vm.call(?script, vm.get(?script, "nested", "shout"), nil)) { ret 19; }
+    # the host can still reach it by name, and calling it fails
+    if (vm.call(?script, vm.get(?script, "std.console", "read"), nil))               { ret 20; }
+    if (!holds(vm.failure(?script), "this host does not supply 'std.console.read'")) { ret 21; }
+    vm.dnit(?script);
 }
 
 test host__values {
