@@ -122,7 +122,8 @@ pub fun dnit(vm: *Vm) {
 # ---
 # vm:   the vm to supply it to
 # name: the path of the file that declares the native, a dot, and the native's
-#       name. of several supplied under one name, a program gets the last
+#       name. a member has its type's name and a dot before its own:
+#       "game.ball.push". of several supplied under one name, a program gets the last
 # f:    the host's function
 pub fun native(vm: *Vm, name: string.str, f: Native) {
     machine.bind(vm, name, f);

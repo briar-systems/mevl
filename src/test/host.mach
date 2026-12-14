@@ -444,6 +444,47 @@ test host__served {
     vm.dnit(?script);
 }
 
+# member.point.shift(by): a member, which is given the record it was called on first
+#[testing]
+fun shift_point(c: *vm.Call) vm.Value {
+    ret vm.num(vm.as_num(vm.at(c.vm, vm.arg(c, 0), "x")) + native.num(c, 1));
+}
+
+# member.shift(n): a function of the same name beside the member
+#[testing]
+fun shift_plain(c: *vm.Call) vm.Value {
+    ret vm.num(native.num(c, 0) + 1.0);
+}
+
+test host__members {
+    var m:      Memory;
+    val a:      *A.Allocator = memory(?m);
+    var script: vm.Vm;
+    var out:    vm.Value     = vm.NIL;
+    # a native member goes by its file, its type and its name, apart from a function of that name
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    vm.native(?script, "member.point.shift", shift_point);
+    vm.native(?script, "member.shift", shift_plain);
+    if (!vm.load_source(?script, "test/host/member.mevl"))        { ret 1; }
+    if (!vm.call(?script, vm.get(?script, "member", "go"), ?out)) { ret 2; }
+    # 3 + 10, 3 + 100, and 1000 + 1
+    if (vm.as_num(out) != 1117.0) { ret 3; }
+    vm.dnit(?script);
+
+    # the member is asked for by its own name, and a host without it is refused
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    vm.native(?script, "member.shift", shift_plain);
+    if (vm.load_source(?script, "test/host/member.mevl"))                       { ret 4; }
+    if (!holds(vm.failure(?script), "this program needs 'member.point.shift'")) { ret 5; }
+    vm.dnit(?script);
+
+    # a type's member and a file's function that the host would know by one name
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    if (vm.load_source(?script, "test/host/clash.mevl"))                                                             { ret 6; }
+    if (!holds(vm.failure(?script), "the host would know this and another function by one name: clash.point.shift")) { ret 7; }
+    vm.dnit(?script);
+}
+
 test host__natives {
     var m:      Memory;
     val a:      *A.Allocator = memory(?m);

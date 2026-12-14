@@ -1,0 +1,7 @@
+use clash.point as other
+
+def point as {
+    x: num
+}
+
+fun point.shift(by: num) num

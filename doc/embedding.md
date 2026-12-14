@@ -166,6 +166,21 @@ vm.native(?script, "game.spawn", spawn);
 | `fail(c, why)` | fails the call as `fail` does in a program. Gives `nil` to return in turn |
 | `leave(c)`, `enter(c)` | steps out of the vm around a wait on the outside world, and back in |
 
+A member can be a native too. Its type's name stands between the file's path and its own, so a member and a function of one name are two natives:
+
+```
+# script/game.mevl
+fun ball.push(dx: num, dy: num)
+fun push(what: str)
+```
+
+```mach
+vm.native(?script, "game.ball.push", push_ball);
+vm.native(?script, "game.push", push);
+```
+
+A member is given the record it was called on as value 0, and the values of the call after it. A program that declares a native member needs it whether or not its code names it, since a member can be reached through an `any`. Two natives the host would know by one name are refused when the program is compiled, which a type `ball` in `game.mevl` and a file `game/ball.mevl` can come to.
+
 What a native can rely on:
 
 - Each value is of the type the declaration gives it, or `nil`. A default in the declaration has already been filled in.

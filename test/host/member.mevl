@@ -1,0 +1,14 @@
+def point as {
+    x: num
+    y: num
+}
+
+fun point.shift(by: num) num
+
+fun shift(n: num) num
+
+fun go() num do
+    var p:     point = point{ x: 3, y: 4 }
+    var loose: any   = p
+    ret p.shift(10) + loose.shift(100) + shift(1000)
+end
