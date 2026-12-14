@@ -1,6 +1,6 @@
 # The mevl language
 
-This is the whole language. `syntax.mevl` at the repo root shows the same rules by example.
+This is the whole language.
 
 ## Text of a program
 

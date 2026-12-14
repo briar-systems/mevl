@@ -13,7 +13,7 @@ The first version.
 
 ### Added
 
-- The language, as `doc/language.md` and `syntax.mevl` describe it: typed variables that start at the default of their type, `num`, `str`, `bool`, `any`, plain and strict records with field defaults held as data, typed arrays, functions as values, members of strict types, `try` and `fail` with an `err` that carries a trace, tasks with `run`, channels and `lock`, and files joined by `use`.
+- The language, as `doc/language.md` describes it: typed variables that start at the default of their type, `num`, `str`, `bool`, `any`, plain and strict records with field defaults held as data, typed arrays, functions as values, members of strict types, `try` and `fail` with an `err` that carries a trace, tasks with `run`, channels and `lock`, and files joined by `use`.
 - A compiler from source to bytecode, and a vm with a stop-the-world collector that runs tasks on every core.
 - An optimizer driven by a table of passes: constant folding and propagation, removal of code that cannot run, inlining of small functions with the failure trace kept exact, jump threading, and a sweep of unreached instructions.
 - Images: a whole program compiled to one `.mevlc` file, loaded from disk or embedded in a host and run in place.

@@ -182,7 +182,6 @@ The front end is held to an editor's needs by `src/test/front.mach`, which cuts 
 |---|---|
 | `corpus__plain`, `corpus__careful`, `corpus__image` | every file of `test/corpus` prints what its `#>` comments say, or fails as its `#!` comments say. Three ways: optimized on every thread, optimized through `wide.step` alone on one thread, and unoptimized through an image built and loaded |
 | `front__broken` | the front end and the formatter on broken text |
-| `front__sketch` | `syntax.mevl` at the root is a program with no problems |
 | `front__layout` | every `.mevl` file in the repo is in the one layout |
 | `host__*` | the host's side: calls, failures, natives, values, records, collecting, tasks, a vm in a bump allocator |
 | `lsp__*` | the language server, a session at a time |
