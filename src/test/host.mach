@@ -222,6 +222,20 @@ test host__kinds {
     if (!vm.load_source(?script, "test/host/kinds.mevl")) { ret 11; }
     vm.dnit(?script);
 
+    # a vm that refused a program for a native it lacks ends clean after another refusal
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    if (vm.load_source(?script, MAIN))                            { ret 16; }
+    if (!holds(vm.failure(?script), "this host does not supply")) { ret 17; }
+    if (vm.load_image(?script, MAIN))                             { ret 18; }
+    vm.dnit(?script);
+    # and takes a program it can run
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    if (vm.load_source(?script, MAIN))                                    { ret 19; }
+    if (!vm.load_image(?script, COMPILED))                                { ret 20; }
+    if (!vm.call(?script, vm.get(?script, "kinds", "double"), ?out, 5.0)) { ret 21; }
+    if (vm.as_num(out) != 10.0)                                           { ret 22; }
+    vm.dnit(?script);
+
     # source is refused as an image, and so is a file that is not there
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
     if (vm.load_image(?script, "test/host/kinds.mevl"))                    { ret 12; }

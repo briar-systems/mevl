@@ -136,15 +136,22 @@ pub fun load(vm: *Vm, image: View) u1 {
     ret machine.load(vm, image.data, image.len);
 }
 
-# take a copy of an image into the vm and load it. the copy goes when the vm
-# does. a vm that already holds a program is refused before anything is copied
+# load a copy of an image, which the vm keeps until it ends. a refused image
+# leaves no copy behind
 fun keep(vm: *Vm, image: View) u1 {
-    if (vm.globals != nil) { ret machine.load(vm, image.data, image.len); }
-    if (vm.owned != nil)   { mem.free[u64](vm.a, vm.owned, vm.words); }
-    vm.words = (image.len + 7) / 8;
-    vm.owned = mem.make[u64](vm.a, vm.words);
-    memory.raw_copy(vm.owned::*u8, image.data, image.len);
-    ret machine.load(vm, vm.owned::*u8, image.len);
+    val words: u64  = (image.len + 7) / 8;
+    val copy:  *u64 = mem.make[u64](vm.a, words);
+    val held:  u1   = vm.globals != nil;
+    memory.raw_copy(copy::*u8, image.data, image.len);
+    val ok: u1 = machine.load(vm, copy::*u8, image.len);
+    # the vm took the image when it holds a program now and did not before
+    if (held || vm.globals == nil) {
+        mem.free[u64](vm.a, copy, words);
+        ret ok;
+    }
+    vm.owned = copy;
+    vm.words = words;
+    ret ok;
 }
 
 # say why a file was not loaded. gives 0
