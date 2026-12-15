@@ -1,6 +1,6 @@
 # a vm from its making to its end: it is given natives, loaded with one image,
 # and called into. it must stay where it is in memory once made
-use A: std.allocator;
+use monotonic: mevl.core.clock;
 use mevl.core.buf;
 use mevl.core.buf.Buf;
 use mevl.core.list;
@@ -23,6 +23,7 @@ use mevl.vm.sync;
 use V: mevl.vm.value;
 use mevl.vm.value.Value;
 use mevl.vm.wide;
+use A: std.allocator;
 use std.memory;
 use std.sync.atomic;
 use std.sync.condition;
@@ -77,7 +78,7 @@ pub fun init(vm: *Vm, a: *A.Allocator, threads: u32, out: S.Output, err: S.Outpu
         w.call.vm     = vm;
         w.call.worker = w;
         w.scratch     = buf.init(vm.a);
-        w.random      = sync.clock()::u64 + i::u64 * 0x9E3779B97F4A7C15;
+        w.random      = monotonic.now()::u64 + i::u64 * 0x9E3779B97F4A7C15;
         if (i > 0) { thread.spawn_with(sched.entry(), w::*u8, ?w.thread); }
         i = i + 1;
     }

@@ -3,12 +3,15 @@
 # what can still be reached and sweeps the rest. a collection only ever runs
 # while no task does, so a pointer held across an allocation stays good
 use A: std.allocator;
+use mevl.core.clock;
 use mevl.core.list;
 use mevl.core.list.List;
 use mevl.core.mem;
 use F: mevl.image.format;
 use std.memory;
+use std.sync.atomic;
 use std.sync.mutex;
+use std.types.bool.bool;
 
 val CHUNK:   u64     = 65536;
 val CLASSES: u64     = 16;
@@ -54,6 +57,24 @@ rec Big {
     size: u64;
 }
 
+# whether workers should yield for collection
+# ---
+# h:   the shared heap
+# ret: true once the allocation limit has been crossed
+#[inline("always")]
+pub fun pending(h: *Heap) bool {
+    ret atomic.load(?h.due) != 0;
+}
+
+# charge a batch while holding the heap lock
+fun charge(h: *Heap, bytes: u64) {
+    h.used = h.used + bytes;
+    if (h.used <= h.limit || pending(h)) { ret; }
+    var stamp: i64 = clock.now();
+    if (stamp == 0) { stamp = -1; }
+    atomic.store(?h.due, stamp);
+}
+
 # how many words a big object and what stands before it take
 fun words(size: u64) u64 {
     ret (size + $size_of(Big) + 7) / 8;
@@ -61,35 +82,43 @@ fun words(size: u64) u64 {
 
 # the memory of one vm, which all its threads share
 # ---
-# a:      the allocator chunks and big objects come from
-# lock:   held while a thread takes cells from a chunk or adds a big object
-# chunks: every chunk, linked by next
-# spare:  for each class, the chunks that have cells to give, linked by spare
-# bigs:   every big object, linked by next
-# used:   bytes handed out since the last collection
-# floor:  a collection is never due before this many bytes were handed out
-# limit:  how many bytes handed out make a collection due
-# due:    not 0 once a collection is due. the vm reads it between instructions
-# live:   bytes found in use by the last collection
-# marks:  objects marked and not yet traced
-# runs:   how many collections there have been
-# spent:  how many nanoseconds they took in all
-# worst:  how many nanoseconds the longest of them took
+# a:            the allocator chunks and big objects come from
+# lock:         held while a thread takes cells from a chunk or adds a big object
+# chunks:       every chunk, linked by next
+# spare:        for each class, the chunks that have cells to give, linked by spare
+# bigs:         every big object, linked by next
+# used:         bytes handed out since the last collection
+# floor:        a collection is never due before this many bytes were handed out
+# limit:        how many bytes handed out make a collection due
+# due:          first request time, zero when idle or negative if the clock failed
+# live:         bytes found in use by the last collection
+# marks:        objects marked and not yet traced
+# runs:         how many collections there have been
+# waited:       nanoseconds from a request until all workers stopped, accumulated
+# longest_wait: longest such interval
+# marked_ns:    nanoseconds spent tracing roots and objects
+# swept_ns:     nanoseconds spent disclosing failures and sweeping
+# spent:        how many nanoseconds they took in all
+# worst:        how many nanoseconds the longest of them took
 pub rec Heap {
-    a:      *A.Allocator;
-    lock:   mutex.Mutex;
-    chunks: *Chunk;
-    spare:  [16]*Chunk;
-    bigs:   *Big;
-    used:   u64;
-    floor:  u64;
-    limit:  u64;
-    due:    i64;
-    live:   u64;
-    marks:  List[*F.Head];
-    runs:   u64;
-    spent:  i64;
-    worst:  i64;
+    a:            *A.Allocator;
+    lock:         mutex.Mutex;
+    chunks:       *Chunk;
+    spare:        [16]*Chunk;
+    bigs:         *Big;
+    used:         u64;
+    floor:        u64;
+    limit:        u64;
+    due:          i64;
+    live:         u64;
+    marks:        List[*F.Head];
+    runs:         u64;
+    waited:       i64;
+    longest_wait: i64;
+    marked_ns:    i64;
+    swept_ns:     i64;
+    spent:        i64;
+    worst:        i64;
 }
 
 # one thread's own free cells, so that allocating takes no lock
@@ -161,8 +190,7 @@ fun refill(l: *Local, class: u64) *Free {
     c.free  = nil;
     c.nfree = 0;
     if (c.carved == count) { h.spare[class] = c.spare; }
-    h.used = h.used + taken::u64 * size;
-    if (h.used > h.limit) { h.due = 1; }
+    charge(h, taken::u64 * size);
     mutex.unlock(?h.lock);
     ret first;
 }
@@ -174,8 +202,7 @@ fun big(h: *Heap, kind: u8, size: u64) *F.Head {
     mutex.lock(?h.lock);
     b.next = h.bigs;
     h.bigs = b;
-    h.used = h.used + size;
-    if (h.used > h.limit) { h.due = 1; }
+    charge(h, size);
     mutex.unlock(?h.lock);
     val p: *F.Head = (b::u64 + $size_of(Big))::*F.Head;
     p.kind = kind;
@@ -287,7 +314,7 @@ pub fun sweep(h: *Heap, ctx: ptr, finalize: Finalizer) {
     h.used  = 0;
     h.limit = live;
     if (h.limit < h.floor) { h.limit = h.floor; }
-    h.due = 0;
+    atomic.store(?h.due, 0);
 }
 
 # free everything a heap holds. nothing may be marked, so that every object goes

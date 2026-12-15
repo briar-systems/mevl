@@ -1,6 +1,7 @@
 # the collector, which marks everything that can be reached from the vm's roots
 # and then has the heap sweep the rest. it runs only while no task does
-use F: mevl.image.format;
+use monotonic: mevl.core.clock;
+use F:         mevl.image.format;
 use mevl.vm.fail;
 use mevl.vm.heap;
 use mevl.vm.heap.Heap;
@@ -12,6 +13,8 @@ use mevl.vm.state.Vm;
 use mevl.vm.sync;
 use V: mevl.vm.value;
 use mevl.vm.value.Value;
+use std.memory;
+use std.sync.atomic;
 
 # mark the object a value points at, when it points at one
 fun value(h: *Heap, v: Value) {
@@ -45,14 +48,18 @@ fun task(vm: *Vm, t: *Task) {
         var end: u32      = top.base + vm.protos[top.fn.head.aux].nregs;
         if (end > t.nstack) { end = t.nstack; }
         values(h, t.stack, end::u64);
-        var i: u32 = end;
-        for (i < t.nstack) {
-            t.stack[i] = 0;
-            i          = i + 1;
+        if (t.touched > end) {
+            memory.raw_zero(?t.stack[end], (t.touched - end)::u64 * $size_of(Value));
         }
-        i = 0;
+
+        # a suspended caller may reuse more registers on return
+        t.touched = end;
+        var i: u32 = 0;
         for (i <= t.depth) {
-            heap.mark(h, t.frames[i].fn::ptr);
+            val frame: *S.Frame = ?t.frames[i];
+            val limit: u32      = frame.base + vm.protos[frame.fn.head.aux].nregs;
+            if (limit > t.touched) { t.touched = limit; }
+            heap.mark(h, frame.fn::ptr);
             i = i + 1;
         }
         i = 0;
@@ -120,7 +127,7 @@ fun finalize(ctx: ptr, o: *F.Head) {
 # vm: the vm whose heap is collected
 pub fun collect(vm: *Vm) {
     val h:     *Heap = ?vm.heap;
-    val begun: i64   = sync.clock();
+    val begun: i64   = monotonic.now();
     var i:     u64   = 0;
     for (i < vm.nworkers::u64) {
         var c: u64 = 0;
@@ -157,10 +164,23 @@ pub fun collect(vm: *Vm) {
         trace(vm, h.marks.items[h.marks.len]);
     }
     # a failed task that nothing reaches is told of now, while its failure is still whole
+    val traced:    i64 = monotonic.now();
+    val requested: i64 = atomic.load(?h.due);
     fail.disclose(vm, 1);
     heap.sweep(h, vm::ptr, finalize);
-    val took: i64 = sync.clock() - begun;
-    h.runs  = h.runs + 1;
+    val finished: i64 = monotonic.now();
+    h.runs = h.runs + 1;
+    if (requested > 0 && begun >= requested) {
+        val wait: i64 = begun - requested;
+        h.waited = h.waited + wait;
+        if (wait > h.longest_wait) { h.longest_wait = wait; }
+    }
+    if (begun == 0 || finished < begun) { ret; }
+    if (traced >= begun && traced <= finished) {
+        h.marked_ns = h.marked_ns + traced - begun;
+        h.swept_ns  = h.swept_ns + finished - traced;
+    }
+    val took: i64 = finished - begun;
     h.spent = h.spent + took;
     if (took > h.worst) { h.worst = took; }
 }

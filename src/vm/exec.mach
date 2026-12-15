@@ -7,6 +7,7 @@
 use C: mevl.image.code;
 use F: mevl.image.format;
 use mevl.vm.fail;
+use mevl.vm.heap;
 use O: mevl.vm.object;
 use mevl.vm.ops;
 use S: mevl.vm.state;
@@ -72,7 +73,7 @@ pub fun run(w: *Worker, t: *Task) u8 {
         }
         if (ticks == 0) {
             ticks = SLICE;
-            if (sync.due(vm) || vm.heap.due != 0 || vm.first != nil || t.stop != 0 || vm.active == 0) { ret S.YIELD; }
+            if (sync.due(vm) || heap.pending(?vm.heap) || vm.first != nil || t.stop != 0 || vm.active == 0) { ret S.YIELD; }
         }
     }
     ret S.DONE;
@@ -87,6 +88,7 @@ fun quickly(vm: *Vm, t: *Task, left: i32) i32 {
     val stack:   *Value = t.stack;
     val top:     *Value = ?stack[t.nstack];
     val deepest: u32    = t.nframes - 2;
+    var touched: u32    = t.touched;
     var ticks:   i32    = left;
     var depth:   u32    = t.depth;
     var f:       *Frame = ?t.frames[depth];
@@ -457,11 +459,13 @@ fun quickly(vm: *Vm, t: *Task, left: i32) i32 {
                 f.pc      = pc;
                 f[1].fn   = p.fn;
                 f[1].base = f.base + C.a(i) + 1;
-                f         = ?f[1];
-                depth     = depth + 1;
-                r         = to;
-                pc        = p.pc;
-                ticks     = ticks - 1;
+                val end: u32 = f[1].base + p.nregs;
+                if (end > touched) { touched = end; }
+                f     = ?f[1];
+                depth = depth + 1;
+                r     = to;
+                pc    = p.pc;
+                ticks = ticks - 1;
                 if (ticks == 0) { brk; }
                 cnt;
             }
@@ -476,11 +480,13 @@ fun quickly(vm: *Vm, t: *Task, left: i32) i32 {
                     f.pc      = pc;
                     f[1].fn   = made;
                     f[1].base = f.base + C.a(i) + 1;
-                    f         = ?f[1];
-                    depth     = depth + 1;
-                    r         = to;
-                    pc        = p.pc;
-                    ticks     = ticks - 1;
+                    val end: u32 = f[1].base + p.nregs;
+                    if (end > touched) { touched = end; }
+                    f     = ?f[1];
+                    depth = depth + 1;
+                    r     = to;
+                    pc    = p.pc;
+                    ticks = ticks - 1;
                     if (ticks == 0) { brk; }
                     cnt;
                 }
@@ -510,7 +516,8 @@ fun quickly(vm: *Vm, t: *Task, left: i32) i32 {
         pc = skip(pc, -1);
         brk;
     }
-    f.pc    = pc;
-    t.depth = depth;
+    f.pc      = pc;
+    t.depth   = depth;
+    t.touched = touched;
     ret ticks;
 }

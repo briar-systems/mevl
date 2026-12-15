@@ -42,18 +42,31 @@ fun measure(a: *A.Allocator, threads: u32, mb: u64, seconds: f64) u1 {
     var tasks: f64 = 1.0;
     if (threads == 0) { tasks = os.cpu_count()::f64; }
     # only the collections while the tasks make garbage count
-    val runs:  u64 = script.heap.runs;
-    val spent: i64 = script.heap.spent;
-    script.heap.worst = 0;
+    val runs:   u64 = script.heap.runs;
+    val spent:  i64 = script.heap.spent;
+    val waited: i64 = script.heap.waited;
+    val marked: i64 = script.heap.marked_ns;
+    val swept:  i64 = script.heap.swept_ns;
+    script.heap.worst        = 0;
+    script.heap.longest_wait = 0;
     var gap: vm.Value = vm.NIL;
     if (!vm.call(?script, vm.get(?script, "pauses", "churn_on"), ?gap, tasks, seconds)) {
         print.printlnf("{}", vm.failure(?script).data);
         ret 0;
     }
     val count: u64 = script.heap.runs - runs;
-    var mean:  f64 = 0.0;
-    if (count > 0) { mean = (script.heap.spent - spent)::f64 / count::f64 / 1000000.0; }
-    print.printlnf("{} MB live, {} tasks: {} collections, longest {} ms, mean {} ms, longest a task stood {} ms", script.heap.live / MB, tasks, count, script.heap.worst::f64 / 1000000.0, mean, vm.as_num(gap) * 1000.0);
+    print.printlnf("{} MB live, {} tasks, {} collections", script.heap.live / MB, tasks, count);
+    if (count > 0) {
+        val scale: f64 = count::f64 * 1000000.0;
+        print.printlnf("  mean ms   wait {}   mark {}   sweep {}   collect {}",
+            (script.heap.waited - waited)::f64 / scale,
+            (script.heap.marked_ns - marked)::f64 / scale,
+            (script.heap.swept_ns - swept)::f64 / scale,
+            (script.heap.spent - spent)::f64 / scale);
+        print.printlnf("  peak ms   wait {}   collect {}   task gap {}",
+            script.heap.longest_wait::f64 / 1000000.0,
+            script.heap.worst::f64 / 1000000.0, vm.as_num(gap) * 1000.0);
+    }
     vm.dnit(?script);
     ret 1;
 }
