@@ -7,6 +7,7 @@
 use mevl.vm.exec;
 use mevl.vm.fail;
 use mevl.vm.gc;
+use mevl.vm.heap;
 use S: mevl.vm.state;
 use mevl.vm.state.Task;
 use mevl.vm.state.Vm;
@@ -81,7 +82,7 @@ fun work(w: *Worker, host: bool) {
             condition.wait(?vm.work, ?vm.lock);
             cnt;
         }
-        if (vm.heap.due != 0) {
+        if (heap.pending(?vm.heap)) {
             if (vm.running == 0) {
                 gc.collect(vm);
                 sync.wake_all(?vm.wake);
@@ -119,7 +120,7 @@ fun work(w: *Worker, host: bool) {
         vm.running = vm.running - 1;
         # whoever waits for the workers to stop, or for the main task, looks again
         if (vm.running == 0 || (vm.main != nil && vm.main.state >= S.ENDED)) { sync.wake_one(?vm.home); }
-        if (vm.running == 0 || vm.heap.due != 0)                             { sync.wake_all(?vm.wake); }
+        if (vm.running == 0 || heap.pending(?vm.heap))                       { sync.wake_all(?vm.wake); }
     }
     mutex.unlock(?vm.lock);
 }
@@ -222,9 +223,9 @@ pub fun leave(w: *Worker) {
 pub fun enter(w: *Worker) {
     val vm: *Vm = w.vm;
     mutex.lock(?vm.lock);
-    for ((vm.heap.due != 0 || vm.active == 0) && !vm.quit) {
+    for ((heap.pending(?vm.heap) || vm.active == 0) && !vm.quit) {
         # with every other worker idle, the collection that is due falls to this one
-        if (vm.heap.due != 0 && vm.running == 0) {
+        if (heap.pending(?vm.heap) && vm.running == 0) {
             gc.collect(vm);
             sync.wake_all(?vm.wake);
         }

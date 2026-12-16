@@ -1,0 +1,10 @@
+use std.chrono.time;
+
+# nanoseconds on a clock that only runs forward
+# ---
+# ret: the time now in nanoseconds, or 0 when the clock cannot be read
+pub fun now() i64 {
+    val now: time.InstantClock = time.instant();
+    if (sel now.err) { ret 0; }
+    ret now.ok.sec * 1000000000 + now.ok.nsec;
+}

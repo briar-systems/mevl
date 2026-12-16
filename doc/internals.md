@@ -76,6 +76,8 @@ Objects are cells in size-classed chunks, collected by a stop-the-world mark and
 
 Each worker thread allocates from its own free lists and takes whole chunks from the shared heap under its lock.
 
+The heap timestamps the first allocation batch that requests a collection. The pause report separates that wait for workers to stop from tracing and sweeping. Explicit host collections without a pending request contribute no wait. The task gap includes scheduling delay. Stack tracing visits the live prefix, clears slots up to the highest register used since collection and retains the bounds of suspended frames for subsequent returns.
+
 One thread marks and sweeps while the others wait, so a collection stops every task for as long as it takes, and that grows with what is live. `bench/pauses` measures it. The program holds a chain of small records of a chosen size and makes garbage steadily, and the heap counts its collections and their time. Measured with a release build on a Ryzen 7 5800X3D under light load from other work:
 
 | Live | Tasks | Collections | Mean | Longest |

@@ -1,12 +1,12 @@
 # the host's side of mevl, used the way an embedder uses it: test/host is a
 # small program, and each test loads it and works with it from outside
-use A: std.allocator;
+use monotonic: mevl.core.clock;
 use mevl.build;
 use mevl.core.mem;
 use mevl.core.view;
 use mevl.vm;
 use mevl.vm.native;
-use mevl.vm.sync;
+use A: std.allocator;
 use std.allocator.fixed;
 use std.allocator.heap;
 use std.allocator.testing;
@@ -370,10 +370,10 @@ test host__cut {
         if (vm.call(?script, vm.get(?script, "cut", "waits"), nil)) { ret 6; }
         if (!timed_out(?script))                                    { ret 7; }
         # one long sleep does not outlast the limit
-        val before: i64 = sync.clock();
+        val before: i64 = monotonic.now();
         if (vm.call(?script, vm.get(?script, "cut", "sleeps"), nil)) { ret 8; }
         if (!timed_out(?script))                                     { ret 9; }
-        if (sync.clock() - before > 20000000000)                     { ret 10; }
+        if (monotonic.now() - before > 20000000000)                  { ret 10; }
         # nor does a run of tasks too short to reach the end of a slice
         if (vm.call(?script, vm.get(?script, "cut", "hops"), nil)) { ret 11; }
         if (!timed_out(?script))                                   { ret 12; }

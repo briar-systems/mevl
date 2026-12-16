@@ -73,6 +73,7 @@ pub val STOPPED: u8 = 3;
 # taken:    1 once a wait has taken its failure, so that nobody need be told of it
 # depth:    the frame that is running: frames[depth]
 # nstack:   how many registers stack has room for
+# touched:  upper bound of registers that may hold a value since collection
 # nframes:  how many frames there is room for
 # stack:    its registers, those of every frame in one run. the function it
 #           was made to run is in the first
@@ -99,6 +100,7 @@ pub rec Task {
     taken:    bool;
     depth:    u32;
     nstack:   u32;
+    touched:  u32;
     nframes:  u32;
     stack:    *Value;
     frames:   *Frame;

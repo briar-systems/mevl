@@ -4,6 +4,7 @@
 # a task is put in a line only after everything about it is saved, because the
 # moment the line's guard is let go another thread may pick the task up
 use mevl.core.list;
+use mevl.core.clock;
 use mevl.core.mem;
 use F: mevl.image.format;
 use mevl.vm.heap;
@@ -17,7 +18,6 @@ use mevl.vm.state.Vm;
 use mevl.vm.state.Worker;
 use V: mevl.vm.value;
 use mevl.vm.value.Value;
-use std.chrono.time;
 use std.memory;
 use std.sync.atomic;
 use std.sync.condition;
@@ -85,15 +85,6 @@ fun park(t: *Task, line: **Task, wait: u8, on: Value) u8 {
     ret S.BLOCKED;
 }
 
-# nanoseconds on a clock that only runs forward
-# ---
-# ret: the time now in nanoseconds, or 0 when the clock cannot be read
-pub fun clock() i64 {
-    val now: time.InstantClock = time.instant();
-    if (sel now.err) { ret 0; }
-    ret now.ok.sec * 1000000000 + now.ok.nsec;
-}
-
 # whether the host call under way is cut off, and when its time is up, cut it
 # off. the limit runs from the first time anyone asks, so a call too short to
 # reach the end of a slice never reads the clock. any thread may ask, and none
@@ -104,7 +95,7 @@ pub fun clock() i64 {
 pub fun due(vm: *Vm) bool {
     if (vm.cut != 0)   { ret 1; }
     if (vm.limit == 0) { ret 0; }
-    val now:  i64 = clock();
+    val now:  i64 = clock.now();
     var none: i64 = 0;
     if (vm.deadline == 0 && atomic.cas(?vm.deadline, ?none, now + vm.limit)) { ret 0; }
     if (now < atomic.load(?vm.deadline))                                     { ret 0; }
@@ -396,7 +387,7 @@ pub fun sleep(vm: *Vm, t: *Task, until: i64) bool {
 # vm: the vm whose sleepers are looked at
 pub fun wake_due(vm: *Vm) {
     if (vm.sleepers == nil) { ret; }
-    val now: i64 = clock();
+    val now: i64 = clock.now();
     for (vm.sleepers != nil && vm.sleepers.wake <= now) {
         val t: *Task = vm.sleepers;
         vm.sleepers = t.next;
@@ -459,6 +450,7 @@ pub fun grow(vm: *Vm, t: *Task, need: u32) bool {
         t.stack  = mem.grow[Value](vm.a, t.stack, t.nstack::u64, want::u64);
         t.nstack = want;
     }
+    if (need > t.touched) { t.touched = need; }
     if (t.depth + 2 > t.nframes) {
         if (t.nframes >= MAX_FRAMES) { ret 0; }
         t.frames  = mem.grow[Frame](vm.a, t.frames, t.nframes::u64, t.nframes::u64 * 2);
@@ -513,15 +505,17 @@ pub fun again(w: *Worker, t: *Task, made: *F.Fn, args: *Value, count: u32) {
 fun start(w: *Worker, t: *Task, made: *F.Fn, args: *Value, count: u32) {
     val vm: *Vm      = w.vm;
     val f:  *S.Proto = ?vm.protos[made.head.aux];
-    t.nstack = f.nregs + 1;
+    t.touched = f.nregs + 1;
+    t.nstack  = t.touched;
     if (t.nstack < S.STACK) { t.nstack = S.STACK; }
     t.nframes = S.FRAMES;
     if (t.nstack == S.STACK && w.kept > 0) {
         # what a kept room's registers hold was alive at the last collection, as with
         # the registers past a task's running frame, and the next collection clears them
-        w.kept   = w.kept - 1;
-        t.stack  = w.rooms[w.kept].stack;
-        t.frames = w.rooms[w.kept].frames;
+        w.kept    = w.kept - 1;
+        t.touched = S.STACK;
+        t.stack   = w.rooms[w.kept].stack;
+        t.frames  = w.rooms[w.kept].frames;
     }
     or {
         t.stack  = mem.make[Value](vm.a, t.nstack::u64);
