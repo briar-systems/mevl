@@ -97,7 +97,7 @@ One thread marks while the others wait, so a stop lasts as long as the marking i
 | 234 MB | 16 | 158 | 1.4 ms | 2.5 ms | 92 | 1.0 ms | 1.7 ms |
 | 1.5 GB | 16 | 1353 | 1.4 ms | 5.0 ms | 817 | 1.0 ms | 1.5 ms |
 
-A full collection on `main` before this stopped the program for 31 ms at 100 MB and 305 ms at 1 GB in the same workload, and marks as fast overall: a whole one at 100 MB takes 32 to 35 ms either way. A minor stop grows with what lives through it and with what was remembered, and a remembered object is traced whole. Here each task's ring is one array of 16384 slots, stored into every turn, so each minor collection traces every ring through. Waiting for every worker to reach a safepoint is 0.05 ms on average with sixteen tasks (#60).
+A full collection on `main` before this stopped the program for 31 ms at 100 MB and 305 ms at 1 GB in the same workload, and marks as fast overall: a whole one at 100 MB takes 32 to 35 ms either way. A minor stop grows with what lives through it. Here each task stores into its ring about 20000 times between two minor collections, so the 16384 arrays the ring holds then are all young, and each minor collection traces them all, about 9 ns each. A remembered object is traced whole, which costs an old array of many slots with only a few young values stored into it about 1 ns a slot (#64). Waiting for every worker to reach a safepoint is 0.05 ms on average with sixteen tasks (#60).
 
 ### Staying safe under races
 
