@@ -22,6 +22,7 @@ val FLOOR:   u64     = 4194304;  # the floor of a heap that was not given one
 val BATCH:   u64     = 4096;     # how many bytes of fresh cells a thread takes from a chunk at a time
 val BIGS:    u32     = 64;       # how many big objects one step of a sweep looks at
 val HURRY:   u32     = 8;        # how many steps of a sweep each batch takes once a collection would be due
+val SEEK:    u32     = 4;        # how many unswept chunks a thread short of cells sweeps before it takes a fresh one
 
 # a run of cells of one size. the cells follow it. it fills a cache line, so
 # its cells start on one whatever allocator it came from
@@ -92,6 +93,9 @@ fun words(size: u64) u64 {
 # turn:         the class the next step of a sweep starts looking in
 # found:        bytes the sweep under way found in use so far
 # kept:         bytes of free room the sweep under way kept in chunks so far
+# empty:        chunks a sweep found empty, of no class, to be made into any
+#               class's next chunk before a new one is asked for. linked by spare
+# nempty:       how many chunks empty holds
 # finalize:     called for each object a sweep frees, with ctx
 # ctx:          what finalize is given
 # mark:         the value of an object's MARKED flag that means marked: it
@@ -123,6 +127,8 @@ pub rec Heap {
     turn:         u64;
     found:        u64;
     kept:         u64;
+    empty:        *Chunk;
+    nempty:       u64;
     finalize:     Finalizer;
     ctx:          ptr;
     mark:         u8;
@@ -188,11 +194,21 @@ fun refill(l: *Local, class: u64) *Free {
     val size:  u64   = SIZES[class]::u64;
     val count: u32   = count_of(class::u32)::u32;
     mutex.lock(?h.lock);
-    # the chunks of the class a sweep has yet to reach may have room
-    for (h.spare[class] == nil && h.unswept[class] != nil) { sweep_chunk(h, class); }
+    # the chunks of the class a sweep has yet to reach may have room. a few are
+    # looked at, so that a class full of live cells costs no thread a long wait
+    var sought: u32 = 0;
+    for (h.spare[class] == nil && h.unswept[class] != nil && sought < SEEK) {
+        sweep_chunk(h, class);
+        sought = sought + 1;
+    }
     var c: *Chunk = h.spare[class];
     if (c == nil) {
-        c  = mem.raw[Chunk](h.a, CHUNK / $size_of(Chunk));
+        c = h.empty;
+        if (c != nil) {
+            h.empty  = c.spare;
+            h.nempty = h.nempty - 1;
+        }
+        or { c = mem.raw[Chunk](h.a, CHUNK / $size_of(Chunk)); }
         @c = Chunk{class: class::u32, next: h.chunks[class]};
         if (c.next != nil) { c.next.prev = c; }
         h.chunks[class] = c;
@@ -298,12 +314,21 @@ fun request(h: *Heap) {
 }
 
 # once a sweep is done, set the next collection's limit from what it found in
-# use. the caller holds the heap's lock
+# use, and give back the empty chunks past the room the program hands out
+# before that collection, counting the room kept in other chunks: what is
+# given back past it would only be asked for again. the caller holds the
+# heap's lock
 fun settle(h: *Heap) {
     if (!swept(h)) { ret; }
     h.live  = h.found;
     h.limit = h.live;
     if (h.limit < h.floor) { h.limit = h.floor; }
+    for (h.empty != nil && h.kept + h.nempty * CHUNK > h.limit) {
+        val c: *Chunk = h.empty;
+        h.empty  = c.spare;
+        h.nempty = h.nempty - 1;
+        mem.free[Chunk](h.a, c, CHUNK / $size_of(Chunk));
+    }
     request(h);
 }
 
@@ -332,18 +357,20 @@ fun reclaim(h: *Heap, c: *Chunk) u64 {
     ret found;
 }
 
-# put a chunk a thread swept back in the heap: as spare room, or given back
-# when it is empty and enough room is kept. the caller holds the heap's lock
+# put a chunk a thread swept back in the heap: as spare room of its class, or
+# with the empty ones, for any class. the caller holds the heap's lock
 fun restore(h: *Heap, c: *Chunk, found: u64) {
     val size: u64 = SIZES[c.class]::u64;
     h.busy  = h.busy - 1;
     h.found = h.found + found;
-    if (c.nfree == c.carved && h.kept > h.live / 2 + h.floor / 4) {
+    if (c.nfree == c.carved) {
         if (c.prev == nil) { h.chunks[c.class] = c.next; }
         or                 { c.prev.next = c.next; }
         if (c.next != nil) { c.next.prev = c.prev; }
-        h.count = h.count - 1;
-        mem.free[Chunk](h.a, c, CHUNK / $size_of(Chunk));
+        h.count  = h.count - 1;
+        c.spare  = h.empty;
+        h.empty  = c;
+        h.nempty = h.nempty + 1;
     }
     or {
         val room: u64 = count_of(c.class) - c.carved::u64 + c.nfree::u64;
@@ -510,5 +537,11 @@ pub fun dnit(h: *Heap) {
         }
         i = i + 1;
     }
+    for (h.empty != nil) {
+        val c: *Chunk = h.empty;
+        h.empty = c.spare;
+        mem.free[Chunk](h.a, c, CHUNK / $size_of(Chunk));
+    }
+    h.nempty = 0;
     list.dnit[*F.Head](?h.marks);
 }
