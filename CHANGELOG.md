@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-16
+
+### Added
+
+- `bench/pauses` measures how long a collection stops the program, at a chosen live size on one task or one for each core. The heap counts its collections, their total and longest time, and apart from that the time spent waiting for every task to stop (#3, #46).
+
+### Fixed
+
+- A collection with a task on every core stops the program about half as long as before. At 100 MB live on sixteen cores of a Ryzen 7 5800X3D the mean is 43 ms where it was 93, and at 10 MB it is 4 ms where it was 8. A collection clears each task's stack only up to the highest register the task has used since the last one (#46).
+
 ## [0.3.1] - 2026-12-14
 
 ### Fixed
