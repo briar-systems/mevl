@@ -121,9 +121,11 @@ fun work(w: *Worker, host: bool) {
         mutex.lock(?vm.lock);
         w.task     = nil;
         vm.running = vm.running - 1;
-        # whoever waits for the workers to stop, or for the main task, looks again
+        # whoever waits for the workers to stop, or for the main task, looks again. those
+        # waiting for a collection can do nothing until the last worker stops, so each
+        # that stops before it wakes none of them
         if (vm.running == 0 || (vm.main != nil && vm.main.state >= S.ENDED)) { sync.wake_one(?vm.home); }
-        if (vm.running == 0 || heap.pending(?vm.heap))                       { sync.wake_all(?vm.wake); }
+        if (vm.running == 0)                                                 { sync.wake_all(?vm.wake); }
     }
     mutex.unlock(?vm.lock);
 }
@@ -215,7 +217,7 @@ pub fun leave(w: *Worker) {
     vm.away    = vm.away + 1;
     # one fewer is running, which the host and the collector may wait for
     sync.wake_one(?vm.home);
-    sync.wake_all(?vm.wake);
+    if (vm.running == 0) { sync.wake_all(?vm.wake); }
     mutex.unlock(?vm.lock);
 }
 
