@@ -210,7 +210,7 @@ pub fun collect(vm: *Vm) {
     mutex.lock(?vm.lock);
     # busy while it runs, so that an err told of a lost failure cannot call in
     vm.busy = 1;
-    gc.collect(vm, 1);
+    gc.collect(vm, 1, 1);
     # the host asked for the memory back now, so the sweep is not left for later
     heap.finish(?vm.heap);
     vm.busy = 0;
@@ -265,8 +265,12 @@ fun run(vm: *Vm, made: *F.Fn, args: *Value, count: u32, checked: bool, held: boo
     val w: *Worker = ?vm.workers[0];
     var t: *Task   = vm.caller;
     vm.caller = nil;
-    if (t != nil) { sync.again(w, t, made, args, count); }
-    or            { t = sync.spawn(w, made, args, count); }
+    if (t != nil) {
+        # what it held goes, which a full collection that is marking must see first
+        gc.scan(vm, ?w.local, t);
+        sync.again(w, t, made, args, count);
+    }
+    or { t = sync.spawn(w, made, args, count); }
     vm.failure = V.NIL;
     vm.message = View{};
     vm.result  = V.NIL;

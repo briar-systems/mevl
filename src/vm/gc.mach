@@ -1,10 +1,12 @@
 # the collector, which marks everything that can be reached from the vm's roots
 # and then has the heap sweep the rest. it runs only while no task does
 use monotonic: mevl.core.clock;
-use F:         mevl.image.format;
+use mevl.core.list;
+use F: mevl.image.format;
 use mevl.vm.fail;
 use mevl.vm.heap;
 use mevl.vm.heap.Heap;
+use mevl.vm.heap.Local;
 use O: mevl.vm.object;
 use S: mevl.vm.state;
 use mevl.vm.state.Chan;
@@ -17,38 +19,59 @@ use std.memory;
 use std.sync.atomic;
 use std.types.bool.bool;
 
+# where what is found goes: marked by the collector in a stop, or logged by a
+# thread that scans a task it is about to run, for the collector to mark
+# ---
+# h: the heap
+# l: the thread's own part of the heap to log into, or nil to mark
+rec Shade {
+    h: *Heap;
+    l: *Local;
+}
+
+# mark an object, or log it
+fun shade(s: *Shade, o: *F.Head) {
+    if (o == nil)   { ret; }
+    if (s.l == nil) { heap.mark(s.h, o::ptr); }
+    or              { list.push[*F.Head](?s.l.dropped, o); }
+}
+
 # mark the object a value points at, when it points at one
-fun value(h: *Heap, v: Value) {
-    if (V.is_obj(v)) { heap.mark(h, V.head(v)::ptr); }
+fun value(s: *Shade, v: Value) {
+    if (V.is_obj(v)) { shade(s, V.head(v)); }
 }
 
 # mark what count values point at
-fun values(h: *Heap, v: *Value, count: u64) {
+fun values(s: *Shade, v: *Value, count: u64) {
     var i: u64 = 0;
     for (i < count) {
-        value(h, v[i]);
+        value(s, v[i]);
         i = i + 1;
     }
 }
 
 # mark a line of tasks, linked through next
-fun line(h: *Heap, first: *Task) {
+fun line(s: *Shade, first: *Task) {
     var t: *Task = first;
     for (t != nil) {
-        heap.mark(h, t::ptr);
+        shade(s, ?t.head);
         t = t.next;
     }
 }
 
-# mark what a task points at, and clear its registers past the running frame
-fun task(vm: *Vm, t: *Task) {
-    val h: *Heap = ?vm.heap;
+# mark what a task points at, and clear its registers past the running frame.
+# while a full collection marks, a task is scanned once
+fun task(vm: *Vm, s: *Shade, t: *Task) {
+    if (vm.heap.marking) {
+        if (t.scanned == vm.heap.epoch) { ret; }
+        t.scanned = vm.heap.epoch;
+    }
     if (t.stack != nil) {
         # registers past the running frame's are cleared, so no stale pointer waits there
         val top: *S.Frame = ?t.frames[t.depth];
         var end: u32      = top.base + vm.protos[top.fn.head.aux].nregs;
         if (end > t.nstack) { end = t.nstack; }
-        values(h, t.stack, end::u64);
+        values(s, t.stack, end::u64);
         if (t.touched > end) {
             memory.raw_zero(?t.stack[end], (t.touched - end)::u64 * $size_of(Value));
         }
@@ -60,59 +83,73 @@ fun task(vm: *Vm, t: *Task) {
             val frame: *S.Frame = ?t.frames[i];
             val limit: u32      = frame.base + vm.protos[frame.fn.head.aux].nregs;
             if (limit > t.touched) { t.touched = limit; }
-            heap.mark(h, frame.fn::ptr);
+            shade(s, ?frame.fn.head);
             i = i + 1;
         }
         i = 0;
         for (i < t.open) {
-            value(h, t.handlers[i].key);
+            value(s, t.handlers[i].key);
             i = i + 1;
         }
     }
-    value(h, t.result);
-    value(h, t.thrown);
-    value(h, t.on);
-    line(h, t.waiters);
+    value(s, t.result);
+    value(s, t.thrown);
+    value(s, t.on);
+    line(s, t.waiters);
+}
+
+# log what a task holds before it runs while a full collection marks, once in
+# that marking, so that what it overwrites in its own registers and fields,
+# which takes no barrier, is marked. the thread that runs the task does this
+# ---
+# vm: the vm
+# l:  the running thread's own part of the heap
+# t:  the task it is about to run
+pub fun scan(vm: *Vm, l: *Local, t: *Task) {
+    if (!l.marking || t.scanned == vm.heap.epoch) { ret; }
+    var s: Shade = Shade{h: ?vm.heap, l: l};
+    shade(?s, ?t.head);
+    task(vm, ?s, t);
 }
 
 # mark what one object points at
 fun trace(vm: *Vm, o: *F.Head) {
-    val h: *Heap = ?vm.heap;
+    var s: Shade = Shade{h: ?vm.heap};
     val k: u8    = o.kind;
-    if (k == F.K_FN)     { values(h, O.cells(o::*F.Fn), (o::*F.Fn).ncells); }
-    or (k == F.K_CELL)   { value(h, (o::*O.Cell).value); }
-    or (k == F.K_STRICT) { values(h, O.fields(o::*O.Strict), o.spare::u64); }
+    if (k == F.K_FN)     { values(?s, O.cells(o::*F.Fn), (o::*F.Fn).ncells); }
+    or (k == F.K_CELL)   { value(?s, (o::*O.Cell).value); }
+    or (k == F.K_STRICT) { values(?s, O.fields(o::*O.Strict), o.spare::u64); }
     or (k == F.K_ARRAY) {
         val a:  *O.Array = o::*O.Array;
         val it: *O.Items = a.items;
         var n:  u64      = a.len;
         if (n > it.cap) { n = it.cap; }
-        heap.mark(h, it::ptr);
-        values(h, O.values(it), n);
+        shade(?s, ?it.head);
+        values(?s, O.values(it), n);
     }
     or (k == F.K_REC) {
         val t: *O.Table = (o::*O.Rec).table;
         val e: *O.Entry = O.entries(t);
-        heap.mark(h, t::ptr);
+        shade(?s, ?t.head);
         var i: u32 = 0;
         for (i < t.used) {
-            value(h, e[i].key);
-            value(h, e[i].value);
+            value(?s, e[i].key);
+            value(?s, e[i].value);
             i = i + 1;
         }
     }
     or (k == F.K_CHAN) {
         val c:  *Chan    = o::*Chan;
         val it: *O.Items = c.items;
-        heap.mark(h, it::ptr);
+        shade(?s, ?it.head);
         var i: u64 = 0;
         for (i < c.count) {
-            value(h, O.values(it)[(c.first + i) % it.cap]);
+            value(?s, O.values(it)[(c.first + i) % it.cap]);
             i = i + 1;
         }
-        line(h, c.waiters);
+        line(?s, c.waiters);
     }
-    or (k == F.K_TASK) { task(vm, o::*Task); }
+    or (k == F.K_TASK) { task(vm, ?s, o::*Task); }
 }
 
 # the heap's call for each object a sweep frees, with the vm as ctx. a task
@@ -121,64 +158,169 @@ pub fun finalize(ctx: ptr, o: *F.Head) {
     if (o.kind == F.K_TASK) { sync.retire(ctx::*Vm, nil, o::*Task); }
 }
 
-# run a collection: mark what the vm's roots reach, tell the host of the failed
-# tasks nothing reaches, and leave the rest to be swept as cells are taken. a
-# minor one marks only what is young, from the roots and from the old objects
-# a young one was stored into. the caller holds the vm's lock, and no worker
-# is running a task
-# ---
-# vm:   the vm whose heap is collected
-# full: 1 to mark everything, 0 for a minor collection
-pub fun collect(vm: *Vm, full: bool) {
-    val h:     *Heap = ?vm.heap;
-    val begun: i64   = monotonic.now();
-    heap.open(h, full);
+# mark the vm's roots, and the task each worker holds
+fun roots(vm: *Vm) {
+    val h: *Heap = ?vm.heap;
+    var s: Shade = Shade{h: h};
+    var i: u64   = 0;
+    for (i < vm.nworkers::u64) {
+        heap.mark(h, vm.workers[i].task::ptr);
+        i = i + 1;
+    }
+    if (vm.globals != nil) { values(?s, vm.globals, vm.image.head.globals::u64); }
+    line(?s, vm.first);
+    line(?s, vm.sleepers);
+    heap.mark(h, vm.main::ptr);
+    heap.mark(h, vm.caller::ptr);
+    i = 0;
+    for (i < vm.locks.len) {
+        value(?s, vm.locks.items[i].key);
+        heap.mark(h, vm.locks.items[i].owner::ptr);
+        line(?s, vm.locks.items[i].waiters);
+        i = i + 1;
+    }
+    i = 0;
+    for (i < vm.held.cap) {
+        if (vm.held.cells[i].n != 0) { value(?s, vm.held.cells[i].v); }
+        i = i + 1;
+    }
+    value(?s, vm.failure);
+    value(?s, vm.result);
+}
+
+# trace what is marked and not yet traced until none is left, or the clock
+# passes until. gives 1 when none is left
+fun trace_until(vm: *Vm, until: i64) bool {
+    val h: *Heap = ?vm.heap;
+    var n: u32   = 0;
+    for (h.marks.len > 0) {
+        h.marks.len = h.marks.len - 1;
+        trace(vm, h.marks.items[h.marks.len]);
+        n = n + 1;
+        if (n % 256 == 0 && until != 0 && monotonic.now() > until) { ret h.marks.len == 0; }
+    }
+    ret 1;
+}
+
+# tell every worker's part of the heap whether a full collection marks
+fun tell(vm: *Vm, marking: bool) {
     var i: u64 = 0;
+    for (i < vm.nworkers::u64) {
+        vm.workers[i].local.marking = marking;
+        i                           = i + 1;
+    }
+}
+
+# begin a collection in its first stop: a minor one marks from the roots and
+# what was remembered, and a full one from the roots and the task each worker
+# holds, which may be running in a native and so is scanned now
+fun begin(vm: *Vm, full: bool) {
+    val h: *Heap = ?vm.heap;
+    heap.open(h, full);
+    if (full) {
+        heap.begin_marking(h);
+        tell(vm, 1);
+    }
+    var i: u64 = 0;
+    for (i < vm.nworkers::u64) {
+        val w: *S.Worker = ?vm.workers[i];
+        # a worker away in a native still has its task, which the native may write into
+        if (w.task != nil) { heap.touch(?w.local, ?w.task.head); }
+        if (full)          { heap.forget(?w.local); }
+        or                 { heap.recall(h, ?w.local); }
+        i = i + 1;
+    }
+    roots(vm);
+    if (full) {
+        var s: Shade = Shade{h: h};
+        i = 0;
+        for (i < vm.nworkers::u64) {
+            if (vm.workers[i].task != nil) { task(vm, ?s, vm.workers[i].task); }
+            i = i + 1;
+        }
+    }
+}
+
+# end a collection in its last stop: tell the host of the failed tasks nothing
+# reaches, while their failures are still whole, and leave the rest to be
+# swept as cells are taken
+fun end(vm: *Vm, full: bool) {
+    val h: *Heap = ?vm.heap;
+    var i: u64   = 0;
     for (i < vm.nworkers::u64) {
         var c: u64 = 0;
         for (c < 16) {
             vm.workers[i].local.free[c] = nil;
             c                           = c + 1;
         }
-        # a worker away in a native still has its task, which the native may write into
-        if (vm.workers[i].task != nil) { heap.touch(?vm.workers[i].local, ?vm.workers[i].task.head); }
-        if (full)                      { heap.forget(?vm.workers[i].local); }
-        or                             { heap.recall(h, ?vm.workers[i].local); }
-        sync.vacate(vm, ?vm.workers[i]);
-        heap.mark(h, vm.workers[i].task::ptr);
+        # what was remembered while a full collection marked is old now, as all is
+        if (full) { heap.forget(?vm.workers[i].local); }
         i = i + 1;
     }
-    if (vm.globals != nil) { values(h, vm.globals, vm.image.head.globals::u64); }
-    line(h, vm.first);
-    line(h, vm.sleepers);
-    heap.mark(h, vm.main::ptr);
-    heap.mark(h, vm.caller::ptr);
-    i = 0;
-    for (i < vm.locks.len) {
-        value(h, vm.locks.items[i].key);
-        heap.mark(h, vm.locks.items[i].owner::ptr);
-        line(h, vm.locks.items[i].waiters);
-        i = i + 1;
-    }
-    i = 0;
-    for (i < vm.held.cap) {
-        if (vm.held.cells[i].n != 0) { value(h, vm.held.cells[i].v); }
-        i = i + 1;
-    }
-    value(h, vm.failure);
-    value(h, vm.result);
-    for (h.marks.len > 0) {
-        h.marks.len = h.marks.len - 1;
-        trace(vm, h.marks.items[h.marks.len]);
-    }
-    # a failed task that nothing reaches is told of now, while its failure is still whole
-    val traced:    i64 = monotonic.now();
-    val requested: i64 = atomic.load(?h.due);
     fail.disclose(vm, 1);
+    if (full) {
+        heap.end_marking(h);
+        tell(vm, 0);
+    }
     heap.sweep(h, full);
+}
+
+# mark in a stop of a full collection: what the threads logged, then what that
+# reaches, until the budget is spent. once nothing is left, the roots are marked
+# again, and when that finds nothing more the marking is done
+# ---
+# vm:    the vm
+# until: when on the clock to let the tasks go on, or 0 to mark to the end
+# ret:   1 when the marking is done
+fun part(vm: *Vm, until: i64) bool {
+    val h: *Heap = ?vm.heap;
+    var i: u64   = 0;
+    for (i < vm.nworkers::u64) {
+        heap.drain(h, ?vm.workers[i].local);
+        i = i + 1;
+    }
+    if (!trace_until(vm, until)) { ret 0; }
+    roots(vm);
+    ret trace_until(vm, until);
+}
+
+# run a stop of a collection. a minor one marks only what is young, from the
+# roots and from the old objects a young one was stored into, all in one stop.
+# a full one marks everything, in stops of about the heap's budget each with
+# the tasks running between, unless whole. the caller holds the vm's lock, and
+# no worker is running a task
+# ---
+# vm:    the vm whose heap is collected
+# full:  1 to begin a full collection, 0 for a minor one. a full one that is
+#        marking goes on either way
+# whole: 1 to finish a full collection in this stop
+pub fun collect(vm: *Vm, full: bool, whole: bool) {
+    val h:         *Heap = ?vm.heap;
+    val begun:     i64   = monotonic.now();
+    val requested: i64   = atomic.load(?h.due);
+    val marking:   bool  = h.marking || full || whole;
+    var i:         u64   = 0;
+    for (i < vm.nworkers::u64) {
+        sync.vacate(vm, ?vm.workers[i]);
+        i = i + 1;
+    }
+    var done: bool = 1;
+    if (!marking) {
+        begin(vm, 0);
+        trace_until(vm, 0);
+    }
+    or {
+        if (!h.marking) { begin(vm, 1); }
+        var until: i64 = 0;
+        if (!whole) { until = begun + h.budget; }
+        done = part(vm, until);
+    }
+    val traced: i64 = monotonic.now();
+    if (done) { end(vm, marking); }
+    or        { heap.resume(h); }
     val finished: i64         = monotonic.now();
     var stops:    *heap.Stops = ?h.minors;
-    if (full) { stops = ?h.fulls; }
+    if (marking) { stops = ?h.fulls; }
     stops.runs = stops.runs + 1;
     if (requested > 0 && begun >= requested) {
         val wait: i64 = begun - requested;

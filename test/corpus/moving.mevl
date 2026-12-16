@@ -1,0 +1,139 @@
+use std.console
+
+# values moved from one place to another while collections run are none of them lost
+def node as {
+    value: num
+    next:  node
+}
+
+fun total(items: []node) num do
+    var sum: num = 0
+    for each in items do
+        sum = sum + each.value
+    end
+    ret sum
+end
+
+# from one array to another and back, with garbage made between each move
+var left:  []node = []
+var right: []node = []
+var junk:  []num  = []
+for i in 1..2000 do
+    left.push(node{ value: i, next: nil })
+end
+for round in 1..10 do
+    for i in 1..2000 do
+        right.push(left.pop())
+        junk = [i, i, i, i]
+    end
+    var was: []node = left
+    left  = right
+    right = was
+end
+console.print(total(left))  #> 2001000
+console.print(right.len)    #> 0
+
+# from one record to another, the key taken out of the first
+var from: rec = {}
+var to:   rec = {}
+for i in 1..1000 do
+    from["k{i}"] = node{ value: i, next: nil }
+end
+for round in 1..6 do
+    for i in 1..1000 do
+        to["k{i}"]   = from["k{i}"]
+        from["k{i}"] = nil
+        junk         = [i, i, i, i]
+    end
+    var was: rec = from
+    from = to
+    to   = was
+end
+var sum: num = 0
+for i in 1..1000 do
+    sum = sum + from["k{i}"].value
+end
+console.print(sum)  #> 500500
+
+# along a chain, each node handed from one strict field to another
+var head: node = nil
+for i in 1..1000 do
+    head = node{ value: i, next: head }
+end
+for round in 1..4 do
+    var turned: node = nil
+    for head != nil do
+        var at: node = head
+        head    = at.next
+        at.next = turned
+        turned  = at
+        junk    = [round, round]
+    end
+    head = turned
+end
+var chained: num  = 0
+var at:      node = head
+for at != nil do
+    chained = chained + at.value
+    at      = at.next
+end
+console.print(chained)  #> 500500
+
+# through a captured variable, which hands each value on as it takes the next
+fun relay() fun(node) node do
+    var kept: node = nil
+    ret fun(next: node) node do
+        var was: node = kept
+        kept = next
+        ret was
+    end
+end
+var pass: fun(node) node = relay()
+var back: []node         = []
+for i in 1..2000 do
+    var out: node = pass(node{ value: i, next: nil })
+    if out != nil do
+        back.push(out)
+    end
+    junk = [i, i, i, i]
+end
+console.print(total(back))  #> 1999000
+
+# through a channel, each value taken by one task and sent on by another
+fun forward(from: @node, into: @node) do
+    for each in from do
+        into.send(each)
+        junk = [1, 2, 3, 4]
+    end
+    into.done()
+end
+var first: @node = []
+var last:  @node = []
+run forward(first, last)
+for i in 1..2000 do
+    first.send(node{ value: i, next: nil })
+end
+first.done()
+var through: num = 0
+for each in last do
+    through = through + each.value
+end
+console.print(through)  #> 2001000
+
+# from one array a function holds to a new one, round after round
+fun copied(count: num) num do
+    var hand: []node = []
+    for i in 1..count do
+        hand.push(node{ value: i, next: nil })
+    end
+    for round in 1..60 do
+        var fresh: []node = []
+        for each in hand do
+            fresh.push(each)
+            junk = [round, round, round, round]
+        end
+        hand = fresh
+    end
+    ret total(hand)
+end
+console.print(copied(2000))  #> 2001000

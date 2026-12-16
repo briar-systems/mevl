@@ -220,8 +220,7 @@ pub fun put(vm: *Vm, of: Value, key: string.str, v: Value) u1 {
         # a key the record has had is set where it is, and only a new one needs a text made
         val e: *O.Entry = O.rec_entry(V.head(o)::*O.Rec, k);
         if (e != nil) {
-            heap.write(local(vm), V.head(o), v.bits);
-            e.value = v.bits;
+            heap.store(local(vm), V.head(o), ?e.value, v.bits);
         }
         or (v.bits != V.NIL) { O.rec_set(local(vm), V.head(o)::*O.Rec, V.obj(O.str_of(local(vm), k)::ptr), v.bits); }
         ret 1;
@@ -231,8 +230,7 @@ pub fun put(vm: *Vm, of: Value, key: string.str, v: Value) u1 {
     val field: u32        = ops.field_of(vm, V.head(o).aux, k);
     if (field == type.count)                                                                           { ret refuse(vm, "there is no field of that name"); }
     if (v.bits != V.NIL && !ops.conforms(vm, v.bits, vm.image.links[type.links + type.count + field])) { ret refuse(vm, "the value is not of the field's type"); }
-    heap.write(local(vm), V.head(o), v.bits);
-    O.fields(V.head(o)::*O.Strict)[field] = v.bits;
+    heap.store(local(vm), V.head(o), ?O.fields(V.head(o)::*O.Strict)[field], v.bits);
     ret 1;
 }
 

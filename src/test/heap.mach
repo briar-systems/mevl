@@ -7,7 +7,9 @@ use mh: mevl.vm.heap;
 use V:  mevl.vm.value;
 use A:  std.allocator;
 use std.allocator.heap;
+use std.types.bool.bool;
 use std.types.error.err;
+use std.types.string;
 use std.types.view.View;
 
 #[testing]
@@ -89,7 +91,7 @@ test heap__barrier {
 # collect only what is young, and end the sweep
 #[testing]
 fun minor(script: *vm.Vm) {
-    gc.collect(script, 0);
+    gc.collect(script, 0, 0);
     mh.finish(?script.heap);
 }
 
@@ -122,4 +124,61 @@ test heap__minor {
     vm.collect(?script);
     if (dropped.kind != F.K_FREE) { ret 5; }
     vm.dnit(?script);
+}
+
+# what a test's vm printed
+#[testing]
+var printed: [4096]u8;
+
+# how many bytes of printed are used
+#[testing]
+var nprinted: u64 = 0;
+
+# an out that keeps what it is told in printed
+#[testing]
+fun keep(ctx: ptr, text: View) {
+    var i: u64 = 0;
+    for (i < text.len && nprinted < 4096) {
+        printed[nprinted] = text.data[i];
+        nprinted          = nprinted + 1;
+        i                 = i + 1;
+    }
+}
+
+# run a program in a vm whose full collections each mark a little in each of
+# many stops, while the tasks change what they mark, and give whether it printed
+# what was wanted and made many such stops
+#[testing]
+fun slowly(a: *A.Allocator, path: string.str, want: string.str) bool {
+    var script: vm.Vm;
+    nprinted = 0;
+    # a small floor makes many collections, and a budget of a nanosecond makes each
+    # stop of a full one mark only a few hundred objects
+    vm.init(?script, a, vm.Options{threads: 4, out: keep, err: quiet, floor: 65536});
+    script.heap.budget = 1;
+    # a long chain the host holds is marked last of the roots, and so traced first,
+    # which leaves the tasks to be traced late and makes them run before
+    var big: vm.Value = vm.record(?script);
+    vm.hold(?script, big);
+    var i: u32 = 0;
+    for (i < 3000) {
+        val next: vm.Value = vm.record(?script);
+        vm.put(?script, next, "n", big);
+        vm.hold(?script, next);
+        vm.drop(?script, big);
+        big = next;
+        i   = i + 1;
+    }
+    var ok: bool = vm.load_source(?script, path);
+    ok = ok && view.eq(View{data: ?printed[0], len: nprinted}, view.of(want));
+    ok = ok && script.heap.fulls.runs >= 20;
+    vm.dnit(?script);
+    ret ok;
+}
+
+test heap__incremental {
+    var m: Memory;
+    val a: *A.Allocator = memory(?m);
+    if (!slowly(a, "test/corpus/generations.mevl", "7050\n125250\n[1, \"1\"]\n[300, \"300\"]\nvalue 100\n20100\n440\n")) { ret 1; }
+    if (!slowly(a, "test/corpus/moving.mevl", "2001000\n0\n500500\n500500\n1999000\n2001000\n2001000\n"))                { ret 2; }
 }
