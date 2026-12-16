@@ -80,18 +80,18 @@ Sweeping is lazy. The stop that ends marking only hands every chunk and big obje
 
 The heap timestamps the first allocation batch that requests a collection. The pause report separates that wait for workers to stop from tracing and sweeping. Explicit host collections without a pending request contribute no wait. The task gap includes scheduling delay. Stack tracing visits the live prefix, clears slots up to the highest register used since collection and retains the bounds of suspended frames for subsequent returns.
 
-One thread marks while the others wait, so a collection stops every task for as long as marking takes, and that grows with what is live. `bench/pauses` measures it. The program holds a chain of small records of a chosen size and makes garbage steadily, and the heap counts its collections and their time. Measured with a release build on a Ryzen 7 5800X3D under light load from other work:
+One thread marks while the others wait, so a collection stops every task for as long as marking takes, and that grows with what is live. `bench/pauses` measures it. The program holds a chain of small records of a chosen size and makes garbage steadily, and the heap counts its collections and their time. Measured with a release build on a Ryzen 7 5800X3D, each case for a fixed time:
 
 | Live | Tasks | Collections | Mean | Longest |
 |---|---|---|---|---|
-| 10 MB | 1 | 170 | 4.9 ms | 10.7 ms |
-| 100 MB | 1 | 32 | 54 ms | 76 ms |
-| 1 GB | 1 | 10 | 677 ms | 980 ms |
-| 10 MB | 16 | 105 | 8.1 ms | 18 ms |
-| 100 MB | 16 | 19 | 93 ms | 200 ms |
-| 1 GB | 16 | 13 | 869 ms | 1105 ms |
+| 10 MB | 1 | 187 | 3.5 ms | 5.8 ms |
+| 100 MB | 1 | 35 | 35 ms | 38 ms |
+| 1 GB | 1 | 14 | 348 ms | 358 ms |
+| 10 MB | 16 | 778 | 3.4 ms | 5.4 ms |
+| 100 MB | 16 | 141 | 32 ms | 36 ms |
+| 1 GB | 16 | 56 | 318 ms | 361 ms |
 
-That is about 0.6 ms for each MB live on one thread. With a task on every core a collection is slower, since the one collecting thread sweeps what all of them made, and the longest a task stood waiting was up to 50 ms more than the collection itself while the others reached a safepoint. A program that keeps more than a few MB live and must answer within a frame cannot yet afford a collection there. #44 is to shorten it.
+That is about 0.33 ms for each MB live, nearly all of it marking, and the chain is the worst case for it: each record is a cache miss that waits on the last. A program that keeps more than a few MB live and must answer within a frame cannot yet afford a collection there. #44 is to shorten it.
 
 ### Staying safe under races
 
