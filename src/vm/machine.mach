@@ -51,7 +51,7 @@ pub fun init(vm: *Vm, a: *A.Allocator, threads: u32, out: S.Output, err: S.Outpu
     memory.raw_zero(vm::ptr, $size_of(Vm));
     shared.init(?vm.shared, a);
     vm.a = ?vm.shared.a;
-    heap.init(?vm.heap, vm.a, floor);
+    heap.init(?vm.heap, vm.a, floor, vm::ptr, gc.finalize);
     vm.natives = list.init[S.Named](vm.a);
     vm.locks   = list.init[S.Lock](vm.a);
     held.init(?vm.held, vm.a);
@@ -211,6 +211,8 @@ pub fun collect(vm: *Vm) {
     # busy while it runs, so that an err told of a lost failure cannot call in
     vm.busy = 1;
     gc.collect(vm);
+    # the host asked for the memory back now, so the sweep is not left for later
+    heap.finish(?vm.heap);
     vm.busy = 0;
     mutex.unlock(?vm.lock);
 }
