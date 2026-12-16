@@ -440,8 +440,7 @@ fun add(t: *Table, key: Value, v: Value) {
 pub fun rec_put(l: *Local, r: *Rec, key: Value, v: Value) bool {
     val e: *Entry = find(r.table, key);
     if (e == nil) { ret 0; }
-    heap.write(l, ?r.head, v);
-    e.value = v;
+    heap.store(l, ?r.head, ?e.value, v);
     ret 1;
 }
 
@@ -461,9 +460,8 @@ pub fun rec_set(l: *Local, r: *Rec, key: Value, v: Value) {
     }
     var t: *Table = r.table;
     heap.write(l, ?r.head, key);
-    heap.write(l, ?r.head, v);
     e = find(t, key);
-    if (e != nil) { e.value = v; }
+    if (e != nil) { heap.store(l, ?r.head, ?e.value, v); }
     or {
         if (t.used == t.cap) {
             # a full table is copied without the entries that were taken out
@@ -478,12 +476,14 @@ pub fun rec_set(l: *Local, r: *Rec, key: Value, v: Value) {
             i = 0;
             for (i < t.used) {
                 if (old[i].value != V.NIL) { add(more, old[i].key, old[i].value); }
+                or                         { heap.drop(l, old[i].key); }
                 i = i + 1;
             }
             heap.write_ptr(l, ?r.head, more::ptr);
             r.table = more;
             t       = more;
         }
+        heap.write(l, ?r.head, v);
         add(t, key, v);
     }
     atomic.store(?r.guard, 0);

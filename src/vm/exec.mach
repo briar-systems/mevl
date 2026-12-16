@@ -156,8 +156,7 @@ fun quickly(vm: *Vm, l: *Local, t: *Task, left: i32) i32 {
         }
         or (op == C.CELLSET) {
             val cell: *O.Cell = V.head(r[C.a(i)])::*O.Cell;
-            heap.write(l, ?cell.head, r[C.b(i)]);
-            cell.value = r[C.b(i)];
+            heap.store(l, ?cell.head, ?cell.value, r[C.b(i)]);
             cnt;
         }
         or (op == C.UPGET) {
@@ -166,8 +165,7 @@ fun quickly(vm: *Vm, l: *Local, t: *Task, left: i32) i32 {
         }
         or (op == C.UPSET) {
             val cell: *O.Cell = V.head(O.cells(f.fn)[C.a(i)])::*O.Cell;
-            heap.write(l, ?cell.head, r[C.b(i)]);
-            cell.value = r[C.b(i)];
+            heap.store(l, ?cell.head, ?cell.value, r[C.b(i)]);
             cnt;
         }
         or (op == C.ADD) {
@@ -390,8 +388,7 @@ fun quickly(vm: *Vm, l: *Local, t: *Task, left: i32) i32 {
         or (op == C.SETF) {
             if (V.is_obj(r[C.a(i)])) {
                 val s: *O.Strict = V.head(r[C.a(i)])::*O.Strict;
-                heap.write(l, ?s.head, r[C.c(i)]);
-                O.fields(s)[C.b(i)] = r[C.c(i)];
+                heap.store(l, ?s.head, ?O.fields(s)[C.b(i)], r[C.c(i)]);
                 cnt;
             }
         }
@@ -436,8 +433,7 @@ fun quickly(vm: *Vm, l: *Local, t: *Task, left: i32) i32 {
                 val x:   f64      = num(r, C.b(i));
                 val at:  u64      = (x::i64 - 1)::u64;
                 if ((at + 1)::i64::f64 == x && at < arr.len && at < it.cap) {
-                    heap.write(l, ?arr.head, r[C.c(i)]);
-                    O.values(it)[at] = r[C.c(i)];
+                    heap.store(l, ?arr.head, ?O.values(it)[at], r[C.c(i)]);
                     cnt;
                 }
             }

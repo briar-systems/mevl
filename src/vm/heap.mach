@@ -5,7 +5,10 @@
 # held across an allocation stays good: only what nothing reaches is swept.
 # most collections are minor: what lived through one is old and stays marked,
 # and a minor one traces only what is young, from the roots and from the old
-# objects a young one was stored into
+# objects a young one was stored into. a full one marks in short stops while
+# the tasks run between them: what is made meanwhile is made marked, and what a
+# store overwrites or takes out is logged, so everything that could be reached
+# when it began is marked
 use A: std.allocator;
 use mevl.core.clock;
 use mevl.core.list;
@@ -28,6 +31,8 @@ val BATCH:   u64     = 4096;     # how many bytes of fresh cells a thread takes 
 val BIGS:    u32     = 64;       # how many big objects one step of a sweep looks at
 val HURRY:   u32     = 8;        # how many steps of a sweep each batch takes once a collection would be due
 val SEEK:    u32     = 4;        # how many unswept chunks a thread short of cells sweeps before it takes a fresh one
+val BUDGET:  i64     = 1000000;  # nanoseconds a stop of a full collection marks for
+val PARTS:   u64     = 4;        # how many stops a full collection makes in the bytes of one floor
 
 # a run of cells of one size. the cells follow it. it fills a cache line, so
 # its cells start on one whatever allocator it came from
@@ -130,8 +135,14 @@ pub rec Stops {
 # ctx:          what finalize is given
 # mark:         the value of an object's MARKED flag that means marked: it
 #               flips each full collection, so a sweep never writes a live object
+# marking:      1 while a full collection marks, in stops with the tasks running between
+# epoch:        how many full collections began marking, so a task is scanned once in each
+# born:         the flags a new object takes: YOUNG, or marked while a full collection marks
+# budget:       nanoseconds a stop of a full collection marks for before it lets the tasks go on
 # used:         bytes handed out since the last collection
 # floor:        how many bytes handed out make a collection due
+# next:         how many bytes handed out make the next stop due: the floor, or
+#               a part of it while a full collection marks
 # limit:        how many bytes promoted since the last full collection make the
 #               next collection a full one
 # promoted:     bytes of young objects minor collections made old since the last full one
@@ -139,7 +150,7 @@ pub rec Stops {
 # live:         bytes the last full collection's sweep found in use
 # marks:        objects marked and not yet traced
 # minors:       the minor collections there were
-# fulls:        the full collections there were
+# fulls:        the stops of full collections there were, each a part of the marking
 # waited:       nanoseconds from a request until all workers stopped, accumulated
 # longest_wait: longest such interval
 # marked_ns:    nanoseconds spent tracing roots and objects
@@ -169,8 +180,13 @@ pub rec Heap {
     finalize:     Finalizer;
     ctx:          ptr;
     mark:         u8;
+    marking:      bool;
+    epoch:        u32;
+    born:         u8;
+    budget:       i64;
     used:         u64;
     floor:        u64;
+    next:         u64;
     limit:        u64;
     promoted:     u64;
     due:          i64;
@@ -190,10 +206,15 @@ pub rec Heap {
 # free:       for each class, the cells this thread hands out next, linked by next
 # remembered: the old objects this thread stored a young object into since
 #             the last collection, each REMEMBERED
+# marking:    1 while a full collection marks, as the heap's
+# dropped:    the objects this thread overwrote or took out of an object while a
+#             full collection marks, for it to mark
 pub rec Local {
     heap:       *Heap;
     free:       [16]*Free;
     remembered: List[*F.Head];
+    marking:    bool;
+    dropped:    List[*F.Head];
 }
 
 pub def Finalizer: fun(ptr, *F.Head);  # a function called for each object a sweep frees, with the ctx the sweep was given
@@ -211,6 +232,9 @@ pub fun init(h: *Heap, a: *A.Allocator, floor: u64, ctx: ptr, finalize: Finalize
     h.floor = floor;
     if (floor == 0) { h.floor = FLOOR; }
     h.limit    = h.floor;
+    h.next     = h.floor;
+    h.born     = F.YOUNG;
+    h.budget   = BUDGET;
     h.marks    = list.init[*F.Head](a);
     h.ctx      = ctx;
     h.finalize = finalize;
@@ -298,7 +322,7 @@ fun big(h: *Heap, kind: u8, size: u64) *F.Head {
     assist(h, owed);
     val p: *F.Head = (b::u64 + $size_of(Big))::*F.Head;
     p.kind  = kind;
-    p.flags = F.YOUNG;
+    p.flags = h.born;
     ret p;
 }
 
@@ -321,7 +345,7 @@ pub fun alloc(l: *Local, kind: u8, size: u64) *F.Head {
     memory.raw_zero(f::ptr, SIZES[class]::u64);
     val p: *F.Head = f::*F.Head;
     p.kind  = kind;
-    p.flags = F.YOUNG;
+    p.flags = l.heap.born;
     ret p;
 }
 
@@ -332,6 +356,7 @@ pub fun alloc(l: *Local, kind: u8, size: u64) *F.Head {
 pub fun join(l: *Local, h: *Heap) {
     l.heap       = h;
     l.remembered = list.init[*F.Head](h.a);
+    l.dropped    = list.init[*F.Head](h.a);
 }
 
 # let go of what a thread's own part of a heap holds
@@ -339,6 +364,7 @@ pub fun join(l: *Local, h: *Heap) {
 # l: the thread's part
 pub fun part(l: *Local) {
     list.dnit[*F.Head](?l.remembered);
+    list.dnit[*F.Head](?l.dropped);
 }
 
 # whether the collection under way, or the last one, marked an object. one
@@ -370,8 +396,35 @@ fun remember(l: *Local, o: *F.Head) {
     list.push[*F.Head](?l.remembered, o);
 }
 
-# the barrier for every store of a value into an object that may be old: a
-# young value stored into an old object is remembered. call it with the store,
+# store a value over another in an object that may be old, with the barrier for
+# both: while a full collection marks, the value overwritten is logged, and a
+# young value stored into an old object is remembered
+# ---
+# l:    the storing thread's own part of the heap
+# o:    the object stored into. for an array, a record or a channel the object
+#       itself, never the buffer behind it
+# slot: where in it the value goes, which holds a value the object has now
+# v:    the value stored
+#[inline("always")]
+pub fun store(l: *Local, o: *F.Head, slot: *Value, v: Value) {
+    if (l.marking) { drop(l, @slot); }
+    write(l, o, v);
+    @slot = v;
+}
+
+# the barrier for a value taken out of an object, or overwritten with no store:
+# while a full collection marks, it is logged, so whatever could be reached when
+# the marking began is marked
+# ---
+# l: the thread's own part of the heap
+# v: the value taken out
+#[inline("always")]
+pub fun drop(l: *Local, v: Value) {
+    if (l.marking && V.is_obj(v)) { list.push[*F.Head](?l.dropped, V.head(v)); }
+}
+
+# the barrier for a store of a value into a place in an object that held none:
+# a young value stored into an old object is remembered. call it with the store,
 # before or after it, with no safepoint between
 # ---
 # l: the storing thread's own part of the heap
@@ -404,6 +457,51 @@ pub fun write_ptr(l: *Local, o: *F.Head, p: ptr) {
 pub fun touch(l: *Local, o: *F.Head) {
     if ((o.flags & (F.YOUNG | F.REMEMBERED | F.STATIC)) != 0) { ret; }
     remember(l, o);
+}
+
+# begin the marking of a full collection, after open: from now until it ends,
+# new objects are made marked and stops come more often. every Local is told
+# by the collector
+# ---
+# h: the heap
+pub fun begin_marking(h: *Heap) {
+    h.marking = 1;
+    h.epoch   = h.epoch + 1;
+    h.born    = h.mark;
+    h.next    = h.floor / PARTS;
+}
+
+# end the marking of a full collection, before sweep
+# ---
+# h: the heap
+pub fun end_marking(h: *Heap) {
+    h.marking = 0;
+    h.born    = F.YOUNG;
+    h.next    = h.floor;
+}
+
+# let the tasks go on after a stop of a full collection's marking, with the next
+# stop due once a part of the floor is handed out
+# ---
+# h: the heap
+pub fun resume(h: *Heap) {
+    mutex.lock(?h.lock);
+    h.used = 0;
+    atomic.store(?h.due, 0);
+    mutex.unlock(?h.lock);
+}
+
+# mark what a thread logged while a full collection marks, and empty the log
+# ---
+# h: the heap
+# l: the thread's own part of it
+pub fun drain(h: *Heap, l: *Local) {
+    var i: u64 = 0;
+    for (i < l.dropped.len) {
+        mark(h, l.dropped.items[i]::ptr);
+        i = i + 1;
+    }
+    l.dropped.len = 0;
 }
 
 # have a minor collection trace what a thread remembered, and forget it. the
@@ -440,7 +538,7 @@ fun swept(h: *Heap) bool {
 
 # ask for a collection when one is due. the caller holds the heap's lock
 fun request(h: *Heap) {
-    if (!swept(h) || h.used <= h.floor || pending(h)) { ret; }
+    if (!swept(h) || h.used <= h.next || pending(h)) { ret; }
     var stamp: i64 = clock.now();
     if (stamp == 0) { stamp = -1; }
     atomic.store(?h.due, stamp);
@@ -623,7 +721,7 @@ fun charge(h: *Heap, bytes: u64) u32 {
         request(h);
         ret 0;
     }
-    if (h.used > h.floor) { ret HURRY; }
+    if (h.used > h.next) { ret HURRY; }
     ret 1;
 }
 

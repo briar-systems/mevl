@@ -11,6 +11,9 @@ def cell as {
 
 var live: cell = nil
 
+# how many arrays each churning task keeps at a time
+var RING: num = 16384
+
 # add count cells to what stays live
 fun grow(count: num) do
     for i in 1..count do
@@ -19,14 +22,22 @@ fun grow(count: num) do
 end
 
 # make garbage for some seconds, and give back the longest gap between two
-# turns of the loop
+# turns of the loop. a ring keeps each array for a while, so that some live
+# through a minor collection and die old, and full collections come too
 fun churn(seconds: num) num do
-    var longest: num   = 0
-    var last:    num   = time.clock()
-    var until:   num   = last + seconds
-    var junk:    []num = []
+    var longest: num     = 0
+    var last:    num     = time.clock()
+    var until:   num     = last + seconds
+    var junk:    []num   = []
+    var ring:    [][]num = []
+    var turn:    num     = 0
+    for i in 1..RING do
+        ring.push(nil)
+    end
     for last < until do
-        junk = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        junk       = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        turn       = turn % RING + 1
+        ring[turn] = junk
         var at: num = time.clock()
         if at - last > longest do
             longest = at - last

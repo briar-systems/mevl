@@ -93,6 +93,8 @@ pub val STOPPED: u8 = 3;
 # guard:    held while it ends, or its line of waiters changes
 # waiters:  the tasks waiting for it to end, linked by next
 # parking:  held while it parks, or is asked to stop, so that neither misses the other
+# scanned:  the epoch of the full collection whose marking last scanned it, so that
+#           it is scanned once in each, before it runs or by the collector
 pub rec Task {
     head:     F.Head;
     state:    u8;
@@ -118,6 +120,7 @@ pub rec Task {
     guard:    i64;
     waiters:  *Task;
     parking:  i64;
+    scanned:  u32;
 }
 
 # Task.wait

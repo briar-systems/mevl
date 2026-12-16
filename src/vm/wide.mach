@@ -217,8 +217,7 @@ fun set(w: *Worker, t: *Task, o: Value, key: Value, v: Value) u8 {
         if (at == type.count) { ret fail.raise_type(w, t, "there is no field of that name", o); }
         val want: u32 = w.vm.image.links[type.links + type.count + at];
         if (v != V.NIL && !ops.conforms(w.vm, v, want)) { ret wrong_type(w, t, want, v); }
-        heap.write(?w.local, V.head(o), v);
-        O.fields(V.head(o)::*O.Strict)[at] = v;
+        heap.store(?w.local, V.head(o), ?O.fields(V.head(o)::*O.Strict)[at], v);
     }
     or (k == F.K_ARRAY) {
         val a:  *O.Array = V.head(o)::*O.Array;
@@ -226,8 +225,7 @@ fun set(w: *Worker, t: *Task, o: Value, key: Value, v: Value) u8 {
         val it: *O.Items = a.items;
         if (at == a.len || at >= it.cap)                      { ret no_item(w, t, key, a.len); }
         if (v != V.NIL && !ops.conforms(w.vm, v, a.head.aux)) { ret wrong_item(w, t, a.head.aux, v); }
-        heap.write(?w.local, ?a.head, v);
-        O.values(it)[at] = v;
+        heap.store(?w.local, ?a.head, ?O.values(it)[at], v);
     }
     or { ret fail.raise_what(w, t, o, " has no keys to set"); }
     ret 0;
@@ -330,7 +328,7 @@ fun invoke(w: *Worker, t: *Task, at: u32, count: u32, name: *F.Str) u8 {
     }
     val key: Value = V.obj(name::ptr);
     if (k == F.K_ARRAY && ops.is_text(key, "push") && count == 1) { ret push(w, t, o, r[2], 0); }
-    if (k == F.K_ARRAY && ops.is_text(key, "pop") && count == 0)  { ret pop(t, o, ?r[0]); }
+    if (k == F.K_ARRAY && ops.is_text(key, "pop") && count == 0)  { ret pop(?w.local, t, o, ?r[0]); }
     if (k == F.K_CHAN && ops.is_text(key, "send") && count == 1)  { ret send(w, t, o, r[2], 0); }
     if (k == F.K_CHAN && ops.is_text(key, "take") && count == 0) {
         park(fr);
@@ -391,13 +389,15 @@ fun push(w: *Worker, t: *Task, to: Value, v: Value, checked: bool) u8 {
 }
 
 # take the last item off an array into out, or nil when the array is empty
-fun pop(t: *Task, from: Value, out: *Value) u8 {
+fun pop(l: *Local, t: *Task, from: Value, out: *Value) u8 {
     if (!V.is(from, F.K_ARRAY)) { ret fail.raise(t, "nil is not an array to pop from"); }
     val a: *O.Array = V.head(from)::*O.Array;
     val n: u64      = a.len;
     @out = V.NIL;
     if (n > 0) {
-        @out  = O.array_at(a, n - 1);
+        @out = O.array_at(a, n - 1);
+        # it leaves the array for a register, which takes no barrier
+        heap.drop(l, @out);
         a.len = n - 1;
     }
     ret 0;
@@ -494,14 +494,12 @@ pub fun step(w: *Worker, t: *Task) u8 {
     or (op == C.CELL)    { r[a] = V.obj(O.cell_new(l, r[b])::ptr); }
     or (op == C.CELLGET) { r[a] = (V.head(r[b])::*O.Cell).value; }
     or (op == C.CELLSET) {
-        heap.write(l, V.head(r[a]), r[b]);
-        (V.head(r[a])::*O.Cell).value = r[b];
+        heap.store(l, V.head(r[a]), ?(V.head(r[a])::*O.Cell).value, r[b]);
     }
     or (op == C.UPGET) { r[a] = (V.head(O.cells(fr.fn)[b])::*O.Cell).value; }
     or (op == C.UPSET) {
         val cell: *O.Cell = V.head(O.cells(fr.fn)[a])::*O.Cell;
-        heap.write(l, ?cell.head, r[b]);
-        cell.value = r[b];
+        heap.store(l, ?cell.head, ?cell.value, r[b]);
     }
     or (op == C.ADD || op == C.SUB || op == C.MUL || op == C.DIV || op == C.IDIV || op == C.MOD)       { ret arith(t, op, r[b], r[c], ?r[a]); }
     or (op == C.ADDK || op == C.SUBK || op == C.MULK || op == C.DIVK || op == C.IDIVK || op == C.MODK) { ret arith(t, op, r[b], V.num(vm.image.nums[c]), ?r[a]); }
@@ -567,8 +565,7 @@ pub fun step(w: *Worker, t: *Task) u8 {
     }
     or (op == C.SETF) {
         if (!V.is_obj(r[a])) { ret fail.raise(t, "nil has no fields to set"); }
-        heap.write(l, V.head(r[a]), r[c]);
-        O.fields(V.head(r[a])::*O.Strict)[b] = r[c];
+        heap.store(l, V.head(r[a]), ?O.fields(V.head(r[a])::*O.Strict)[b], r[c]);
     }
     or (op == C.GETI) {
         val at: *Value = item(w, t, r[b], r[c]);
@@ -579,8 +576,7 @@ pub fun step(w: *Worker, t: *Task) u8 {
         val at: *Value = item(w, t, r[a], r[b]);
         if (at == nil)                                                                   { ret S.FAILED; }
         if (op == C.SETIC && r[c] != V.NIL && !ops.conforms(vm, r[c], V.head(r[a]).aux)) { ret wrong_item(w, t, V.head(r[a]).aux, r[c]); }
-        heap.write(l, V.head(r[a]), r[c]);
-        @at = r[c];
+        heap.store(l, V.head(r[a]), at, r[c]);
     }
     or (op == C.LEN) {
         if (!V.is_obj(r[b])) { ret fail.raise(t, "nil has no length"); }
@@ -592,7 +588,7 @@ pub fun step(w: *Worker, t: *Task) u8 {
     }
     or (op == C.PUSH)  { ret push(w, t, r[a], r[b], 1); }
     or (op == C.PUSHC) { ret push(w, t, r[a], r[b], 0); }
-    or (op == C.POP)   { ret pop(t, r[b], ?r[a]); }
+    or (op == C.POP)   { ret pop(l, t, r[b], ?r[a]); }
     or (op == C.ITERA || op == C.ITER) {
         val more: u8 = next(w, t, ?r[a]);
         if (more == MORE) { fr.pc = skip(fr.pc, C.sbx(i)); }

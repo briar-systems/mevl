@@ -236,7 +236,9 @@ pub fun receive(l: *Local, t: *Task, c: *Chan, out: *Value) u8 {
     take(?c.guard);
     if (c.count > 0) {
         val it: *O.Items = c.items;
-        @out    = O.values(it)[c.first];
+        @out = O.values(it)[c.first];
+        # it leaves the channel for a register, which takes no barrier
+        heap.drop(l, @out);
         c.first = (c.first + 1) % it.cap;
         c.count = c.count - 1;
         give(?c.guard);
