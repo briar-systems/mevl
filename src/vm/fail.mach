@@ -3,6 +3,7 @@ use mevl.core.buf;
 use mevl.core.buf.Buf;
 use mevl.core.view;
 use F: mevl.image.format;
+use mevl.vm.heap;
 use O: mevl.vm.object;
 use mevl.vm.ops;
 use S: mevl.vm.state;
@@ -268,7 +269,7 @@ pub fun disclose(vm: *Vm, lost: bool) {
     var at: **Task = ?vm.unclaimed;
     for (@at != nil) {
         val t: *Task = @at;
-        if (!t.taken && lost && (t.head.flags & F.MARKED) != 0) {
+        if (!t.taken && lost && heap.marked(?vm.heap, ?t.head)) {
             at = ?t.next;
             cnt;
         }

@@ -72,9 +72,11 @@ The types must stay true at run time. Every way a wrong value could enter a type
 
 ## Heap
 
-Objects are cells in size-classed chunks, collected by a stop-the-world mark and sweep. A chunk's cells are handed out a batch at a time and the rest is left untouched, so a vm that allocates little pays for little. Collection only happens at a safepoint between instructions, never inside an allocation, so nothing is ever half built when the collector looks.
+Objects are cells in size-classed chunks, collected by a mark and sweep. A chunk's cells are handed out a batch at a time and the rest is left untouched, so a vm that allocates little pays for little. Marking stops the world, and only happens at a safepoint between instructions, never inside an allocation, so nothing is ever half built when the collector looks.
 
 Each worker thread allocates from its own free lists and takes whole chunks from the shared heap under its lock.
+
+Sweeping is lazy. The stop that ends marking only hands every chunk and big object to the sweep. A thread that needs cells of a class sweeps that class's unswept chunks until one has room, and every batch of cells a thread takes also pays for one chunk of the sweep, or eight once a collection would be due. A thread claims a chunk under the heap's lock and sweeps it without the lock. No collection starts until the sweep is done, and the sweep's count of what is live sets the next limit. What a mark means flips with each collection, so a sweep never writes the head of a live object, and a task setting a string's hash flag cannot race with it.
 
 The heap timestamps the first allocation batch that requests a collection. The pause report separates that wait for workers to stop from tracing and sweeping. Explicit host collections without a pending request contribute no wait. The task gap includes scheduling delay. Stack tracing visits the live prefix, clears slots up to the highest register used since collection and retains the bounds of suspended frames for subsequent returns.
 

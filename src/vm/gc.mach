@@ -116,19 +116,20 @@ fun trace(vm: *Vm, o: *F.Head) {
 
 # the heap's call for each object a sweep frees, with the vm as ctx. a task
 # gives back the memory it ran in
-fun finalize(ctx: ptr, o: *F.Head) {
+pub fun finalize(ctx: ptr, o: *F.Head) {
     if (o.kind == F.K_TASK) { sync.retire(ctx::*Vm, nil, o::*Task); }
 }
 
 # run a collection: mark what the vm's roots reach, tell the host of the failed
-# tasks nothing reaches, and sweep the rest. the caller holds the vm's lock, and
-# no worker is running a task
+# tasks nothing reaches, and leave the rest to be swept as cells are taken. the
+# caller holds the vm's lock, and no worker is running a task
 # ---
 # vm: the vm whose heap is collected
 pub fun collect(vm: *Vm) {
     val h:     *Heap = ?vm.heap;
     val begun: i64   = monotonic.now();
-    var i:     u64   = 0;
+    heap.open(h);
+    var i: u64 = 0;
     for (i < vm.nworkers::u64) {
         var c: u64 = 0;
         for (c < 16) {
@@ -167,7 +168,7 @@ pub fun collect(vm: *Vm) {
     val traced:    i64 = monotonic.now();
     val requested: i64 = atomic.load(?h.due);
     fail.disclose(vm, 1);
-    heap.sweep(h, vm::ptr, finalize);
+    heap.sweep(h);
     val finished: i64 = monotonic.now();
     h.runs = h.runs + 1;
     if (requested > 0 && begun >= requested) {
@@ -189,7 +190,7 @@ pub fun collect(vm: *Vm) {
 # ---
 # vm: the vm whose heap is emptied
 pub fun dnit(vm: *Vm) {
-    heap.dnit(?vm.heap, vm::ptr, finalize);
+    heap.dnit(?vm.heap);
     var i: u32 = 0;
     for (i < vm.nworkers) {
         sync.vacate(vm, ?vm.workers[i]);
