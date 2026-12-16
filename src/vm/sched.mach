@@ -84,7 +84,7 @@ fun work(w: *Worker, host: bool) {
         }
         if (heap.pending(?vm.heap)) {
             if (vm.running == 0) {
-                gc.collect(vm);
+                gc.collect(vm, heap.due_full(?vm.heap));
                 sync.wake_all(?vm.wake);
             }
             or { condition.wait(?vm.wake, ?vm.lock); }
@@ -229,7 +229,7 @@ pub fun enter(w: *Worker) {
     for ((heap.pending(?vm.heap) || vm.active == 0) && !vm.quit) {
         # with every other worker idle, the collection that is due falls to this one
         if (heap.pending(?vm.heap) && vm.running == 0) {
-            gc.collect(vm);
+            gc.collect(vm, heap.due_full(?vm.heap));
             sync.wake_all(?vm.wake);
         }
         or { condition.wait(?vm.wake, ?vm.lock); }

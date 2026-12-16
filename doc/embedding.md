@@ -51,7 +51,7 @@ version = "^0.3.2"
 | `careful` | 1 runs every instruction the long way, to test the vm against itself |
 | `limit` | how many seconds a `load`, `call` or `drain` may run before it is cut off. 0 is no limit |
 | `find` | the host's own files, asked for each file a program loaded from source uses |
-| `floor` | how many bytes the vm hands out before it collects, at the least. 0 is 4 MB |
+| `floor` | how many bytes the vm hands out between one collection and the next. 0 is 4 MB |
 
 The rules a host keeps:
 
@@ -82,7 +82,7 @@ The collector still runs in such a vm, and what it frees is used again by the vm
 
 ### When the vm collects
 
-A vm collects once it has handed out `floor` bytes, 4 MB unless the options say otherwise, and after that whenever it has handed out as much again as the last collection found in use. One vm that runs a game does well with that. A host with many small vms sets the floor low, since each may hold up to its floor in garbage: a vm that makes garbage steadily holds near 600 KB with `floor: 262144` and over 4 MB without.
+A vm collects each time it has handed out `floor` bytes, 4 MB unless the options say otherwise. Most of those collections are minor: they look only at what was made since the last one, and take microseconds however much is live. Once what lived through them adds up to what the last full collection found in use, the next one is full and looks at everything, so a vm holds at most about twice what it uses, plus its floor. `collect` is always full. One vm that runs a game does well with that. A host with many small vms sets the floor low, since each may hold up to its floor in garbage: a vm that makes garbage steadily holds near 600 KB with `floor: 262144` and over 4 MB without.
 
 ```mach
 vm.init(?script, ?allocator, vm.Options{floor: 262144});

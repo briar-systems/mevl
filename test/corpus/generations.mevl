@@ -1,0 +1,131 @@
+use std.console
+
+# young values stored into old ones, with collections between, stay whole
+def node as {
+    value: num
+    next:  node
+}
+
+fun churn(count: num) do
+    var junk: []num = []
+    for i in 1..count do
+        junk = [i, i, i, i, i, i, i, i]
+    end
+end
+
+fun total(head: node) num do
+    var sum: num  = 0
+    var at:  node = head
+    for at != nil do
+        sum = sum + at.value
+        at  = at.next
+    end
+    ret sum
+end
+
+# an old array, each slot given a young chain
+var slots: []node = []
+for i in 1..100 do
+    slots.push(nil)
+end
+churn(50000)
+for round in 1..20 do
+    for i in 1..100 do
+        slots[i] = node{ value: round, next: node{ value: i, next: nil } }
+    end
+    churn(20000)
+end
+var sum: num = 0
+for each in slots do
+    sum = sum + total(each)
+end
+console.print(sum)  #> 7050
+
+# an old node given a young tail, a field at a time
+var head: node = node{ value: 0, next: nil }
+churn(50000)
+var at: node = head
+for i in 1..500 do
+    at.next = node{ value: i, next: nil }
+    at      = at.next
+    if i % 50 == 0 do
+        churn(20000)
+    end
+end
+console.print(total(head))  #> 125250
+
+# an old record given young keys and values
+var table: rec = {}
+churn(50000)
+for i in 1..300 do
+    table["key {i}"] = [i, "{i}"]
+    if i % 30 == 0 do
+        churn(20000)
+    end
+end
+console.print(table["key 1"])    #> [1, "1"]
+console.print(table["key 300"])  #> [300, "300"]
+
+# an old captured variable given young values
+fun keeper() fun(str) str do
+    var last: str = ""
+    ret fun(next: str) str do
+        var was: str = last
+        last = next
+        ret was
+    end
+end
+var swap: fun(str) str = keeper()
+churn(50000)
+for i in 1..100 do
+    swap("value {i}")
+    churn(2000)
+end
+console.print(swap("done"))  #> value 100
+
+# an old channel holding young values while collections run
+var pipe: @[]num = []
+churn(50000)
+for i in 1..200 do
+    pipe.send([i, i])
+end
+churn(50000)
+pipe.done()
+var seen: num = 0
+for item in pipe do
+    seen = seen + item[2]
+end
+console.print(seen)  #> 20100
+
+# tasks waiting on old channels while others make garbage, with young values in their registers
+fun hold(from: @num, count: num) num do
+    var mine: []num = [count]
+    var got:  num   = 0
+    for v in from do
+        got  = got + v + mine[1] - count
+        mine = [count]
+    end
+    ret got
+end
+var lines: []@num = []
+var waits: []task = []
+for i in 1..8 do
+    var line: @num = []
+    lines.push(line)
+    waits.push(run hold(line, i))
+end
+churn(50000)
+for round in 1..10 do
+    for line in lines do
+        line.send(round)
+    end
+    churn(20000)
+end
+for line in lines do
+    line.done()
+end
+var got: num = 0
+for t in waits do
+    got = got + t.wait()
+end
+console.print(got)  #> 440

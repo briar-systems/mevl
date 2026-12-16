@@ -2,6 +2,7 @@
 use mevl.core.view;
 use F: mevl.image.format;
 use mevl.vm;
+use mevl.vm.gc;
 use mh: mevl.vm.heap;
 use V:  mevl.vm.value;
 use A:  std.allocator;
@@ -82,5 +83,43 @@ test heap__barrier {
     vm.collect(?script);
     vm.push(?script, list, vm.str(?script, view.of("young")));
     if ((flags(list) & F.REMEMBERED) == 0 || l.remembered.len != 1) { ret 9; }
+    vm.dnit(?script);
+}
+
+# collect only what is young, and end the sweep
+#[testing]
+fun minor(script: *vm.Vm) {
+    gc.collect(script, 0);
+    mh.finish(?script.heap);
+}
+
+test heap__minor {
+    var m:      Memory;
+    val a:      *A.Allocator = memory(?m);
+    var script: vm.Vm;
+    vm.init(?script, a, vm.Options{threads: 1, out: quiet, err: quiet});
+    if (!vm.load_text(?script, "main", view.of("fun one() num do\n    ret 1\nend\n"))) { ret 10; }
+    val old: vm.Value = vm.record(?script);
+    vm.hold(?script, old);
+    vm.put(?script, old, "a", vm.num(0.0));
+    vm.collect(?script);
+
+    # a young record nothing reaches goes, and one an old record holds is old after
+    val lost: *F.Head = V.head(vm.record(?script).bits);
+    vm.put(?script, old, "a", vm.record(?script));
+    val runs: u64 = script.heap.minors.runs;
+    minor(?script);
+    if (script.heap.minors.runs != runs + 1) { ret 1; }
+    if (lost.kind != F.K_FREE)               { ret 2; }
+    val kept: vm.Value = vm.at(?script, old, "a");
+    if (!vm.is_record(kept) || (flags(kept) & F.YOUNG) != 0) { ret 3; }
+
+    # an old record nothing reaches waits for a full collection
+    val dropped: *F.Head = V.head(kept.bits);
+    vm.put(?script, old, "a", vm.num(1.0));
+    minor(?script);
+    if (dropped.kind != F.K_REC) { ret 4; }
+    vm.collect(?script);
+    if (dropped.kind != F.K_FREE) { ret 5; }
     vm.dnit(?script);
 }
