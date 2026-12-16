@@ -2,7 +2,10 @@
 # and the big ones stand alone. nothing is freed until a collection, which marks
 # what can still be reached while no task runs. what it did not mark is swept
 # afterwards a chunk at a time, by the threads that take cells, so a pointer
-# held across an allocation stays good: only what nothing reaches is swept
+# held across an allocation stays good: only what nothing reaches is swept.
+# most collections are minor: what lived through one is old and stays marked,
+# and a minor one traces only what is young, from the roots and from the old
+# objects a young one was stored into
 use A: std.allocator;
 use mevl.core.clock;
 use mevl.core.list;
@@ -32,19 +35,25 @@ val SEEK:    u32     = 4;        # how many unswept chunks a thread short of cel
 # next:   the next chunk of the same class, older than this one
 # prev:   the chunk of the same class made after this one
 # spare:  the next chunk of the same class that has cells to give
+# fresh:  the next chunk of the same class that handed out cells since the
+#         last collection
 # free:   the cells a sweep found free, linked by next
 # nfree:  how many cells free holds
 # class:  which of SIZES its cells are of
 # carved: how many cells were ever handed out. the ones past them are untouched memory
+# given:  1 when it handed out cells since the last collection, and so is on
+#         its class's fresh line
 #[align(64)]
 rec Chunk {
     next:   *Chunk;
     prev:   *Chunk;
     spare:  *Chunk;
+    fresh:  *Chunk;
     free:   *Free;
     nfree:  u32;
     class:  u32;
     carved: u32;
+    given:  u32;
 }
 
 # a cell that holds no object
@@ -58,7 +67,7 @@ rec Free {
 
 # an object too big for a cell. it follows this
 # ---
-# next: the next big object of the heap
+# next: the next big object of the same line: the old ones, or the young ones
 # size: the object's size in bytes, this not counted
 rec Big {
     next: *Big;
@@ -79,21 +88,40 @@ fun words(size: u64) u64 {
     ret (size + $size_of(Big) + 7) / 8;
 }
 
+# how many collections of a kind there were, and how long they stopped the program
+# ---
+# runs:  how many there were
+# spent: how many nanoseconds they took in all
+# worst: how many nanoseconds the longest of them took
+pub rec Stops {
+    runs:  u64;
+    spent: i64;
+    worst: i64;
+}
+
 # the memory of one vm, which all its threads share
 # ---
 # a:            the allocator chunks and big objects come from
 # lock:         held while a thread takes cells from a chunk, adds a big object or sweeps
 # chunks:       for each class, every chunk, newest first, linked by next
 # spare:        for each class, the swept chunks that have cells to give, linked by spare
+# fresh:        for each class, the chunks that handed out cells since the last
+#               collection, linked by fresh. only these can hold young objects
+# nfresh:       how many chunks the fresh lines hold
 # unswept:      for each class, the next chunk the sweep under way has yet to
-#               sweep. it and every chunk after it are unswept
+#               sweep. it and every chunk after it, by next in a full sweep and by
+#               fresh in a minor one, are unswept
+# minor:        1 while the sweep under way is a minor collection's
 # left:         how many chunks the sweep under way has yet to sweep
 # busy:         how many chunks or runs of big objects threads are sweeping now
 # count:        how many chunks there are
-# bigs:         every big object the sweep under way is done with, linked by next
+# bigs:         the old big objects the sweep under way is done with, linked by next
+# young:        the big objects made since the last collection, linked by next
 # loose:        the big objects the sweep under way has yet to look at
 # turn:         the class the next step of a sweep starts looking in
 # found:        bytes the sweep under way found in use so far
+# handed:       bytes handed out in the cycle the sweep under way ends
+# wasted:       bytes the sweep under way found holding no object that lives
 # kept:         bytes of free room the sweep under way kept in chunks so far
 # empty:        chunks a sweep found empty, of no class, to be made into any
 #               class's next chunk before a new one is asked for. linked by spare
@@ -101,33 +129,40 @@ fun words(size: u64) u64 {
 # finalize:     called for each object a sweep frees, with ctx
 # ctx:          what finalize is given
 # mark:         the value of an object's MARKED flag that means marked: it
-#               flips each collection, so a sweep never writes a live object
+#               flips each full collection, so a sweep never writes a live object
 # used:         bytes handed out since the last collection
-# floor:        a collection is never due before this many bytes were handed out
-# limit:        how many bytes handed out make a collection due
+# floor:        how many bytes handed out make a collection due
+# limit:        how many bytes promoted since the last full collection make the
+#               next collection a full one
+# promoted:     bytes of young objects minor collections made old since the last full one
 # due:          first request time, zero when idle or negative if the clock failed
-# live:         bytes found in use by the last sweep to end
+# live:         bytes the last full collection's sweep found in use
 # marks:        objects marked and not yet traced
-# runs:         how many collections there have been
+# minors:       the minor collections there were
+# fulls:        the full collections there were
 # waited:       nanoseconds from a request until all workers stopped, accumulated
 # longest_wait: longest such interval
 # marked_ns:    nanoseconds spent tracing roots and objects
-# swept_ns:     nanoseconds spent disclosing failures and sweeping
-# spent:        how many nanoseconds they took in all
-# worst:        how many nanoseconds the longest of them took
+# swept_ns:     nanoseconds spent disclosing failures and starting the sweep
 pub rec Heap {
     a:            *A.Allocator;
     lock:         mutex.Mutex;
     chunks:       [16]*Chunk;
     spare:        [16]*Chunk;
+    fresh:        [16]*Chunk;
+    nfresh:       u64;
     unswept:      [16]*Chunk;
+    minor:        bool;
     left:         u64;
     busy:         u64;
     count:        u64;
     bigs:         *Big;
+    young:        *Big;
     loose:        *Big;
     turn:         u64;
     found:        u64;
+    handed:       u64;
+    wasted:       u64;
     kept:         u64;
     empty:        *Chunk;
     nempty:       u64;
@@ -137,16 +172,16 @@ pub rec Heap {
     used:         u64;
     floor:        u64;
     limit:        u64;
+    promoted:     u64;
     due:          i64;
     live:         u64;
     marks:        List[*F.Head];
-    runs:         u64;
+    minors:       Stops;
+    fulls:        Stops;
     waited:       i64;
     longest_wait: i64;
     marked_ns:    i64;
     swept_ns:     i64;
-    spent:        i64;
-    worst:        i64;
 }
 
 # one thread's own part of the heap, so that allocating and storing take no lock
@@ -167,8 +202,7 @@ pub def Finalizer: fun(ptr, *F.Head);  # a function called for each object a swe
 # ---
 # h:        the heap to make, in memory that is all zero
 # a:        the allocator its chunks and big objects come from
-# floor:    how many bytes are handed out before a collection is due, at the
-#           least. 0 is 4 MB
+# floor:    how many bytes are handed out before a collection is due. 0 is 4 MB
 # ctx:      the caller's own pointer, which finalize is given
 # finalize: called for each object a sweep frees, before its memory goes
 pub fun init(h: *Heap, a: *A.Allocator, floor: u64, ctx: ptr, finalize: Finalizer) {
@@ -239,6 +273,13 @@ fun refill(l: *Local, class: u64) *Free {
     c.free  = nil;
     c.nfree = 0;
     if (c.carved == count) { h.spare[class] = c.spare; }
+    # what it handed out is young, and the next minor collection sweeps it
+    if (c.given == 0) {
+        c.given        = 1;
+        c.fresh        = h.fresh[class];
+        h.fresh[class] = c;
+        h.nfresh       = h.nfresh + 1;
+    }
     val owed: u32 = charge(h, taken::u64 * size);
     mutex.unlock(?h.lock);
     assist(h, owed);
@@ -250,8 +291,8 @@ fun big(h: *Heap, kind: u8, size: u64) *F.Head {
     val b: *Big = mem.make[u64](h.a, words(size))::*Big;
     b.size = size;
     mutex.lock(?h.lock);
-    b.next = h.bigs;
-    h.bigs = b;
+    b.next  = h.young;
+    h.young = b;
     val owed: u32 = charge(h, size);
     mutex.unlock(?h.lock);
     assist(h, owed);
@@ -365,7 +406,21 @@ pub fun touch(l: *Local, o: *F.Head) {
     remember(l, o);
 }
 
-# forget what a thread remembered. every collection does, in its stop
+# have a minor collection trace what a thread remembered, and forget it. the
+# objects are old, so marking them would not trace them
+# ---
+# h: the heap
+# l: the thread's own part of it
+pub fun recall(h: *Heap, l: *Local) {
+    var i: u64 = 0;
+    for (i < l.remembered.len) {
+        list.push[*F.Head](?h.marks, l.remembered.items[i]);
+        i = i + 1;
+    }
+    forget(l);
+}
+
+# forget what a thread remembered, which a full collection does, as it traces everything
 # ---
 # l: the thread's own part of the heap
 pub fun forget(l: *Local) {
@@ -385,23 +440,32 @@ fun swept(h: *Heap) bool {
 
 # ask for a collection when one is due. the caller holds the heap's lock
 fun request(h: *Heap) {
-    if (!swept(h) || h.used <= h.limit || pending(h)) { ret; }
+    if (!swept(h) || h.used <= h.floor || pending(h)) { ret; }
     var stamp: i64 = clock.now();
     if (stamp == 0) { stamp = -1; }
     atomic.store(?h.due, stamp);
 }
 
-# once a sweep is done, set the next collection's limit from what it found in
-# use, and give back the empty chunks past the room the program hands out
-# before that collection, counting the room kept in other chunks: what is
-# given back past it would only be asked for again. the caller holds the
-# heap's lock
+# once a sweep is done: after a full one, set how much may be promoted before
+# the next full one from what it found in use. then give back the empty chunks
+# past the room the program hands out before the next collection, counting the
+# room kept in other chunks: what is given back past it would only be asked for
+# again. the caller holds the heap's lock
 fun settle(h: *Heap) {
     if (!swept(h)) { ret; }
-    h.live  = h.found;
-    h.limit = h.live;
-    if (h.limit < h.floor) { h.limit = h.floor; }
-    for (h.empty != nil && h.kept + h.nempty * CHUNK > h.limit) {
+    if (h.minor) {
+        # every cell a minor sweep looks at that was handed out holds a young object
+        # or none, so what of them was not found wasted lived on, and is old now
+        if (h.handed > h.wasted) { h.promoted = h.promoted + h.handed - h.wasted; }
+    }
+    or {
+        h.live  = h.found;
+        h.limit = h.live;
+        if (h.limit < h.floor) { h.limit = h.floor; }
+    }
+    h.handed = 0;
+    h.wasted = 0;
+    for (h.empty != nil && h.kept + h.nempty * CHUNK > h.floor) {
         val c: *Chunk = h.empty;
         h.empty  = c.spare;
         h.nempty = h.nempty - 1;
@@ -418,6 +482,7 @@ fun reclaim(h: *Heap, c: *Chunk) u64 {
     var found: u64 = 0;
     c.free  = nil;
     c.nfree = 0;
+    c.given = 0;
     var i: u64 = c.carved::u64;
     for (i > 0) {
         i = i - 1;
@@ -439,8 +504,9 @@ fun reclaim(h: *Heap, c: *Chunk) u64 {
 # with the empty ones, for any class. the caller holds the heap's lock
 fun restore(h: *Heap, c: *Chunk, found: u64) {
     val size: u64 = SIZES[c.class]::u64;
-    h.busy  = h.busy - 1;
-    h.found = h.found + found;
+    h.busy   = h.busy - 1;
+    h.found  = h.found + found;
+    h.wasted = h.wasted + c.carved::u64 * size - found;
     if (c.nfree == c.carved) {
         if (c.prev == nil) { h.chunks[c.class] = c.next; }
         or                 { c.prev.next = c.next; }
@@ -453,9 +519,18 @@ fun restore(h: *Heap, c: *Chunk, found: u64) {
     or {
         val room: u64 = count_of(c.class) - c.carved::u64 + c.nfree::u64;
         if (room > 0) {
-            c.spare          = h.spare[c.class];
-            h.spare[c.class] = c;
-            h.kept           = h.kept + room * size;
+            # a fresh chunk stays at the head, the only place one can be, where the
+            # next minor collection finds it
+            val head: *Chunk = h.spare[c.class];
+            if (head != nil && head.given != 0) {
+                c.spare    = head.spare;
+                head.spare = c;
+            }
+            or {
+                c.spare          = head;
+                h.spare[c.class] = c;
+            }
+            h.kept = h.kept + room * size;
         }
     }
     settle(h);
@@ -466,9 +541,10 @@ fun restore(h: *Heap, c: *Chunk, found: u64) {
 # threads take cells meanwhile
 fun sweep_chunk(h: *Heap, class: u64) {
     val c: *Chunk = h.unswept[class];
-    h.unswept[class] = c.next;
-    h.left           = h.left - 1;
-    h.busy           = h.busy + 1;
+    if (h.minor) { h.unswept[class] = c.fresh; }
+    or           { h.unswept[class] = c.next; }
+    h.left = h.left - 1;
+    h.busy = h.busy + 1;
     mutex.unlock(?h.lock);
     val found: u64 = reclaim(h, c);
     mutex.lock(?h.lock);
@@ -490,9 +566,10 @@ fun sweep_bigs(h: *Heap) {
     end.next = nil;
     h.busy   = h.busy + 1;
     mutex.unlock(?h.lock);
-    var kept:  *Big = nil;
-    var last:  *Big = nil;
-    var found: u64  = 0;
+    var kept:   *Big = nil;
+    var last:   *Big = nil;
+    var found:  u64  = 0;
+    var wasted: u64  = 0;
     for (run != nil) {
         val b: *Big    = run;
         val o: *F.Head = (b::u64 + $size_of(Big))::*F.Head;
@@ -504,6 +581,7 @@ fun sweep_bigs(h: *Heap) {
             kept = b;
         }
         or {
+            wasted = wasted + b.size;
             h.finalize(h.ctx, o);
             mem.free[u64](h.a, b::*u64, words(b.size));
         }
@@ -513,8 +591,9 @@ fun sweep_bigs(h: *Heap) {
         last.next = h.bigs;
         h.bigs    = kept;
     }
-    h.busy  = h.busy - 1;
-    h.found = h.found + found;
+    h.busy   = h.busy - 1;
+    h.found  = h.found + found;
+    h.wasted = h.wasted + wasted;
     settle(h);
 }
 
@@ -544,7 +623,7 @@ fun charge(h: *Heap, bytes: u64) u32 {
         request(h);
         ret 0;
     }
-    if (h.used > h.limit) { ret HURRY; }
+    if (h.used > h.floor) { ret HURRY; }
     ret 1;
 }
 
@@ -566,34 +645,74 @@ pub fun finish(h: *Heap) {
     mutex.unlock(?h.lock);
 }
 
-# begin a collection: end the sweep under way and flip what a mark means, so
-# that nothing is marked. no thread may allocate until sweep
+# whether the next collection is to be full: once minor ones have promoted as
+# much as the last full one found in use
 # ---
-# h: the heap
-pub fun open(h: *Heap) {
+# h:   the heap
+# ret: 1 for a full collection, 0 for a minor one
+pub fun due_full(h: *Heap) bool {
+    ret h.promoted > h.limit;
+}
+
+# begin a collection: end the sweep under way. a full one also flips what a
+# mark means, so that nothing is marked, where in a minor one what is old stays
+# marked. no thread may allocate until sweep
+# ---
+# h:    the heap
+# full: 1 for a full collection
+pub fun open(h: *Heap, full: bool) {
     finish(h);
-    h.mark = h.mark ^ F.MARKED;
+    if (full) {
+        h.mark     = h.mark ^ F.MARKED;
+        h.promoted = 0;
+    }
 }
 
 # end the marking of a collection: what was not marked is to be swept, by the
-# threads that take cells, a chunk at a time. big objects are swept the same
-# way. every Local must be emptied first
+# threads that take cells, a chunk at a time. a full collection sweeps every
+# chunk and big object, and a minor one only those that are young or handed
+# out cells since the last collection. every Local must be emptied first
 # ---
-# h: the heap
-pub fun sweep(h: *Heap) {
+# h:    the heap
+# full: 1 for a full collection, as open was told
+pub fun sweep(h: *Heap, full: bool) {
     mutex.lock(?h.lock);
+    h.minor = !full;
     var i: u64 = 0;
     for (i < CLASSES) {
-        h.spare[i]   = nil;
-        h.unswept[i] = h.chunks[i];
-        i            = i + 1;
+        if (full) {
+            h.spare[i]   = nil;
+            h.unswept[i] = h.chunks[i];
+        }
+        or {
+            # a fresh chunk can only be at the head of its spare line, since cells are
+            # only taken from the head. it gives no more until it is swept
+            val head: *Chunk = h.spare[i];
+            if (head != nil && head.given != 0) { h.spare[i] = head.spare; }
+            h.unswept[i] = h.fresh[i];
+        }
+        h.fresh[i] = nil;
+        i          = i + 1;
     }
-    h.left  = h.count;
-    h.loose = h.bigs;
-    h.bigs  = nil;
-    h.found = 0;
-    h.kept  = 0;
-    h.used  = 0;
+    if (full) { h.left = h.count; }
+    or        { h.left = h.nfresh; }
+    h.nfresh = 0;
+    # the young big objects are swept either way, and the old ones in a full collection
+    h.loose = h.young;
+    h.young = nil;
+    if (full) {
+        if (h.loose == nil) { h.loose = h.bigs; }
+        or {
+            var last: *Big = h.loose;
+            for (last.next != nil) { last = last.next; }
+            last.next = h.bigs;
+        }
+        h.bigs = nil;
+    }
+    h.found  = 0;
+    h.kept   = 0;
+    h.handed = h.used;
+    h.used   = 0;
     atomic.store(?h.due, 0);
     settle(h);
     mutex.unlock(?h.lock);
@@ -603,8 +722,8 @@ pub fun sweep(h: *Heap) {
 # ---
 # h: the heap to end
 pub fun dnit(h: *Heap) {
-    open(h);
-    sweep(h);
+    open(h, 1);
+    sweep(h, 1);
     finish(h);
     var i: u64 = 0;
     for (i < CLASSES) {

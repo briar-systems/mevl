@@ -15,6 +15,7 @@ use V: mevl.vm.value;
 use mevl.vm.value.Value;
 use std.memory;
 use std.sync.atomic;
+use std.types.bool.bool;
 
 # mark the object a value points at, when it points at one
 fun value(h: *Heap, v: Value) {
@@ -121,14 +122,17 @@ pub fun finalize(ctx: ptr, o: *F.Head) {
 }
 
 # run a collection: mark what the vm's roots reach, tell the host of the failed
-# tasks nothing reaches, and leave the rest to be swept as cells are taken. the
-# caller holds the vm's lock, and no worker is running a task
+# tasks nothing reaches, and leave the rest to be swept as cells are taken. a
+# minor one marks only what is young, from the roots and from the old objects
+# a young one was stored into. the caller holds the vm's lock, and no worker
+# is running a task
 # ---
-# vm: the vm whose heap is collected
-pub fun collect(vm: *Vm) {
+# vm:   the vm whose heap is collected
+# full: 1 to mark everything, 0 for a minor collection
+pub fun collect(vm: *Vm, full: bool) {
     val h:     *Heap = ?vm.heap;
     val begun: i64   = monotonic.now();
-    heap.open(h);
+    heap.open(h, full);
     var i: u64 = 0;
     for (i < vm.nworkers::u64) {
         var c: u64 = 0;
@@ -136,10 +140,11 @@ pub fun collect(vm: *Vm) {
             vm.workers[i].local.free[c] = nil;
             c                           = c + 1;
         }
-        # a full collection traces everything, so what was remembered is no news
-        heap.forget(?vm.workers[i].local);
+        # a worker away in a native still has its task, which the native may write into
+        if (vm.workers[i].task != nil) { heap.touch(?vm.workers[i].local, ?vm.workers[i].task.head); }
+        if (full)                      { heap.forget(?vm.workers[i].local); }
+        or                             { heap.recall(h, ?vm.workers[i].local); }
         sync.vacate(vm, ?vm.workers[i]);
-        # a worker away in a native still has its task
         heap.mark(h, vm.workers[i].task::ptr);
         i = i + 1;
     }
@@ -170,9 +175,11 @@ pub fun collect(vm: *Vm) {
     val traced:    i64 = monotonic.now();
     val requested: i64 = atomic.load(?h.due);
     fail.disclose(vm, 1);
-    heap.sweep(h);
-    val finished: i64 = monotonic.now();
-    h.runs = h.runs + 1;
+    heap.sweep(h, full);
+    val finished: i64         = monotonic.now();
+    var stops:    *heap.Stops = ?h.minors;
+    if (full) { stops = ?h.fulls; }
+    stops.runs = stops.runs + 1;
     if (requested > 0 && begun >= requested) {
         val wait: i64 = begun - requested;
         h.waited = h.waited + wait;
@@ -184,8 +191,8 @@ pub fun collect(vm: *Vm) {
         h.swept_ns  = h.swept_ns + finished - traced;
     }
     val took: i64 = finished - begun;
-    h.spent = h.spent + took;
-    if (took > h.worst) { h.worst = took; }
+    stops.spent = stops.spent + took;
+    if (took > stops.worst) { stops.worst = took; }
 }
 
 # free every object, at the vm's end

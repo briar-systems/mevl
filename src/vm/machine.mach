@@ -44,8 +44,7 @@ use std.types.view.View;
 # out:     where console output goes
 # err:     where problems go
 # ctx:     the host's own pointer, which out and err are given
-# floor:   how many bytes the vm hands out before a collection is due, at the
-#          least. 0 is 4 MB
+# floor:   how many bytes the vm hands out before a collection is due. 0 is 4 MB
 pub fun init(vm: *Vm, a: *A.Allocator, threads: u32, out: S.Output, err: S.Output, ctx: ptr, floor: u64) {
     # whatever the memory held before, a vm it once was included
     memory.raw_zero(vm::ptr, $size_of(Vm));
@@ -211,7 +210,7 @@ pub fun collect(vm: *Vm) {
     mutex.lock(?vm.lock);
     # busy while it runs, so that an err told of a lost failure cannot call in
     vm.busy = 1;
-    gc.collect(vm);
+    gc.collect(vm, 1);
     # the host asked for the memory back now, so the sweep is not left for later
     heap.finish(?vm.heap);
     vm.busy = 0;

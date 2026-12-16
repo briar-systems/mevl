@@ -66,9 +66,9 @@ pub def Output: S.Output;  # where text a program writes goes: the ctx of the op
 #          0 is no limit
 # find:    asked for each file a program loaded from source uses, after std.
 #          nil when the host supplies none
-# floor:   how many bytes the vm hands out before it first collects, and at
-#          the least between one collection and the next. 0 is 4 MB. a host
-#          with many small vms sets it low
+# floor:   how many bytes the vm hands out between one collection and the
+#          next, which are mostly minor. 0 is 4 MB. a host with many small vms
+#          sets it low
 pub rec Options {
     threads: u32;
     out:     Output;

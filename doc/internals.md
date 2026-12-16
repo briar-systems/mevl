@@ -72,28 +72,30 @@ The types must stay true at run time. Every way a wrong value could enter a type
 
 ## Heap
 
-Objects are cells in size-classed chunks, collected by a mark and sweep. A chunk's cells are handed out a batch at a time and the rest is left untouched, so a vm that allocates little pays for little. Marking stops the world, and only happens at a safepoint between instructions, never inside an allocation, so nothing is ever half built when the collector looks.
+Objects are cells in size-classed chunks, collected by a generational mark and sweep. A chunk's cells are handed out a batch at a time and the rest is left untouched, so a vm that allocates little pays for little. Marking stops the world, and only happens at a safepoint between instructions, never inside an allocation, so nothing is ever half built when the collector looks.
 
 Each worker thread allocates from its own free lists and takes whole chunks from the shared heap under its lock.
 
-Sweeping is lazy. The stop that ends marking only hands every chunk and big object to the sweep. A thread that needs cells of a class sweeps that class's unswept chunks until one has room, and every batch of cells a thread takes also pays for one chunk of the sweep, or eight once a collection would be due. A thread claims a chunk under the heap's lock and sweeps it without the lock. A chunk found empty is set aside for whichever class next needs a chunk, and those past the room worth keeping go back to the allocator once the sweep is done, so threads do not give chunks back and ask for new ones in turn. No collection starts until the sweep is done, and the sweep's count of what is live sets the next limit. What a mark means flips with each collection, so a sweep never writes the head of a live object, and a task setting a string's hash flag cannot race with it.
+Sweeping is lazy. The stop that ends marking only hands the chunks and big objects to the sweep. A thread that needs cells of a class sweeps that class's unswept chunks until one has room, and every batch of cells a thread takes also pays for one chunk of the sweep, or eight once a collection would be due. A thread claims a chunk under the heap's lock and sweeps it without the lock. A chunk found empty is set aside for whichever class next needs a chunk, and those past the room worth keeping go back to the allocator once the sweep is done, so threads do not give chunks back and ask for new ones in turn. No collection starts until the sweep is done. What a mark means flips with each collection, so a sweep never writes the head of a live object, and a task setting a string's hash flag cannot race with it.
 
 The heap timestamps the first allocation batch that requests a collection. The pause report separates that wait for workers to stop from tracing and sweeping. Explicit host collections without a pending request contribute no wait. The task gap includes scheduling delay. Stack tracing visits the live prefix, clears slots up to the highest register used since collection and retains the bounds of suspended frames for subsequent returns.
 
-An object is young from when it is made until a collection marks it, and old after. Every store of a value into an object that may be old goes through `heap.write`, or `heap.write_ptr` for a buffer or table pointer, before or after the store with no safepoint between. A young value stored into an old object marks the object `REMEMBERED` and adds it to the storing thread's own list, with no atomics: two threads setting the bit at once set the same bit, and the only other flag a running task writes is a string's `HASHED`, and nothing is stored into a string. Stores into an object made since the last safepoint need no barrier, since it is young. Registers and globals are roots and take none. A task is remembered whole for each turn it is given, for the stack and fields it writes, and when it parks on a channel or another task, that owner is remembered, since its line of waiters is the way to the task. Each collection forgets what was remembered. Minor collections (#57) will trace only the remembered objects and what is young.
+An object is young from when it is made until a collection marks it, and old after. Every store of a value into an object that may be old goes through `heap.write`, or `heap.write_ptr` for a buffer or table pointer, before or after the store with no safepoint between. A young value stored into an old object marks the object `REMEMBERED` and adds it to the storing thread's own list, with no atomics: two threads setting the bit at once set the same bit, and the only other flag a running task writes is a string's `HASHED`, and nothing is stored into a string. Stores into an object made since the last safepoint need no barrier, since it is young. Registers and globals are roots and take none. A task is remembered whole for each turn it is given, for the stack and fields it writes, and when it parks on a channel or another task, that owner is remembered, since its line of waiters is the way to the task. Each collection forgets what was remembered.
 
-One thread marks while the others wait, so a collection stops every task for as long as marking takes, and that grows with what is live. `bench/pauses` measures it. The program holds a chain of small records of a chosen size and makes garbage steadily, and the heap counts its collections and their time. Measured with a release build on a Ryzen 7 5800X3D, each case for a fixed time:
+Most collections are minor. One is due each time 4 MB (the heap's floor) is handed out. A minor collection does not flip what a mark means, so every old object stays marked and is never traced. It traces from the roots, from each remembered object and from the task each worker away in a native holds, and marks only what is young. It sweeps only the chunks that handed out cells since the last collection, and the big objects made since, since nothing else can hold a young object. A chunk that handed out cells is always at the head of its class's spare line, so a minor sweep can take it out of the way. What a minor sweep finds alive is promoted. Once the promoted bytes pass what the last full collection found live, the next collection is full: it flips the mark, traces everything and sweeps every chunk, so the heap stays within about twice what is live. A host's `collect` is always full. A failed task nothing reaches is told of at the first collection after it, or at the next full one once it is old.
 
-| Live | Tasks | Collections | Mean | Longest |
-|---|---|---|---|---|
-| 10 MB | 1 | 187 | 3.5 ms | 5.8 ms |
-| 100 MB | 1 | 35 | 35 ms | 38 ms |
-| 1 GB | 1 | 14 | 348 ms | 358 ms |
-| 10 MB | 16 | 778 | 3.4 ms | 5.4 ms |
-| 100 MB | 16 | 141 | 32 ms | 36 ms |
-| 1 GB | 16 | 56 | 318 ms | 361 ms |
+One thread marks while the others wait, so a collection stops every task for as long as marking takes. `bench/pauses` measures it. The program holds a chain of small records of a chosen size and makes garbage steadily, and the heap counts its minor and full collections and their time apart. Measured with a release build on a Ryzen 7 5800X3D, each case for a fixed time:
 
-That is about 0.33 ms for each MB live, nearly all of it marking, and the chain is the worst case for it: each record is a cache miss that waits on the last. A program that keeps more than a few MB live and must answer within a frame cannot yet afford a collection there. #44 is to shorten it.
+| Live | Tasks | Minor | Mean | Longest | Full | Mean |
+|---|---|---|---|---|---|---|
+| 10 MB | 1 | 555 | 0.001 ms | 0.010 ms | 0 | |
+| 100 MB | 1 | 1132 | 0.001 ms | 0.008 ms | 0 | |
+| 1 GB | 1 | 4519 | 0.001 ms | 0.008 ms | 0 | |
+| 10 MB | 16 | 5376 | 0.006 ms | 0.21 ms | 4 | 2.9 ms |
+| 100 MB | 16 | 8600 | 0.006 ms | 0.12 ms | 0 | |
+| 1 GB | 16 | 28145 | 0.006 ms | 0.17 ms | 0 | |
+
+A minor stop is a few microseconds whatever is live, since the garbage here dies young. Waiting for every worker to reach a safepoint now takes longer than the stop: 0.05 ms on average with one task and 0.25 ms with sixteen. A full collection still marks everything, about 0.33 ms for each MB live, and the chain is the worst case for it: each record is a cache miss that waits on the last. A program that promotes steadily pays that once for each time it promotes what is live. #54 is to mark full collections in short stops.
 
 ### Staying safe under races
 
