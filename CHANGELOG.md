@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.3] - 2026-12-16
+
+### Changed
+
+- Most collections are minor: they trace only what was made since the last one, from the roots and from the old objects a young one was stored into, and sweep only the chunks that handed out cells since. A minor collection stops the program for a few microseconds whatever is live, where every collection took 3.5 ms at 10 MB, 35 ms at 100 MB and 350 ms at 1 GB. A full collection runs once what lived through minor ones adds up to what the last full one found live, and still marks everything (#57).
+- The option `floor` is how many bytes a vm hands out between one collection and the next. `collect` is always full (#57).
+- Sweeping is lazy, a chunk at a time as threads take cells, so the stop that ends a collection no longer sweeps (#53).
+- Every store into a heap object goes through a store barrier, which costs a loop of nothing but stores up to 8% (#56).
+- A collection stops every worker sooner: a task stops at its next loop turn or call, and stopped workers wake each other once. The mean wait for sixteen tasks to stop is 0.044 ms, where it was 0.25 ms (#60).
+
 ## [0.3.2] - 2026-12-16
 
 ### Added
