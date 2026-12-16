@@ -8,6 +8,7 @@ use C: mevl.image.code;
 use F: mevl.image.format;
 use mevl.vm.fail;
 use mevl.vm.heap;
+use mevl.vm.heap.Local;
 use O: mevl.vm.object;
 use mevl.vm.ops;
 use S: mevl.vm.state;
@@ -63,7 +64,7 @@ pub fun run(w: *Worker, t: *Task) u8 {
     var ticks: i32 = SLICE;
     for {
         # a careful vm runs every instruction whole, to test that both ways agree
-        if (!vm.careful) { ticks = quickly(vm, t, ticks); }
+        if (!vm.careful) { ticks = quickly(vm, ?w.local, t, ticks); }
         if (ticks != 0) {
             var why: u8 = wide.step(w, t);
             ticks = ticks - 1;
@@ -81,8 +82,9 @@ pub fun run(w: *Worker, t: *Task) u8 {
 
 # run a task's instructions for as long as they go the plain way, and for at
 # most the ticks it has left. gives the ticks still left: when there are some,
-# the task stands at an instruction that this did not finish
-fun quickly(vm: *Vm, t: *Task, left: i32) i32 {
+# the task stands at an instruction that this did not finish. l is the
+# running thread's own part of the heap
+fun quickly(vm: *Vm, l: *Local, t: *Task, left: i32) i32 {
     # where the task stands is kept here while the loop runs, and given back after it
     val k:       *f64   = vm.image.nums;
     val stack:   *Value = t.stack;
@@ -144,7 +146,9 @@ fun quickly(vm: *Vm, t: *Task, left: i32) i32 {
             cnt;
         }
         or (op == C.CELLSET) {
-            (V.head(r[C.a(i)])::*O.Cell).value = r[C.b(i)];
+            val cell: *O.Cell = V.head(r[C.a(i)])::*O.Cell;
+            heap.write(l, ?cell.head, r[C.b(i)]);
+            cell.value = r[C.b(i)];
             cnt;
         }
         or (op == C.UPGET) {
@@ -152,7 +156,9 @@ fun quickly(vm: *Vm, t: *Task, left: i32) i32 {
             cnt;
         }
         or (op == C.UPSET) {
-            (V.head(O.cells(f.fn)[C.a(i)])::*O.Cell).value = r[C.b(i)];
+            val cell: *O.Cell = V.head(O.cells(f.fn)[C.a(i)])::*O.Cell;
+            heap.write(l, ?cell.head, r[C.b(i)]);
+            cell.value = r[C.b(i)];
             cnt;
         }
         or (op == C.ADD) {
@@ -374,7 +380,9 @@ fun quickly(vm: *Vm, t: *Task, left: i32) i32 {
         }
         or (op == C.SETF) {
             if (V.is_obj(r[C.a(i)])) {
-                O.fields(V.head(r[C.a(i)])::*O.Strict)[C.b(i)] = r[C.c(i)];
+                val s: *O.Strict = V.head(r[C.a(i)])::*O.Strict;
+                heap.write(l, ?s.head, r[C.c(i)]);
+                O.fields(s)[C.b(i)] = r[C.c(i)];
                 cnt;
             }
         }
@@ -392,10 +400,10 @@ fun quickly(vm: *Vm, t: *Task, left: i32) i32 {
         }
         or (op == C.SETK) {
             # a key that is new needs room made for it, which is not the plain way
-            if (V.is_obj(r[C.a(i)]) && O.rec_put(V.head(r[C.a(i)])::*O.Rec, vm.texts[C.b(i)], r[C.c(i)])) { cnt; }
+            if (V.is_obj(r[C.a(i)]) && O.rec_put(l, V.head(r[C.a(i)])::*O.Rec, vm.texts[C.b(i)], r[C.c(i)])) { cnt; }
         }
         or (op == C.SETV) {
-            if (V.is_obj(r[C.a(i)]) && r[C.b(i)] != V.NIL && O.rec_put(V.head(r[C.a(i)])::*O.Rec, r[C.b(i)], r[C.c(i)])) { cnt; }
+            if (V.is_obj(r[C.a(i)]) && r[C.b(i)] != V.NIL && O.rec_put(l, V.head(r[C.a(i)])::*O.Rec, r[C.b(i)], r[C.c(i)])) { cnt; }
         }
         or (op == C.CHECK) {
             if (r[C.a(i)] == V.NIL || ops.conforms(vm, r[C.a(i)], C.bx(i))) { cnt; }
@@ -419,6 +427,7 @@ fun quickly(vm: *Vm, t: *Task, left: i32) i32 {
                 val x:   f64      = num(r, C.b(i));
                 val at:  u64      = (x::i64 - 1)::u64;
                 if ((at + 1)::i64::f64 == x && at < arr.len && at < it.cap) {
+                    heap.write(l, ?arr.head, r[C.c(i)]);
                     O.values(it)[at] = r[C.c(i)];
                     cnt;
                 }

@@ -203,7 +203,7 @@ pub val EXPORT_TYPE:   u32 = 2;
 # the first word of every heap object, static ones in an image included
 # ---
 # kind:  what the object is: one of K_FREE to K_TABLE
-# flags: STATIC, MARKED and HASHED, each set or not
+# flags: STATIC, MARKED, HASHED, YOUNG and REMEMBERED, each set or not
 # spare: how many fields a strict record has. other objects do not use it
 # aux:   a text's hash, a strict record's type, an array's or channel's item type, a function's index
 pub rec Head {
@@ -229,6 +229,9 @@ pub val K_TABLE:  u8 = 10;  # the entries behind a plain record
 pub val STATIC: u8 = 1;  # in Head.flags, part of an image: never marked, never freed
 pub val MARKED: u8 = 2;  # in Head.flags, found reachable by the collection under way
 pub val HASHED: u8 = 4;  # in Head.flags, a text whose hash is in aux
+
+pub val YOUNG:      u8 = 8;   # in Head.flags, made since the last collection. never in an image
+pub val REMEMBERED: u8 = 16;  # in Head.flags, an old object a young one was stored into since the last collection. never in an image
 
 # text. its bytes follow, then one zero byte
 # ---

@@ -9,6 +9,8 @@ use mevl.core.list;
 use mevl.core.list.List;
 use mevl.core.mem;
 use F: mevl.image.format;
+use V: mevl.vm.value;
+use mevl.vm.value.Value;
 use std.memory;
 use std.sync.atomic;
 use std.sync.mutex;
@@ -147,13 +149,16 @@ pub rec Heap {
     worst:        i64;
 }
 
-# one thread's own free cells, so that allocating takes no lock
+# one thread's own part of the heap, so that allocating and storing take no lock
 # ---
-# heap: the heap the cells are of
-# free: for each class, the cells this thread hands out next, linked by next
+# heap:       the heap the cells are of
+# free:       for each class, the cells this thread hands out next, linked by next
+# remembered: the old objects this thread stored a young object into since
+#             the last collection, each REMEMBERED
 pub rec Local {
-    heap: *Heap;
-    free: [16]*Free;
+    heap:       *Heap;
+    free:       [16]*Free;
+    remembered: List[*F.Head];
 }
 
 pub def Finalizer: fun(ptr, *F.Head);  # a function called for each object a sweep frees, with the ctx the sweep was given
@@ -252,7 +257,7 @@ fun big(h: *Heap, kind: u8, size: u64) *F.Head {
     assist(h, owed);
     val p: *F.Head = (b::u64 + $size_of(Big))::*F.Head;
     p.kind  = kind;
-    p.flags = h.mark;
+    p.flags = F.YOUNG;
     ret p;
 }
 
@@ -275,29 +280,102 @@ pub fun alloc(l: *Local, kind: u8, size: u64) *F.Head {
     memory.raw_zero(f::ptr, SIZES[class]::u64);
     val p: *F.Head = f::*F.Head;
     p.kind  = kind;
-    p.flags = l.heap.mark;
+    p.flags = F.YOUNG;
     ret p;
 }
 
-# whether the collection under way, or the last one, marked an object
+# set up a thread's own part of a heap
+# ---
+# l: the thread's part, in memory that is all zero
+# h: the heap
+pub fun join(l: *Local, h: *Heap) {
+    l.heap       = h;
+    l.remembered = list.init[*F.Head](h.a);
+}
+
+# let go of what a thread's own part of a heap holds
+# ---
+# l: the thread's part
+pub fun part(l: *Local) {
+    list.dnit[*F.Head](?l.remembered);
+}
+
+# whether the collection under way, or the last one, marked an object. one
+# made since the last collection is not marked
 # ---
 # h:   the heap the object is of
 # o:   the object, not a static one
 # ret: true when it was found reachable
 #[inline("always")]
 pub fun marked(h: *Heap, o: *F.Head) bool {
-    ret (o.flags & F.MARKED) == h.mark;
+    ret (o.flags & (F.MARKED | F.YOUNG)) == h.mark;
 }
 
-# note that an object can be reached. it is traced later, from the mark list
+# note that an object can be reached. it is traced later, from the mark list.
+# marking makes it old
 # ---
 # h: the heap the object is of
 # p: the object. nil, a static object and one marked already are left alone
 pub fun mark(h: *Heap, p: ptr) {
     val o: *F.Head = p::*F.Head;
     if (o == nil || (o.flags & F.STATIC) != 0 || marked(h, o)) { ret; }
-    o.flags = o.flags ^ F.MARKED;
+    o.flags = (o.flags & ~(F.MARKED | F.YOUNG)) | h.mark;
     list.push[*F.Head](?h.marks, o);
+}
+
+# note an old object as one a young one may now be reached from
+fun remember(l: *Local, o: *F.Head) {
+    o.flags = o.flags | F.REMEMBERED;
+    list.push[*F.Head](?l.remembered, o);
+}
+
+# the barrier for every store of a value into an object that may be old: a
+# young value stored into an old object is remembered. call it with the store,
+# before or after it, with no safepoint between
+# ---
+# l: the storing thread's own part of the heap
+# o: the object stored into. for an array, a record or a channel the object
+#    itself, never the buffer behind it
+# v: the value stored
+#[inline("always")]
+pub fun write(l: *Local, o: *F.Head, v: Value) {
+    if (!V.is_obj(v) || (o.flags & (F.YOUNG | F.REMEMBERED | F.STATIC)) != 0) { ret; }
+    if ((V.head(v).flags & F.YOUNG) != 0)                                     { remember(l, o); }
+}
+
+# the barrier for a store of a pointer to an object into one that may be old,
+# as write is for a value
+# ---
+# l: the storing thread's own part of the heap
+# o: the object stored into
+# p: the object whose pointer is stored, or nil
+#[inline("always")]
+pub fun write_ptr(l: *Local, o: *F.Head, p: ptr) {
+    if (p == nil || (o.flags & (F.YOUNG | F.REMEMBERED | F.STATIC)) != 0) { ret; }
+    if (((p::*F.Head).flags & F.YOUNG) != 0)                              { remember(l, o); }
+}
+
+# note an object as one whose every field may now point at a young object,
+# whatever was stored: a task that is given a turn, or whose line changed
+# ---
+# l: the thread's own part of the heap
+# o: the object
+pub fun touch(l: *Local, o: *F.Head) {
+    if ((o.flags & (F.YOUNG | F.REMEMBERED | F.STATIC)) != 0) { ret; }
+    remember(l, o);
+}
+
+# forget what a thread remembered. every collection does, in its stop
+# ---
+# l: the thread's own part of the heap
+pub fun forget(l: *Local) {
+    var i: u64 = 0;
+    for (i < l.remembered.len) {
+        val o: *F.Head = l.remembered.items[i];
+        o.flags = o.flags & ~F.REMEMBERED;
+        i       = i + 1;
+    }
+    l.remembered.len = 0;
 }
 
 # whether the sweep under way is done

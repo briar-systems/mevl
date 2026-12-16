@@ -299,9 +299,11 @@ pub fun array_push(l: *Local, a: *Array, v: Value) {
     if (n >= it.cap) {
         val more: *Items = items_new(l, n * 2 + 4);
         memory.raw_copy(values(more)::ptr, values(it)::ptr, it.cap * 8);
+        heap.write_ptr(l, ?a.head, more::ptr);
         a.items = more;
         it      = more;
     }
+    heap.write(l, ?a.head, v);
     values(it)[n] = v;
     a.len         = n + 1;
 }
@@ -430,25 +432,27 @@ fun add(t: *Table, key: Value, v: Value) {
 
 # give a key that is there already a new value. gives 0 when it is not there
 # ---
+# l:   the calling thread's own part of the heap
 # r:   the record
 # key: the key
 # v:   its new value
 # ret: 1 when the key was there, 0 when it was not and nothing changed
-pub fun rec_put(r: *Rec, key: Value, v: Value) bool {
+pub fun rec_put(l: *Local, r: *Rec, key: Value, v: Value) bool {
     val e: *Entry = find(r.table, key);
     if (e == nil) { ret 0; }
+    heap.write(l, ?r.head, v);
     e.value = v;
     ret 1;
 }
 
 # set a key. nil takes the key out, which leaves its place in the order behind
 # ---
-# l:   the calling thread's own free cells, for a bigger table
+# l:   the calling thread's own part of the heap, for a bigger table
 # r:   the record
 # key: the key
 # v:   its value, or nil to take the key out
 pub fun rec_set(l: *Local, r: *Rec, key: Value, v: Value) {
-    if (rec_put(r, key, v) || v == V.NIL) { ret; }
+    if (rec_put(l, r, key, v) || v == V.NIL) { ret; }
     var e:    *Entry = nil;
     var free: i64    = 0;
     for (!atomic.cas(?r.guard, ?free, 1)) {
@@ -456,6 +460,8 @@ pub fun rec_set(l: *Local, r: *Rec, key: Value, v: Value) {
         atomic.spin_hint();
     }
     var t: *Table = r.table;
+    heap.write(l, ?r.head, key);
+    heap.write(l, ?r.head, v);
     e = find(t, key);
     if (e != nil) { e.value = v; }
     or {
@@ -474,6 +480,7 @@ pub fun rec_set(l: *Local, r: *Rec, key: Value, v: Value) {
                 if (old[i].value != V.NIL) { add(more, old[i].key, old[i].value); }
                 i = i + 1;
             }
+            heap.write_ptr(l, ?r.head, more::ptr);
             r.table = more;
             t       = more;
         }

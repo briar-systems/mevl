@@ -136,6 +136,8 @@ pub fun collect(vm: *Vm) {
             vm.workers[i].local.free[c] = nil;
             c                           = c + 1;
         }
+        # a full collection traces everything, so what was remembered is no news
+        heap.forget(?vm.workers[i].local);
         sync.vacate(vm, ?vm.workers[i]);
         # a worker away in a native still has its task
         heap.mark(h, vm.workers[i].task::ptr);

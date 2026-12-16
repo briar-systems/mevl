@@ -102,6 +102,9 @@ fun work(w: *Worker, host: bool) {
         vm.running = vm.running + 1;
         w.task     = t;
         mutex.unlock(?vm.lock);
+        # what the task stores in its own registers and fields takes no barrier, so it is
+        # remembered whole for the turn it has
+        heap.touch(?w.local, ?t.head);
         # a worker that takes one short task after another never reaches the end of a slice
         w.picks = w.picks + 1;
         if (w.picks % PICKS == 0) { sync.due(vm); }
@@ -234,4 +237,6 @@ pub fun enter(w: *Worker) {
     vm.away    = vm.away - 1;
     vm.running = vm.running + 1;
     mutex.unlock(?vm.lock);
+    # a collection while it was away forgot its task, whose turn goes on
+    if (w.task != nil) { heap.touch(?w.local, ?w.task.head); }
 }

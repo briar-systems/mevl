@@ -72,9 +72,9 @@ pub fun init(vm: *Vm, a: *A.Allocator, threads: u32, out: S.Output, err: S.Outpu
     var i: u32 = 0;
     for (i < vm.nworkers) {
         val w: *Worker = ?vm.workers[i];
-        w.vm          = vm;
-        w.id          = i;
-        w.local.heap  = ?vm.heap;
+        w.vm = vm;
+        w.id = i;
+        heap.join(?w.local, ?vm.heap);
         w.call.vm     = vm;
         w.call.worker = w;
         w.scratch     = buf.init(vm.a);
@@ -104,6 +104,7 @@ pub fun dnit(vm: *Vm) {
     i = 0;
     for (i < vm.nworkers) {
         buf.dnit(?vm.workers[i].scratch);
+        heap.part(?vm.workers[i].local);
         i = i + 1;
     }
     if (vm.bound != nil) { mem.free[S.Bound](vm.a, vm.bound, vm.image.head.natives.count::u64 + 1); }
