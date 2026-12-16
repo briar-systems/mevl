@@ -33,6 +33,7 @@ val HURRY:   u32     = 8;        # how many steps of a sweep each batch takes on
 val SEEK:    u32     = 4;        # how many unswept chunks a thread short of cells sweeps before it takes a fresh one
 val BUDGET:  i64     = 1000000;  # nanoseconds a stop of a full collection marks for
 val PARTS:   u64     = 4;        # how many stops a full collection makes in the bytes of one floor
+val GIVE:    u32     = 4;        # how many chunks past the room worth keeping a thread gives back as it takes cells
 
 # a run of cells of one size. the cells follow it. it fills a cache line, so
 # its cells start on one whatever allocator it came from
@@ -131,6 +132,10 @@ pub rec Stops {
 # empty:        chunks a sweep found empty, of no class, to be made into any
 #               class's next chunk before a new one is asked for. linked by spare
 # nempty:       how many chunks empty holds
+# surplus:      empty chunks past the room worth keeping, given back to the
+#               allocator a few at a time as threads take cells, and taken
+#               again first if a class needs a chunk. linked by spare
+# nsurplus:     how many chunks surplus holds
 # finalize:     called for each object a sweep frees, with ctx
 # ctx:          what finalize is given
 # mark:         the value of an object's MARKED flag that means marked: it
@@ -177,6 +182,8 @@ pub rec Heap {
     kept:         u64;
     empty:        *Chunk;
     nempty:       u64;
+    surplus:      *Chunk;
+    nsurplus:     i64;
     finalize:     Finalizer;
     ctx:          ptr;
     mark:         u8;
@@ -250,6 +257,31 @@ fun count_of(class: u32) u64 {
     ret (CHUNK - $size_of(Chunk)) / SIZES[class]::u64;
 }
 
+# give the allocator back up to n chunks past the room worth keeping, or all
+# of them when n is 0. the heap's lock is not held: the allocator may be slow,
+# and a few at a time costs no thread a long wait
+fun give_back(h: *Heap, n: u32) {
+    if (atomic.load(?h.nsurplus) == 0) { ret; }
+    mutex.lock(?h.lock);
+    var first: *Chunk = h.surplus;
+    var last:  *Chunk = nil;
+    var taken: u32    = 0;
+    for (h.surplus != nil && (n == 0 || taken < n)) {
+        last      = h.surplus;
+        h.surplus = last.spare;
+        taken     = taken + 1;
+    }
+    if (last != nil) { last.spare = nil; }
+    or               { first = nil; }
+    atomic.store(?h.nsurplus, h.nsurplus - taken::i64);
+    mutex.unlock(?h.lock);
+    for (first != nil) {
+        val next: *Chunk = first.spare;
+        mem.free[Chunk](h.a, first, CHUNK / $size_of(Chunk));
+        first = next;
+    }
+}
+
 # take cells of one class for a thread: the ones a sweep freed in a chunk, or
 # a batch of that chunk's untouched ones
 fun refill(l: *Local, class: u64) *Free {
@@ -270,6 +302,11 @@ fun refill(l: *Local, class: u64) *Free {
         if (c != nil) {
             h.empty  = c.spare;
             h.nempty = h.nempty - 1;
+        }
+        or (h.surplus != nil) {
+            c         = h.surplus;
+            h.surplus = c.spare;
+            atomic.store(?h.nsurplus, h.nsurplus - 1);
         }
         or { c = mem.raw[Chunk](h.a, CHUNK / $size_of(Chunk)); }
         @c = Chunk{class: class::u32, next: h.chunks[class]};
@@ -307,6 +344,7 @@ fun refill(l: *Local, class: u64) *Free {
     val owed: u32 = charge(h, taken::u64 * size);
     mutex.unlock(?h.lock);
     assist(h, owed);
+    give_back(h, GIVE);
     ret first;
 }
 
@@ -545,10 +583,10 @@ fun request(h: *Heap) {
 }
 
 # once a sweep is done: after a full one, set how much may be promoted before
-# the next full one from what it found in use. then give back the empty chunks
-# past the room the program hands out before the next collection, counting the
-# room kept in other chunks: what is given back past it would only be asked for
-# again. the caller holds the heap's lock
+# the next full one from what it found in use. then set aside, to be given back,
+# the empty chunks past the room the program hands out before the next full
+# collection, counting the room kept in other chunks: what is given back short
+# of it would only be asked for again. the caller holds the heap's lock
 fun settle(h: *Heap) {
     if (!swept(h)) { ret; }
     if (h.minor) {
@@ -563,11 +601,13 @@ fun settle(h: *Heap) {
     }
     h.handed = 0;
     h.wasted = 0;
-    for (h.empty != nil && h.kept + h.nempty * CHUNK > h.floor) {
+    for (h.empty != nil && h.kept + h.nempty * CHUNK > h.limit + h.floor) {
         val c: *Chunk = h.empty;
-        h.empty  = c.spare;
-        h.nempty = h.nempty - 1;
-        mem.free[Chunk](h.a, c, CHUNK / $size_of(Chunk));
+        h.empty   = c.spare;
+        h.nempty  = h.nempty - 1;
+        c.spare   = h.surplus;
+        h.surplus = c;
+        atomic.store(?h.nsurplus, h.nsurplus + 1);
     }
     request(h);
 }
@@ -752,6 +792,15 @@ pub fun due_full(h: *Heap) bool {
     ret h.promoted > h.limit;
 }
 
+# give back to the allocator now every chunk past the room worth keeping, which
+# threads would otherwise give back a few at a time as they take cells. no
+# thread may be allocating
+# ---
+# h: the heap
+pub fun trim(h: *Heap) {
+    give_back(h, 0);
+}
+
 # begin a collection: end the sweep under way. a full one also flips what a
 # mark means, so that nothing is marked, where in a minor one what is old stays
 # marked. no thread may allocate until sweep
@@ -823,6 +872,7 @@ pub fun dnit(h: *Heap) {
     open(h, 1);
     sweep(h, 1);
     finish(h);
+    trim(h);
     var i: u64 = 0;
     for (i < CLASSES) {
         for (h.chunks[i] != nil) {
