@@ -20,7 +20,7 @@ Add mevl to a project as a dependency, and the module is there:
 ```toml
 [dep.mevl]
 git = "https://github.com/briar-systems/mevl"
-version = "^0.3.3"
+version = "^0.3.4"
 ```
 
 ## The vm
