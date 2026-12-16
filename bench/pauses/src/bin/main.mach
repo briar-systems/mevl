@@ -4,7 +4,7 @@
 use A: std.allocator;
 use mevl.vm;
 use mevl.vm.heap.Stops;
-use std.allocator.heap;
+use std.allocator.page;
 use std.print;
 use std.runtime;
 use std.system.os;
@@ -83,13 +83,11 @@ fun measure(a: *A.Allocator, threads: u32, mb: u64, seconds: f64) u1 {
 
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
-    var src: heap.Source;
-    var h:   heap.Heap;
-    var a:   A.Allocator;
-    heap.native_source(?src);
-    val begun: err[A.Error] = heap.init(?h, ?src, 0);
-    val made:  err[A.Error] = heap.allocator(?a, ?h);
-    if (sel begun.err || sel made.err) { ret 70; }
+    # pages, so that what is measured is the vm and not a general allocator's
+    # lookups of the blocks it keeps
+    var a:    A.Allocator;
+    val made: err[A.Error] = page.make(?a);
+    if (sel made.err) { ret 70; }
     var threads: u32 = 1;
     for {
         if (!measure(?a, threads, 10, 5.0))    { ret 1; }

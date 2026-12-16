@@ -211,8 +211,10 @@ pub fun collect(vm: *Vm) {
     # busy while it runs, so that an err told of a lost failure cannot call in
     vm.busy = 1;
     gc.collect(vm, 1, 1);
-    # the host asked for the memory back now, so the sweep is not left for later
+    # the host asked for the memory back now, so the sweep is not left for later,
+    # and what it found past the room worth keeping goes back to the allocator
     heap.finish(?vm.heap);
+    heap.trim(?vm.heap);
     vm.busy = 0;
     mutex.unlock(?vm.lock);
 }
