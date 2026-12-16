@@ -210,10 +210,12 @@ pub fun send(vm: *Vm, l: *Local, c: *Chan, v: Value) bool {
             O.values(more)[i] = O.values(it)[(c.first + i) % it.cap];
             i                 = i + 1;
         }
+        heap.write_ptr(l, ?c.head, more::ptr);
         c.items = more;
         c.first = 0;
         it      = more;
     }
+    heap.write(l, ?c.head, v);
     O.values(it)[(c.first + c.count) % it.cap] = v;
     c.count                                    = c.count + 1;
     val waiter: *Task = line_pop(?c.waiters);
@@ -224,12 +226,13 @@ pub fun send(vm: *Vm, l: *Local, c: *Chan, v: Value) bool {
 
 # take the oldest value of a channel, or nil once it is done and empty
 # ---
+# l:   the taking thread's own part of the heap
 # t:   the task that takes, which waits on the channel while it is empty and not done
 # c:   the channel
 # out: where the value goes. it is left alone when the task has to wait
 # ret: 0 when out was set. BLOCKED when the task now waits, and then it runs
 #      this again later. YIELD when it was asked to stop and so does not wait
-pub fun receive(t: *Task, c: *Chan, out: *Value) u8 {
+pub fun receive(l: *Local, t: *Task, c: *Chan, out: *Value) u8 {
     take(?c.guard);
     if (c.count > 0) {
         val it: *O.Items = c.items;
@@ -244,6 +247,8 @@ pub fun receive(t: *Task, c: *Chan, out: *Value) u8 {
         give(?c.guard);
         ret 0;
     }
+    # the channel is the only way to the task now, so a collection traces it
+    heap.touch(l, ?c.head);
     val st: u8 = park(t, ?c.waiters, S.W_CHAN, V.obj(c::ptr));
     give(?c.guard);
     ret st;
@@ -264,14 +269,19 @@ pub fun close(vm: *Vm, c: *Chan) {
 
 # wait for another task to end, unless it has ended already
 # ---
+# l:     the waiting thread's own part of the heap
 # t:     the task that waits
 # other: the task waited for
 # ret:   0 when other has ended. BLOCKED when t now waits for it, and then it
 #        runs this again later. YIELD when t was asked to stop and so does not wait
-pub fun join(t: *Task, other: *Task) u8 {
+pub fun join(l: *Local, t: *Task, other: *Task) u8 {
     take(?other.guard);
     var st: u8 = 0;
-    if (other.state < S.ENDED) { st = park(t, ?other.waiters, S.W_TASK, V.obj(other::ptr)); }
+    if (other.state < S.ENDED) {
+        # the task waited for is the only way to the waiting one now, so a collection traces it
+        heap.touch(l, ?other.head);
+        st = park(t, ?other.waiters, S.W_TASK, V.obj(other::ptr));
+    }
     give(?other.guard);
     ret st;
 }
@@ -505,6 +515,8 @@ pub fun again(w: *Worker, t: *Task, made: *F.Fn, args: *Value, count: u32) {
 fun start(w: *Worker, t: *Task, made: *F.Fn, args: *Value, count: u32) {
     val vm: *Vm      = w.vm;
     val f:  *S.Proto = ?vm.protos[made.head.aux];
+    # its registers take the args with no barrier, and a collection may come before its first turn
+    heap.touch(?w.local, ?t.head);
     t.touched = f.nregs + 1;
     t.nstack  = t.touched;
     if (t.nstack < S.STACK) { t.nstack = S.STACK; }

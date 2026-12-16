@@ -1,0 +1,86 @@
+# the collector from inside the vm: what a host using the api cannot see
+use mevl.core.view;
+use F: mevl.image.format;
+use mevl.vm;
+use mh: mevl.vm.heap;
+use V:  mevl.vm.value;
+use A:  std.allocator;
+use std.allocator.heap;
+use std.types.error.err;
+use std.types.view.View;
+
+#[testing]
+fun quiet(ctx: ptr, text: View) {}
+
+# a test's memory
+# ---
+# source: where the heap takes its pages
+# heap:   the heap
+# a:      the allocator over it
+#[testing]
+rec Memory {
+    source: heap.Source;
+    heap:   heap.Heap;
+    a:      A.Allocator;
+}
+
+# set a test's memory up, and give its allocator
+#[testing]
+fun memory(m: *Memory) *A.Allocator {
+    heap.native_source(?m.source);
+    val begun: err[A.Error] = heap.init(?m.heap, ?m.source, 0);
+    val made:  err[A.Error] = heap.allocator(?m.a, ?m.heap);
+    ret ?m.a;
+}
+
+# the flags of the object a value is
+#[testing]
+fun flags(v: vm.Value) u8 {
+    ret V.head(v.bits).flags;
+}
+
+test heap__barrier {
+    var m:      Memory;
+    val a:      *A.Allocator = memory(?m);
+    var script: vm.Vm;
+    vm.init(?script, a, vm.Options{threads: 1, out: quiet, err: quiet});
+    # an array takes the item type any, which a program brings
+    if (!vm.load_text(?script, "main", view.of("fun one() num do\n    ret 1\nend\n"))) { ret 10; }
+    val l: *mh.Local = ?script.workers[0].local;
+
+    # what lives through a collection is old
+    val old: vm.Value = vm.record(?script);
+    vm.hold(?script, old);
+    vm.put(?script, old, "n", vm.num(0.0));
+    if ((flags(old) & F.YOUNG) == 0) { ret 1; }
+    vm.collect(?script);
+    if ((flags(old) & F.YOUNG) != 0) { ret 2; }
+
+    # a number stored under a key the old record has is no object, and nothing is remembered
+    vm.put(?script, old, "n", vm.num(1.0));
+    if ((flags(old) & F.REMEMBERED) != 0 || l.remembered.len != 0) { ret 3; }
+
+    # young records stored into it, and the young keys they are under, remember it once
+    val young: vm.Value = vm.record(?script);
+    if ((flags(young) & F.YOUNG) == 0) { ret 4; }
+    vm.put(?script, old, "a", young);
+    vm.put(?script, old, "b", vm.record(?script));
+    if ((flags(old) & F.REMEMBERED) == 0 || l.remembered.len != 1) { ret 5; }
+
+    # a collection forgets it, and what was stored lives on
+    vm.collect(?script);
+    if ((flags(old) & F.REMEMBERED) != 0 || l.remembered.len != 0)                          { ret 6; }
+    if (!vm.is_record(vm.at(?script, old, "a")) || !vm.is_record(vm.at(?script, old, "b"))) { ret 7; }
+
+    # an old value stored under a key it has is no news
+    vm.put(?script, old, "a", vm.at(?script, old, "b"));
+    if ((flags(old) & F.REMEMBERED) != 0 || l.remembered.len != 0) { ret 8; }
+
+    # an old array that a young text is pushed to is remembered
+    val list: vm.Value = vm.array(?script);
+    vm.hold(?script, list);
+    vm.collect(?script);
+    vm.push(?script, list, vm.str(?script, view.of("young")));
+    if ((flags(list) & F.REMEMBERED) == 0 || l.remembered.len != 1) { ret 9; }
+    vm.dnit(?script);
+}

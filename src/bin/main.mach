@@ -1,6 +1,7 @@
 # the mevl command, which hands its arguments to mevl.tool.cli
 use mevl.test.corpus;
 use mevl.test.front;
+use mevl.test.heap;
 use mevl.test.host;
 use mevl.test.lsp;
 use mevl.test.tool;
