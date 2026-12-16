@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.4] - 2026-12-16
+
+### Changed
+
+- A full collection marks in stops of about 1 ms each, with the tasks running between, where it stopped the program 31 ms at 100 MB live and 305 ms at 1 GB. While it marks, new objects are made marked, a store over a value logs the value it overwrites, and a task is scanned once before it next runs. A host's `collect` still finishes in one stop (#54).
+
+### Fixed
+
+- After a full collection that found a lot of garbage, one thread gave every empty chunk back to the allocator at once while every task waited, up to 300 ms at 1.5 GB live. A heap now keeps the room it hands out before the next full collection, and gives the rest back four chunks at a time as threads take cells. A host's `collect` gives it all back at once (#65).
+
 ## [0.3.3] - 2026-12-16
 
 ### Changed
