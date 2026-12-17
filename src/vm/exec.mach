@@ -433,7 +433,7 @@ fun quickly(vm: *Vm, l: *Local, t: *Task, left: i32) i32 {
                 val x:   f64      = num(r, C.b(i));
                 val at:  u64      = (x::i64 - 1)::u64;
                 if ((at + 1)::i64::f64 == x && at < arr.len && at < it.cap) {
-                    heap.store(l, ?arr.head, ?O.values(it)[at], r[C.c(i)]);
+                    O.item_store(l, arr, it, ?O.values(it)[at], r[C.c(i)]);
                     cnt;
                 }
             }

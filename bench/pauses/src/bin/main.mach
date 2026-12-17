@@ -44,12 +44,20 @@ fun report(kind: str, now: *Stops, before: *Stops) {
         (now.spent - before.spent)::f64 / (runs::f64 * 1000000.0), now.worst::f64 / 1000000.0);
 }
 
-# measure one heap size on one thread count, and print a row
-fun measure(a: *A.Allocator, threads: u32, mb: u64, seconds: f64) u1 {
+# measure one heap size on one thread count, and print a row. a sparse run has
+# one task store into a few places of an old array of a million slots instead
+# of into a ring of its own
+fun measure(a: *A.Allocator, threads: u32, mb: u64, seconds: f64, sparse: u1) u1 {
     var script: vm.Vm;
     if (!ready(?script, a, threads, mb)) { ret 0; }
     var tasks: f64 = 1.0;
     if (threads == 0) { tasks = os.cpu_count()::f64; }
+    var churn: str = "churn_on";
+    if (sparse) {
+        churn = "sparse";
+        if (!vm.call(?script, vm.get(?script, "pauses", "spread"), nil, 1000000.0)) { ret 0; }
+        vm.collect(?script);
+    }
     # only the collections while the tasks make garbage count
     val minors: Stops = script.heap.minors;
     val fulls:  Stops = script.heap.fulls;
@@ -60,12 +68,13 @@ fun measure(a: *A.Allocator, threads: u32, mb: u64, seconds: f64) u1 {
     script.heap.fulls.worst  = 0;
     script.heap.longest_wait = 0;
     var gap: vm.Value = vm.NIL;
-    if (!vm.call(?script, vm.get(?script, "pauses", "churn_on"), ?gap, tasks, seconds)) {
+    if (!vm.call(?script, vm.get(?script, "pauses", churn), ?gap, tasks, seconds)) {
         print.printlnf("{}", vm.failure(?script).data);
         ret 0;
     }
     val count: u64 = script.heap.minors.runs - minors.runs + script.heap.fulls.runs - fulls.runs;
-    print.printlnf("{} MB live, {} tasks, {} collections", script.heap.live / MB, tasks, count);
+    if (sparse) { print.printlnf("{} MB live, a million slots stored into sparsely, {} collections", script.heap.live / MB, count); }
+    or          { print.printlnf("{} MB live, {} tasks, {} collections", script.heap.live / MB, tasks, count); }
     if (count > 0) {
         val scale: f64 = count::f64 * 1000000.0;
         print.printlnf("  mean ms   wait {}   mark {}   sweep {}",
@@ -90,11 +99,12 @@ fun main(argc: i64, argv: **u8) i64 {
     if (sel made.err) { ret 70; }
     var threads: u32 = 1;
     for {
-        if (!measure(?a, threads, 10, 5.0))    { ret 1; }
-        if (!measure(?a, threads, 100, 10.0))  { ret 1; }
-        if (!measure(?a, threads, 1024, 40.0)) { ret 1; }
-        if (threads == 0)                      { brk; }
+        if (!measure(?a, threads, 10, 5.0, 0))    { ret 1; }
+        if (!measure(?a, threads, 100, 10.0, 0))  { ret 1; }
+        if (!measure(?a, threads, 1024, 40.0, 0)) { ret 1; }
+        if (threads == 0)                         { brk; }
         threads = 0;
     }
+    if (!measure(?a, 1, 10, 5.0, 1)) { ret 1; }
     ret 0;
 }

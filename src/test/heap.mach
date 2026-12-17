@@ -179,6 +179,6 @@ fun slowly(a: *A.Allocator, path: string.str, want: string.str) bool {
 test heap__incremental {
     var m: Memory;
     val a: *A.Allocator = memory(?m);
-    if (!slowly(a, "test/corpus/generations.mevl", "7050\n125250\n[1, \"1\"]\n[300, \"300\"]\nvalue 100\n20100\n440\n")) { ret 1; }
-    if (!slowly(a, "test/corpus/moving.mevl", "2001000\n0\n500500\n500500\n1999000\n2001000\n2001000\n"))                { ret 2; }
+    if (!slowly(a, "test/corpus/generations.mevl", "7050\n125250\n[1, \"1\"]\n[300, \"300\"]\n8488\nvalue 100\n20100\n440\n")) { ret 1; }
+    if (!slowly(a, "test/corpus/moving.mevl", "2001000\n0\n500500\n500500\n1999000\n2001000\n2001000\n"))                      { ret 2; }
 }

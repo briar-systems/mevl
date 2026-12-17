@@ -47,6 +47,42 @@ fun churn(seconds: num) num do
     ret longest
 end
 
+# an old array, a few of whose places are given young values between two
+# minor collections
+var wide: [][]num = []
+
+# give wide count more places
+fun spread(count: num) do
+    for i in 1..count do
+        wide.push(nil)
+    end
+end
+
+# make garbage for some seconds as churn does, but store one array in 250 into
+# a place of wide, far from the last, and give back the longest gap
+fun sparse(tasks: num, seconds: num) num do
+    var longest: num   = 0
+    var last:    num   = time.clock()
+    var until:   num   = last + seconds
+    var junk:    []num = []
+    var turn:    num   = 0
+    var place:   num   = 1
+    for last < until do
+        junk = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        turn = turn + 1
+        if turn % 250 == 0 do
+            wide[place] = junk
+            place       = (place + 7919) % wide.len + 1
+        end
+        var at: num = time.clock()
+        if at - last > longest do
+            longest = at - last
+        end
+        last = at
+    end
+    ret longest
+end
+
 # churn on a number of tasks at once, and give back the longest gap any saw
 fun churn_on(tasks: num, seconds: num) num do
     var running: []task = []

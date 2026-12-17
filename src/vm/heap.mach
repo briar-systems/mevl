@@ -450,6 +450,22 @@ pub fun store(l: *Local, o: *F.Head, slot: *Value, v: Value) {
     @slot = v;
 }
 
+# store a value over another in a place of a big array's or record's run, as
+# store does, with the card the place is in dirtied when the value is young
+# and the object old, so that a minor collection traces only the dirty cards
+# ---
+# l:    the storing thread's own part of the heap
+# o:    the array or record, never the run behind it
+# slot: where in the run the value goes
+# v:    the value stored
+# card: the card of slot in the run, or nil when the run has no cards
+#[inline("always")]
+pub fun store_card(l: *Local, o: *F.Head, slot: *Value, v: Value, card: *u8) {
+    if (l.marking) { drop(l, @slot); }
+    write_card(l, o, v, card);
+    @slot = v;
+}
+
 # the barrier for a value taken out of an object, or overwritten with no store:
 # while a full collection marks, it is logged, so whatever could be reached when
 # the marking began is marked
@@ -473,6 +489,24 @@ pub fun drop(l: *Local, v: Value) {
 pub fun write(l: *Local, o: *F.Head, v: Value) {
     if (!V.is_obj(v) || (o.flags & (F.YOUNG | F.REMEMBERED | F.STATIC)) != 0) { ret; }
     if ((V.head(v).flags & F.YOUNG) != 0)                                     { remember(l, o); }
+}
+
+# the barrier for a store of a value into a place of a big array's or record's
+# run that held none, as write is, with the place's card dirtied
+# ---
+# l:    the storing thread's own part of the heap
+# o:    the array or record, never the run behind it
+# v:    the value stored
+# card: the card of the place in the run, or nil when the run has no cards
+#[inline("always")]
+pub fun write_card(l: *Local, o: *F.Head, v: Value, card: *u8) {
+    if (card == nil) {
+        write(l, o, v);
+        ret;
+    }
+    if (!V.is_obj(v) || (o.flags & (F.YOUNG | F.STATIC)) != 0 || (V.head(v).flags & F.YOUNG) == 0) { ret; }
+    @card = 1;
+    if ((o.flags & F.REMEMBERED) == 0) { remember(l, o); }
 }
 
 # the barrier for a store of a pointer to an object into one that may be old,
@@ -540,20 +574,6 @@ pub fun drain(h: *Heap, l: *Local) {
         i = i + 1;
     }
     l.dropped.len = 0;
-}
-
-# have a minor collection trace what a thread remembered, and forget it. the
-# objects are old, so marking them would not trace them
-# ---
-# h: the heap
-# l: the thread's own part of it
-pub fun recall(h: *Heap, l: *Local) {
-    var i: u64 = 0;
-    for (i < l.remembered.len) {
-        list.push[*F.Head](?h.marks, l.remembered.items[i]);
-        i = i + 1;
-    }
-    forget(l);
 }
 
 # forget what a thread remembered, which a full collection does, as it traces everything
