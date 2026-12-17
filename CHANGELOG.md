@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-17
+
+### Added
+
+- A host can check that a program would load without running any of it. `vm.check_source` and `vm.check_text` compile it as `load_source` and `load_text` do, join its natives to the vm's, natives taken away with `forbid` included, and let it go, so the vm can still load. When it would not load, `failure` says why in the words the load would (#77).
+
 ## [0.5.0] - 2026-12-17
 
 ### Added
