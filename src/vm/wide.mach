@@ -84,9 +84,10 @@ pub fun wrong_result(w: *Worker, t: *Task, type: u32, v: Value) u8 {
     ret wrong(w, t, "a native function declared to give back a ", type, " gave back ", v);
 }
 
-# a one-byte text
+# a one-byte text. nil when the heap refused it
 fun char(l: *Local, c: u8) Value {
     val s: *F.Str = O.str_new(l, 1);
+    if (s == nil) { ret V.NIL; }
     O.bytes(s)[0] = c;
     ret V.obj(s::ptr);
 }
@@ -157,6 +158,7 @@ fun slice(w: *Worker, t: *Task, o: Value, lo: Value, hi: Value, out: *Value) u8 
         val s: *F.Str = V.head(o)::*F.Str;
         if (!ends(w, t, lo, hi, s.len, ?from, ?count)) { ret S.FAILED; }
         val made: *F.Str = O.str_new(?w.local, count);
+        if (made == nil) { ret sync.starve(w.vm); }
         memory.raw_copy(O.bytes(made)::ptr, (?O.bytes(s)[from])::ptr, count);
         @out = V.obj(made::ptr);
         ret 0;
@@ -165,9 +167,10 @@ fun slice(w: *Worker, t: *Task, o: Value, lo: Value, hi: Value, out: *Value) u8 
         val a: *O.Array = V.head(o)::*O.Array;
         if (!ends(w, t, lo, hi, a.len, ?from, ?count)) { ret S.FAILED; }
         val made: *O.Array = O.array_new(?w.local, a.head.aux, count);
-        var i:    u64      = 0;
+        if (made == nil) { ret sync.starve(w.vm); }
+        var i: u64 = 0;
         for (i < count) {
-            O.array_push(?w.local, made, O.array_at(a, from + i));
+            if (!O.array_push(?w.local, made, O.array_at(a, from + i))) { ret sync.starve(w.vm); }
             i = i + 1;
         }
         @out = V.obj(made::ptr);
@@ -209,8 +212,8 @@ fun get(w: *Worker, t: *Task, o: Value, key: Value, out: *Value) u8 {
 fun set(w: *Worker, t: *Task, o: Value, key: Value, v: Value) u8 {
     val k: u8 = V.kind(o);
     if (k == F.K_REC) {
-        if (key == V.NIL) { ret fail.raise(t, "nil cannot be a key"); }
-        O.rec_set(?w.local, V.head(o)::*O.Rec, key, v);
+        if (key == V.NIL)                                    { ret fail.raise(t, "nil cannot be a key"); }
+        if (!O.rec_set(?w.local, V.head(o)::*O.Rec, key, v)) { ret sync.starve(w.vm); }
     }
     or (k == F.K_STRICT && V.is(key, F.K_STR)) {
         val type: *F.TypeRec = ?w.vm.image.types[V.head(o).aux];
@@ -284,6 +287,7 @@ fun run(w: *Worker, t: *Task, r: *Value, count: u32, checked: bool) u8 {
         if (st != 0) { ret st; }
     }
     val started: *Task = sync.spawn(w, made, ?r[1], count);
+    if (started == nil) { ret sync.starve(w.vm); }
     r[0] = V.obj(started::ptr);
     sync.ready(w.vm, started);
     ret 0;
@@ -385,7 +389,7 @@ fun push(w: *Worker, t: *Task, to: Value, v: Value, checked: bool) u8 {
     if (!V.is(to, F.K_ARRAY)) { ret fail.raise_what(w, t, to, " is not an array to push to"); }
     val a: *O.Array = V.head(to)::*O.Array;
     if (!checked && v != V.NIL && !ops.conforms(w.vm, v, a.head.aux)) { ret wrong_item(w, t, a.head.aux, v); }
-    O.array_push(?w.local, a, v);
+    if (!O.array_push(?w.local, a, v))                                { ret sync.starve(w.vm); }
     ret 0;
 }
 
@@ -477,8 +481,9 @@ pub fun step(w: *Worker, t: *Task) u8 {
     or (op == C.LOADBOOL) { r[a] = V.truth(b != 0); }
     or (op == C.LOADFN)   { r[a] = V.obj(vm.protos[C.bx(i)].fn::ptr); }
     or (op == C.CLOSURE) {
-        val n:    u64    = vm.image.funs[C.bx(i)].ncells::u64;
-        val made: *F.Fn  = O.fn_new(l, C.bx(i), n);
+        val n:    u64   = vm.image.funs[C.bx(i)].ncells::u64;
+        val made: *F.Fn = O.fn_new(l, C.bx(i), n);
+        if (made == nil) { ret sync.starve(vm); }
         val into: *Value = O.cells(made);
         var j:    u64    = 0;
         for (j < n) {
@@ -492,7 +497,7 @@ pub fun step(w: *Worker, t: *Task) u8 {
     }
     or (op == C.GETG)    { r[a] = vm.globals[C.bx(i)]; }
     or (op == C.SETG)    { vm.globals[C.bx(i)] = r[a]; }
-    or (op == C.CELL)    { r[a] = V.obj(O.cell_new(l, r[b])::ptr); }
+    or (op == C.CELL)    { r[a] = O.boxed(O.cell_new(l, r[b])::ptr); }
     or (op == C.CELLGET) { r[a] = (V.head(r[b])::*O.Cell).value; }
     or (op == C.CELLSET) {
         heap.store(l, V.head(r[a]), ?(V.head(r[a])::*O.Cell).value, r[b]);
@@ -627,6 +632,8 @@ pub fun step(w: *Worker, t: *Task) u8 {
         # a native that parks the task gives nothing back
         r[a] = V.NIL;
         val v: Value = nat.call(call).bits;
+        # a native the heap refused something stops the task as an instruction would
+        if (heap.refused(l))                                              { ret sync.starve(vm); }
         if (call.parked)                                                  { ret S.BLOCKED; }
         if (call.failed)                                                  { ret S.FAILED; }
         if (!nat.loose && v != V.NIL && !ops.conforms(vm, v, nat.result)) { ret wrong_result(w, t, nat.result, v); }
@@ -690,17 +697,17 @@ pub fun step(w: *Worker, t: *Task) u8 {
             or                         { ops.what(vm, m, v); }
             ret fail.raise_built(w, t);
         }
-        r[a] = V.obj(O.str_of(l, buf.view_of(m))::ptr);
+        r[a] = O.boxed(O.str_of(l, buf.view_of(m))::ptr);
     }
     or (op == C.IS) { r[a] = V.truth(ops.conforms(vm, r[b], C.ax(@fr.pc))); }
     or (op == C.AS) {
         if (ops.conforms(vm, r[b], C.ax(@fr.pc))) { r[a] = r[b]; }
         or                                        { r[a] = V.NIL; }
     }
-    or (op == C.NEWREC)  { r[a] = V.obj(O.rec_new(l, b)::ptr); }
-    or (op == C.NEWS)    { r[a] = V.obj(ops.strict(vm, l, C.bx(i))::ptr); }
-    or (op == C.NEWARR)  { r[a] = V.obj(O.array_new(l, C.bx(i), 0)::ptr); }
-    or (op == C.NEWCHAN) { r[a] = V.obj(sync.chan_new(l, C.bx(i))::ptr); }
+    or (op == C.NEWREC)  { r[a] = O.boxed(O.rec_new(l, b)::ptr); }
+    or (op == C.NEWS)    { r[a] = O.boxed(ops.strict(vm, l, C.bx(i))::ptr); }
+    or (op == C.NEWARR)  { r[a] = O.boxed(O.array_new(l, C.bx(i), 0)::ptr); }
+    or (op == C.NEWCHAN) { r[a] = O.boxed(sync.chan_new(l, C.bx(i))::ptr); }
     or (op == C.GETK || op == C.GETV) {
         if (!V.is_obj(r[b])) { ret fail.raise(t, "nil has no keys to read"); }
         var key: Value = r[c];
@@ -710,9 +717,9 @@ pub fun step(w: *Worker, t: *Task) u8 {
     or (op == C.SETK || op == C.SETV) {
         if (!V.is_obj(r[a])) { ret fail.raise(t, "nil has no keys to set"); }
         var key: Value = r[b];
-        if (op == C.SETK) { key = vm.texts[b]; }
-        if (key == V.NIL) { ret fail.raise(t, "nil cannot be a key"); }
-        O.rec_set(l, V.head(r[a])::*O.Rec, key, r[c]);
+        if (op == C.SETK)                                   { key = vm.texts[b]; }
+        if (key == V.NIL)                                   { ret fail.raise(t, "nil cannot be a key"); }
+        if (!O.rec_set(l, V.head(r[a])::*O.Rec, key, r[c])) { ret sync.starve(vm); }
     }
     or (op == C.GETX) { ret get(w, t, r[b], r[c], ?r[a]); }
     or (op == C.SETX) { ret set(w, t, r[a], r[b], r[c]); }
@@ -730,9 +737,10 @@ pub fun step(w: *Worker, t: *Task) u8 {
         val hi: f64 = V.as_num(r[c]);
         if (hi - lo > LONGEST) { ret fail.raise(t, "this range is too long to make into an array"); }
         val made: *O.Array = O.array_new(l, vm.image.head.num, 0);
-        var x:    f64      = lo;
+        if (made == nil) { ret sync.starve(vm); }
+        var x: f64 = lo;
         for (x <= hi) {
-            O.array_push(l, made, V.num(x));
+            if (!O.array_push(l, made, V.num(x))) { ret sync.starve(vm); }
             x = x + 1.0;
         }
         r[a] = V.obj(made::ptr);

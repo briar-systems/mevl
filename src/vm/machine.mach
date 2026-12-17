@@ -50,12 +50,12 @@ pub fun init(vm: *Vm, a: *A.Allocator, threads: u32, out: S.Output, err: S.Outpu
     memory.raw_zero(vm::ptr, $size_of(Vm));
     shared.init(?vm.shared, a);
     vm.a = ?vm.shared.a;
-    heap.init(?vm.heap, vm.a, floor, vm::ptr, gc.finalize);
-    vm.natives = list.init[S.Named](vm.a);
-    vm.locks   = list.init[S.Lock](vm.a);
+    heap.init(?vm.heap, vm.a, ?vm.shared.refused, floor, vm::ptr, gc.finalize);
+    vm.natives = list.init_soft[S.Named](vm.a);
+    vm.locks   = list.init_soft[S.Lock](vm.a);
     held.init(?vm.held, vm.a);
     vm.lock       = mutex.make();
-    vm.input      = buf.init(vm.a);
+    vm.input      = buf.init_soft(vm.a);
     vm.input_lock = mutex.make();
     vm.work       = condition.make();
     vm.home       = condition.make();
@@ -67,7 +67,13 @@ pub fun init(vm: *Vm, a: *A.Allocator, threads: u32, out: S.Output, err: S.Outpu
     vm.failure    = V.NIL;
     vm.nworkers   = threads;
     if (threads == 0) { vm.nworkers = os.cpu_count()::u32; }
-    vm.workers = mem.make[Worker](vm.a, vm.nworkers::u64);
+    vm.workers = mem.try_make[Worker](vm.a, vm.nworkers::u64);
+    # a vm whose allocator refused it its workers has run out of memory before
+    # it began, and takes no calls
+    if (vm.workers == nil) {
+        vm.nworkers = 0;
+        ret;
+    }
     var i: u32 = 0;
     for (i < vm.nworkers) {
         val w: *Worker = ?vm.workers[i];
@@ -76,7 +82,7 @@ pub fun init(vm: *Vm, a: *A.Allocator, threads: u32, out: S.Output, err: S.Outpu
         heap.join(?w.local, ?vm.heap);
         w.call.vm     = vm;
         w.call.worker = w;
-        w.scratch     = buf.init(vm.a);
+        w.scratch     = buf.init_soft(vm.a);
         w.random      = monotonic.now()::u64 + i::u64 * 0x9E3779B97F4A7C15;
         if (i > 0) { thread.spawn_with(sched.entry(), w::*u8, ?w.thread); }
         i = i + 1;
@@ -135,9 +141,12 @@ pub fun dnit(vm: *Vm) {
 pub fun bind(vm: *Vm, name: str, call: S.Native) {
     val wanted: View = view.of(name);
     # the vm keeps its own copy of the name
-    val kept: *u8 = mem.make[u8](vm.a, wanted.len + 1);
+    val kept: *u8 = mem.try_make[u8](vm.a, wanted.len + 1);
+    if (kept == nil) { ret; }
     memory.raw_copy(kept, wanted.data, wanted.len);
     list.push[S.Named](?vm.natives, S.Named{name: View{data: kept, len: wanted.len}, call: call});
+    # a list refused the room has run out of memory with the vm, and keeps no name
+    if (vm.natives.failed) { mem.free[u8](vm.a, kept, wanted.len + 1); }
 }
 
 # free the vm's copy of the name of native at
@@ -183,7 +192,8 @@ val BUSY: str = "this vm is running, and cannot be called from inside one of its
 
 # why the host call that just ended was cut off, for the host to read
 fun why_cut(vm: *Vm) str {
-    if (vm.cut == S.CUT_LIMIT) { ret "this was cut off: it ran past the vm's limit, and every task that could run was ended"; }
+    if (vm.cut == S.CUT_MEMORY) { ret S.STARVED; }
+    if (vm.cut == S.CUT_LIMIT)  { ret "this was cut off: it ran past the vm's limit, and every task that could run was ended"; }
     ret "this was cut off: the host interrupted it, and every task that could run was ended";
 }
 
@@ -206,7 +216,7 @@ pub fun interrupt(vm: *Vm) {
 # vm: the vm to collect. one that is running is left alone, since it collects
 #     as it goes
 pub fun collect(vm: *Vm) {
-    if (vm.busy) { ret; }
+    if (vm.busy || starved(vm)) { ret; }
     mutex.lock(?vm.lock);
     # busy while it runs, so that an err told of a lost failure cannot call in
     vm.busy = 1;
@@ -226,12 +236,24 @@ fun refuse(vm: *Vm, why: str) bool {
     ret 0;
 }
 
+# whether the vm ran out of memory, and so takes no more calls. when it did,
+# it says so as its failure
+# ---
+# vm:  the vm to ask
+# ret: 1 when it did
+pub fun starved(vm: *Vm) bool {
+    if (!shared.refused(?vm.shared)) { ret 0; }
+    refuse(vm, S.STARVED);
+    ret 1;
+}
+
 # join each native of the image to the function the host supplied. one the
 # program names must be there. one it only declares may be missing, and fails when called
 fun join(vm: *Vm) bool {
     val img:   *F.Opened = ?vm.image;
     val count: u64       = img.head.natives.count::u64;
-    vm.bound = mem.make[S.Bound](vm.a, count + 1);
+    vm.bound = mem.try_make[S.Bound](vm.a, count + 1);
+    if (vm.bound == nil) { ret refuse(vm, S.STARVED); }
     var i: u64 = 0;
     for (i < count) {
         val name: View      = O.text(F.text(img, img.natives[i].name));
@@ -270,9 +292,10 @@ fun run(vm: *Vm, made: *F.Fn, args: *Value, count: u32, checked: bool, held: boo
     if (t != nil) {
         # what it held goes, which a full collection that is marking must see first
         gc.scan(vm, ?w.local, t);
-        sync.again(w, t, made, args, count);
+        if (!sync.again(w, t, made, args, count)) { t = nil; }
     }
-    or { t = sync.spawn(w, made, args, count); }
+    or            { t = sync.spawn(w, made, args, count); }
+    if (t == nil) { ret refuse(vm, S.STARVED); }
     vm.failure = V.NIL;
     vm.message = View{};
     vm.result  = V.NIL;
@@ -314,11 +337,13 @@ fun run(vm: *Vm, made: *F.Fn, args: *Value, count: u32, checked: bool, held: boo
 # ret:   1 when the vm holds the image, linked. 0 when it was refused, and the
 #        vm keeps the reason and is as it was
 pub fun link(vm: *Vm, bytes: *u8, len: u64) bool {
+    if (starved(vm))                          { ret 0; }
     if (vm.globals != nil || vm.bound != nil) { ret refuse(vm, "this vm already holds a program"); }
 
     # the copy sits on the 8-byte boundary the layout needs
     vm.words = (len + 7) / 8;
-    vm.owned = mem.make[u64](vm.a, vm.words);
+    vm.owned = mem.try_make[u64](vm.a, vm.words);
+    if (vm.owned == nil) { ret refuse(vm, S.STARVED); }
     memory.raw_copy(vm.owned::*u8, bytes, len);
 
     var why:  str = nil;
@@ -359,9 +384,17 @@ pub fun unlink(vm: *Vm) {
 #        was refused or that code failed, and the vm keeps the reason
 pub fun load(vm: *Vm, bytes: *u8, len: u64) bool {
     if (!link(vm, bytes, len)) { ret 0; }
-    vm.globals = mem.make[Value](vm.a, vm.image.head.globals::u64 + 1);
-    vm.protos  = mem.make[S.Proto](vm.a, vm.image.head.funs.count::u64 + 1);
-    vm.texts   = mem.make[Value](vm.a, vm.image.head.strs.count::u64 + 1);
+    # globals is made last, as dnit takes it to mean the other two are there
+    vm.protos = mem.try_make[S.Proto](vm.a, vm.image.head.funs.count::u64 + 1);
+    vm.texts  = mem.try_make[Value](vm.a, vm.image.head.strs.count::u64 + 1);
+    if (vm.protos != nil && vm.texts != nil) { vm.globals = mem.try_make[Value](vm.a, vm.image.head.globals::u64 + 1); }
+    if (vm.globals == nil) {
+        mem.free[S.Proto](vm.a, vm.protos, vm.image.head.funs.count::u64 + 1);
+        mem.free[Value](vm.a, vm.texts, vm.image.head.strs.count::u64 + 1);
+        vm.protos = nil;
+        vm.texts  = nil;
+        ret refuse(vm, S.STARVED);
+    }
     var i: u32 = 0;
     for (i < vm.image.head.funs.count) {
         val f: *F.FunRec = ?vm.image.funs[i];
@@ -403,6 +436,7 @@ pub fun load(vm: *Vm, bytes: *u8, len: u64) bool {
 # ret:   1 when the function ran to its end. 0 when the call was refused or
 #        the function failed, and the vm keeps the reason
 pub fun call(vm: *Vm, f: Value, args: *Value, count: u32, out: *Value) bool {
+    if (starved(vm))       { ret 0; }
     if (vm.globals == nil) { ret refuse(vm, "this vm holds no program yet"); }
     if (!V.is(f, F.K_FN))  { ret refuse(vm, "only a function can be called"); }
     if (vm.busy)           { ret refuse(vm, BUSY); }
@@ -414,7 +448,8 @@ pub fun call(vm: *Vm, f: Value, args: *Value, count: u32, out: *Value) bool {
 # vm: the vm whose tasks run. one that holds no program, or is running
 #     already, is left alone
 pub fun drain(vm: *Vm) {
-    if (vm.busy) { refuse(vm, BUSY); }
+    if (starved(vm)) { ret; }
+    or (vm.busy)     { refuse(vm, BUSY); }
     or (vm.globals != nil) {
         vm.failure = V.NIL;
         vm.message = View{};

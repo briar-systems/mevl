@@ -1,4 +1,5 @@
-# typed allocation that ends the program when memory runs out
+# typed allocation. make, raw and grow end the program when memory runs out,
+# and their try_ twins give nil for the caller to handle
 use A: std.allocator;
 use std.memory;
 use std.system.panic.panic;
@@ -49,6 +50,47 @@ pub fun grow[T](a: *A.Allocator, p: *T, have: u64, want: u64) *T {
         panic("mevl: out of memory");
         ret nil;
     }
+    if (want > have) { memory.zero[T](?got.ok[have], want - have); }
+    ret got.ok;
+}
+
+# n zeroed values, or nil when the allocator refuses
+# ---
+# [T]: value type
+# a:   allocator to take them from
+# n:   how many values, at least 1
+# ret: the first of them, or nil
+pub fun try_make[T](a: *A.Allocator, n: u64) *T {
+    val got: res[*T, A.Error] = A.zallocate[T](a, n);
+    if (sel got.err) { ret nil; }
+    ret got.ok;
+}
+
+# n values holding whatever the memory held before, or nil when the allocator refuses
+# ---
+# [T]: value type
+# a:   allocator to take them from
+# n:   how many values, at least 1
+# ret: the first of them, or nil
+pub fun try_raw[T](a: *A.Allocator, n: u64) *T {
+    val got: res[*T, A.Error] = A.allocate[T](a, n);
+    if (sel got.err) { ret nil; }
+    ret got.ok;
+}
+
+# resize to want values, zeroing the new tail, or give nil when the allocator
+# refuses and leave the values where they were
+# ---
+# [T]:  value type
+# a:    allocator the values came from
+# p:    the values as they are, or nil when have is 0
+# have: how many values p holds
+# want: how many it should hold, at least 1
+# ret:  the values where they now are, and p is no longer good. nil when
+#       refused, and p is as it was
+pub fun try_grow[T](a: *A.Allocator, p: *T, have: u64, want: u64) *T {
+    val got: res[*T, A.Error] = A.reallocate[T](a, p, have, want);
+    if (sel got.err) { ret nil; }
     if (want > have) { memory.zero[T](?got.ok[have], want - have); }
     ret got.ok;
 }

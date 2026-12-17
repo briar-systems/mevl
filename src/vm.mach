@@ -1,7 +1,9 @@
 # a vm runs a compiled image, and cares not where it came from: mevl.compile
 # makes one from source, and a host may as well read one from a file, the
 # network or its own memory. the vm takes every byte it uses from the one
-# allocator it is given
+# allocator it is given. the first time that allocator refuses it, the vm has
+# run out of memory: every task ends, and every later load, check, call and
+# drain gives 0 with that as the failure, until dnit
 #
 #     var script: vm.Vm;
 #     vm.init(?script, ?allocator, vm.Options{});
@@ -135,8 +137,8 @@ pub fun forbid(vm: *Vm, prefix: string.str) {
 # image: the program. the vm keeps a copy, so the bytes are the host's again
 #        once this gives back
 # ret:   1 when the program is loaded. 0 when the image was refused, the host
-#        does not supply a native it names, or its top-level code failed, and
-#        failure says why
+#        does not supply a native it names, its top-level code failed or the
+#        vm ran out of memory, and failure says why
 pub fun load(vm: *Vm, image: Image) u1 {
     ret machine.load(vm, image.data, image.len);
 }
@@ -227,8 +229,9 @@ pub fun set(vm: *Vm, file: string.str, name: string.str, v: Value) u1 {
 #      compile. a parameter the call leaves out is given nil, and takes its
 #      default if it has one
 # ret: 1 when the function ran to its end. 0 when the vm refused the call, as
-#      it does one made from inside a native while it runs, or the program failed. failure is then the message, with its trace when
-#      the program failed, and thrown the err itself
+#      it does one made from inside a native while it runs, the program
+#      failed or the vm ran out of memory. failure is then the message, with
+#      its trace when the program failed, and thrown the err itself
 pub fun call(vm: *Vm, f: Value, out: *Value, va: ...) u1 {
     var args: [va.len + 1]V.Value;
     var n:    u32 = 0;
@@ -256,7 +259,7 @@ pub fun call(vm: *Vm, f: Value, out: *Value, va: ...) u1 {
 # ---
 # vm: the vm whose tasks run. one that holds no program, or is running
 #     already, is left alone. failure is empty after it, unless it ran past
-#     the limit or was interrupted
+#     the limit, was interrupted or ran out of memory
 pub fun drain(vm: *Vm) {
     machine.drain(vm);
 }
@@ -287,7 +290,8 @@ pub fun interrupt(vm: *Vm) {
 # runs, calls this when it has a moment. every value the host made and does
 # not hold is gone after it
 # ---
-# vm: the vm to collect. inside a native or an output this does nothing
+# vm: the vm to collect. inside a native or an output, or once the vm ran out
+#     of memory, this does nothing
 pub fun collect(vm: *Vm) {
     machine.collect(vm);
 }

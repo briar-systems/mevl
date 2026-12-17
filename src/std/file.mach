@@ -36,8 +36,14 @@ fun named(c: *Call, path: View, into: *Buf) str {
 fun read(c: *Call) Value {
     val path: View = native.arg_text(c, 0);
     if (c.failed) { ret handle.NIL; }
-    var name: Buf                         = buf.init(c.vm.a);
-    var got:  res[Vector[u8], fs.FsError] = fs.read_bytes(c.vm.a, named(c, path, ?name));
+    # a path the vm had no room for names no file to read
+    var name: Buf = buf.init_soft(c.vm.a);
+    named(c, path, ?name);
+    if (name.failed) {
+        buf.dnit(?name);
+        ret handle.NIL;
+    }
+    var got: res[Vector[u8], fs.FsError] = fs.read_bytes(c.vm.a, name.items);
     buf.dnit(?name);
     if (sel got.err) { ret trouble(c, "cannot read ", path); }
     val text: Value = handle.str(c.vm, View{data: got.ok.data, len: got.ok.len});
@@ -49,8 +55,14 @@ fun write(c: *Call) Value {
     val path: View = native.arg_text(c, 0);
     val text: View = native.arg_text(c, 1);
     if (c.failed) { ret handle.NIL; }
-    var name:  Buf             = buf.init(c.vm.a);
-    val wrote: err[fs.FsError] = fs.write_bytes(named(c, path, ?name), text.data, text.len, 0o644);
+    # a path the vm had no room for names no file to write
+    var name: Buf = buf.init_soft(c.vm.a);
+    named(c, path, ?name);
+    if (name.failed) {
+        buf.dnit(?name);
+        ret handle.NIL;
+    }
+    val wrote: err[fs.FsError] = fs.write_bytes(name.items, text.data, text.len, 0o644);
     buf.dnit(?name);
     if (sel wrote.err) { ret trouble(c, "cannot write ", path); }
     ret handle.NIL;

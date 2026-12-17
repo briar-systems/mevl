@@ -5,6 +5,7 @@ use mevl.core.buf;
 use mevl.core.buf.Buf;
 use mevl.core.view;
 use F: mevl.image.format;
+use mevl.vm.heap;
 use mevl.vm.heap.Local;
 use O: mevl.vm.object;
 use S: mevl.vm.state;
@@ -187,7 +188,8 @@ pub fun show(vm: *Vm, b: *Buf, v: Value, depth: u32) {
     }
 }
 
-# the value a default of the image stands for. an array or a record is made new
+# the value a default of the image stands for. an array or a record is made
+# new, and is nil when the heap refused it or a part of it
 fun default_of(vm: *Vm, l: *Local, d: u32) Value {
     val kind: u32 = d & ((1 << F.D_BITS) - 1);
     val at:   u32 = d >> F.D_BITS;
@@ -200,15 +202,19 @@ fun default_of(vm: *Vm, l: *Local, d: u32) Value {
     var i: u32  = 0;
     if (kind == F.D_ARRAY) {
         val a: *O.Array = O.array_new(l, w[0], w[1]::u64);
+        if (a == nil) { ret V.NIL; }
         for (i < w[1]) {
-            O.array_push(l, a, default_of(vm, l, w[2 + i]));
+            val item: Value = default_of(vm, l, w[2 + i]);
+            if (heap.refused(l) || !O.array_push(l, a, item)) { ret V.NIL; }
             i = i + 1;
         }
         ret V.obj(a::ptr);
     }
     val r: *O.Rec = O.rec_new(l, w[0]);
+    if (r == nil) { ret V.NIL; }
     for (i < w[0]) {
-        O.rec_set(l, r, vm.texts[w[1 + i * 2]], default_of(vm, l, w[2 + i * 2]));
+        val field: Value = default_of(vm, l, w[2 + i * 2]);
+        if (heap.refused(l) || !O.rec_set(l, r, vm.texts[w[1 + i * 2]], field)) { ret V.NIL; }
         i = i + 1;
     }
     ret V.obj(r::ptr);
@@ -220,16 +226,17 @@ fun default_of(vm: *Vm, l: *Local, d: u32) Value {
 # vm:   the vm whose image holds the type
 # l:    the calling thread's own free cells
 # type: the strict type, as an index into the image's types
-# ret:  the record
+# ret:  the record. nil when the heap refused it or a default in it
 pub fun strict(vm: *Vm, l: *Local, type: u32) *O.Strict {
     val t: *F.TypeRec = ?vm.image.types[type];
     val s: *O.Strict  = O.strict_new(l, type, t.count);
-    if (t.defaults == F.NONE) { ret s; }
+    if (s == nil || t.defaults == F.NONE) { ret s; }
     val x: *Value = O.fields(s);
     var i: u32    = 0;
     for (i < t.count) {
         x[i] = default_of(vm, l, vm.image.links[t.defaults + i]);
-        i    = i + 1;
+        if (heap.refused(l)) { ret nil; }
+        i = i + 1;
     }
     ret s;
 }
@@ -248,7 +255,7 @@ pub fun scratch(w: *Worker) *Buf {
 # w:     the worker whose scratch space is used, and whose memory the text comes from
 # r:     the first of the values
 # count: how many values there are
-# ret:   the new text
+# ret:   the new text. nil when the heap refused it
 pub fun join(w: *Worker, r: *Value, count: u32) Value {
     val b: *Buf = scratch(w);
     var i: u32  = 0;
@@ -256,7 +263,7 @@ pub fun join(w: *Worker, r: *Value, count: u32) Value {
         show(w.vm, b, r[i], 0);
         i = i + 1;
     }
-    ret V.obj(O.str_of(?w.local, buf.view_of(b))::ptr);
+    ret O.boxed(O.str_of(?w.local, buf.view_of(b))::ptr);
 }
 
 # two texts joined into a new one
@@ -264,9 +271,10 @@ pub fun join(w: *Worker, r: *Value, count: u32) Value {
 # l:   the calling thread's memory, which the new text comes from
 # x:   the text that comes first
 # y:   the text that follows it
-# ret: the new text
+# ret: the new text. nil when the heap refused it
 pub fun cat(l: *Local, x: *F.Str, y: *F.Str) Value {
     val s: *F.Str = O.str_new(l, x.len + y.len);
+    if (s == nil) { ret V.NIL; }
     memory.raw_copy(O.bytes(s)::ptr, O.bytes(x)::ptr, x.len);
     memory.raw_copy((?O.bytes(s)[x.len])::ptr, O.bytes(y)::ptr, y.len);
     ret V.obj(s::ptr);

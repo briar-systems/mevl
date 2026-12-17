@@ -1289,3 +1289,89 @@ test host__check {
     if (!holds(vm.failure(?script), "this is not a mevl image"))  { ret 15; }
     vm.dnit(?script);
 }
+
+#[testing]
+val STARVE: str = "test/host/starve.mevl";
+
+# run starve.work in a vm whose allocator refuses its nth request and every
+# later one, 0 for none. gives 0 when the vm did what it promised, else what
+# went wrong. through got come what work gave and how many requests were made
+#[testing]
+fun starve_at(image: Image, n: u64, got: *f64, asked: *u64) i32 {
+    var t:     testing.Testing;
+    val begun: err[A.Error] = testing.init(?t);
+    if (sel begun.err) { ret 1; }
+    testing.fail_from_ordinal(?t, n);
+
+    var script: vm.Vm;
+    var out:    vm.Value = vm.NIL;
+    vm.init(?script, testing.allocator_of(?t), vm.Options{threads: 1, out: quiet, err: quiet});
+    vm.native(?script, "starve.hit", hit);
+    var ok: u1 = vm.load(?script, image);
+    if (ok) { ok = vm.call(?script, vm.get(?script, "starve", "work"), ?out); }
+    val refused: u1 = testing.refused_count(?t) != 0;
+
+    # a refusal anywhere ends the vm, and it says so from then on
+    if (refused == ok) { ret 2; }
+    if (refused) {
+        if (!holds(vm.failure(?script), "ran out of memory"))          { ret 3; }
+        if (vm.call(?script, vm.get(?script, "starve", "work"), ?out)) { ret 4; }
+        if (!holds(vm.failure(?script), "ran out of memory"))          { ret 5; }
+        vm.collect(?script);
+        vm.drain(?script);
+        if (vm.load(?script, image)) { ret 6; }
+    }
+    or { @got = vm.as_num(out); }
+    vm.dnit(?script);
+
+    # all it took is given back, once and at the size it was taken
+    @asked = testing.attempt_count(?t);
+    if (!testing.clean(?t)) { ret 7; }
+    testing.dnit(?t);
+    ret 0;
+}
+
+# a vm whose allocator runs out ends, and the host goes on
+test host__starved {
+    var m:    Memory;
+    val a:    *A.Allocator = memory(?m);
+    var made: compile.Result;
+    if (!compile.source(?made, a, compile.Options{level: compile.FULL}, STARVE)) { ret 1; }
+
+    # each request the vm makes is refused in its turn, wherever it is made
+    var want:  f64 = 0.0;
+    var got:   f64 = 0.0;
+    var asked: u64 = 0;
+    var tried: u64 = 0;
+    if (starve_at(made.image, 0, ?want, ?asked) != 0) { ret 2; }
+    if (want != 1275.0 + 2.0 + 49.0 + 300.0)          { ret 3; }
+    # the program asks often enough that the walk means something
+    if (asked < 20) { ret 4; }
+    var n: u64 = 1;
+    for (n <= asked) {
+        val wrong: i32 = starve_at(made.image, n, ?got, ?tried);
+        if (wrong != 0) { ret 100 + wrong; }
+        n = n + 1;
+    }
+
+    # a program that grows without end is ended, and no try takes that
+    var counting: testing.Counting;
+    var capped:   fixed.FixedState;
+    val room:     *u8          = mem.make[u8](a, 4194304);
+    val fit:      err[A.Error] = fixed.make(?counting.inner, ?capped, room, 4194304);
+    var over:     A.Allocator;
+    testing.counting_wrap(?counting, ?over);
+    var script: vm.Vm;
+    hits = 0;
+    vm.init(?script, ?over, vm.Options{threads: 1, out: quiet, err: quiet});
+    vm.native(?script, "starve.hit", hit);
+    if (!vm.load(?script, made.image))                            { ret 5; }
+    if (vm.call(?script, vm.get(?script, "starve", "hog"), nil))  { ret 6; }
+    if (!holds(vm.failure(?script), "ran out of memory"))         { ret 7; }
+    if (hits != 0)                                                { ret 8; }
+    if (vm.call(?script, vm.get(?script, "starve", "work"), nil)) { ret 9; }
+    vm.dnit(?script);
+    if (counting.live != 0) { ret 10; }
+    mem.free[u8](a, room, 4194304);
+    compile.dnit(?made);
+}

@@ -67,6 +67,9 @@ pub fun run(w: *Worker, t: *Task) u8 {
         if (!vm.careful) { ticks = quickly(vm, ?w.local, t, ticks); }
         if (ticks != 0) {
             var why: u8 = wide.step(w, t);
+            # an instruction the heap refused something ends the task where it
+            # stands, before a try could take in what the refusal made of it
+            if (heap.refused(?w.local)) { ret sync.starve(vm); }
             ticks = tick(vm, ticks);
             # a failure that a try takes in is no reason to stop
             if (why == S.FAILED && fail.unwind(w, t)) { why = 0; }

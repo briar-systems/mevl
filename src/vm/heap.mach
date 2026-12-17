@@ -108,6 +108,7 @@ pub rec Stops {
 # the memory of one vm, which all its threads share
 # ---
 # a:            the allocator chunks and big objects come from
+# refused:      set once a was refused anything. from then no object is handed out
 # lock:         held while a thread takes cells from a chunk, adds a big object or sweeps
 # chunks:       for each class, every chunk, newest first, linked by next
 # spare:        for each class, the swept chunks that have cells to give, linked by spare
@@ -162,6 +163,7 @@ pub rec Stops {
 # swept_ns:     nanoseconds spent disclosing failures and starting the sweep
 pub rec Heap {
     a:            *A.Allocator;
+    refused:      *i64;
     lock:         mutex.Mutex;
     chunks:       [16]*Chunk;
     spare:        [16]*Chunk;
@@ -230,19 +232,21 @@ pub def Finalizer: fun(ptr, *F.Head);  # a function called for each object a swe
 # ---
 # h:        the heap to make, in memory that is all zero
 # a:        the allocator its chunks and big objects come from
+# refused:  set once a was refused anything, whatever asked
 # floor:    how many bytes are handed out before a collection is due. 0 is 4 MB
 # ctx:      the caller's own pointer, which finalize is given
 # finalize: called for each object a sweep frees, before its memory goes
-pub fun init(h: *Heap, a: *A.Allocator, floor: u64, ctx: ptr, finalize: Finalizer) {
-    h.a     = a;
-    h.lock  = mutex.make();
-    h.floor = floor;
+pub fun init(h: *Heap, a: *A.Allocator, refused: *i64, floor: u64, ctx: ptr, finalize: Finalizer) {
+    h.a       = a;
+    h.refused = refused;
+    h.lock    = mutex.make();
+    h.floor   = floor;
     if (floor == 0) { h.floor = FLOOR; }
     h.limit    = h.floor;
     h.next     = h.floor;
     h.born     = F.YOUNG;
     h.budget   = BUDGET;
-    h.marks    = list.init[*F.Head](a);
+    h.marks    = list.init_soft[*F.Head](a);
     h.ctx      = ctx;
     h.finalize = finalize;
 }
@@ -283,7 +287,7 @@ fun give_back(h: *Heap, n: u32) {
 }
 
 # take cells of one class for a thread: the ones a sweep freed in a chunk, or
-# a batch of that chunk's untouched ones
+# a batch of that chunk's untouched ones. nil when a new chunk was refused
 fun refill(l: *Local, class: u64) *Free {
     val h:     *Heap = l.heap;
     val size:  u64   = SIZES[class]::u64;
@@ -308,7 +312,13 @@ fun refill(l: *Local, class: u64) *Free {
             h.surplus = c.spare;
             atomic.store(?h.nsurplus, h.nsurplus - 1);
         }
-        or { c = mem.raw[Chunk](h.a, CHUNK / $size_of(Chunk)); }
+        or {
+            c = mem.try_raw[Chunk](h.a, CHUNK / $size_of(Chunk));
+            if (c == nil) {
+                mutex.unlock(?h.lock);
+                ret nil;
+            }
+        }
         @c = Chunk{class: class::u32, next: h.chunks[class]};
         if (c.next != nil) { c.next.prev = c; }
         h.chunks[class] = c;
@@ -348,9 +358,10 @@ fun refill(l: *Local, class: u64) *Free {
     ret first;
 }
 
-# a new object too big for a cell, every byte zero but its kind
+# a new object too big for a cell, every byte zero but its kind. nil when refused
 fun big(h: *Heap, kind: u8, size: u64) *F.Head {
-    val b: *Big = mem.make[u64](h.a, words(size))::*Big;
+    val b: *Big = mem.try_make[u64](h.a, words(size))::*Big;
+    if (b == nil) { ret nil; }
     b.size = size;
     mutex.lock(?h.lock);
     b.next  = h.young;
@@ -364,14 +375,26 @@ fun big(h: *Heap, kind: u8, size: u64) *F.Head {
     ret p;
 }
 
+# whether the heap's allocator has refused anything, which leaves every later
+# alloc nil. any thread may ask
+# ---
+# l:   a thread's part of the heap
+# ret: 1 once it has
+pub fun refused(l: *Local) bool {
+    ret atomic.load(l.heap.refused) != 0;
+}
+
 # a new object of size bytes, every byte zero but its kind
 # ---
 # l:    the calling thread's own free cells
 # kind: the kind of object, one of the format's K_ values
 # size: the object's whole size in bytes, its head included
-# ret:  the object, never nil
+# ret:  the object. nil once the heap's allocator has refused anything, here
+#       or anywhere else, so that the instruction that asked stops before it
+#       makes anything of what it got
 pub fun alloc(l: *Local, kind: u8, size: u64) *F.Head {
-    if (size > BIGGEST) { ret big(l.heap, kind, size); }
+    if (atomic.load(l.heap.refused) != 0) { ret nil; }
+    if (size > BIGGEST)                   { ret big(l.heap, kind, size); }
     var class: u64 = (size + 15) / 16 - 1;
     if (class > 7) {
         class = 8;
@@ -379,6 +402,7 @@ pub fun alloc(l: *Local, kind: u8, size: u64) *F.Head {
     }
     var f: *Free = l.free[class];
     if (f == nil) { f = refill(l, class); }
+    if (f == nil) { ret nil; }
     l.free[class] = f.next;
     memory.raw_zero(f::ptr, SIZES[class]::u64);
     val p: *F.Head = f::*F.Head;
@@ -393,8 +417,8 @@ pub fun alloc(l: *Local, kind: u8, size: u64) *F.Head {
 # h: the heap
 pub fun join(l: *Local, h: *Heap) {
     l.heap       = h;
-    l.remembered = list.init[*F.Head](h.a);
-    l.dropped    = list.init[*F.Head](h.a);
+    l.remembered = list.init_soft[*F.Head](h.a);
+    l.dropped    = list.init_soft[*F.Head](h.a);
 }
 
 # let go of what a thread's own part of a heap holds

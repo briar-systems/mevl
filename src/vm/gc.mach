@@ -2,6 +2,7 @@
 # and then has the heap sweep the rest. it runs only while no task does
 use monotonic: mevl.core.clock;
 use mevl.core.list;
+use mevl.core.shared;
 use F: mevl.image.format;
 use mevl.vm.fail;
 use mevl.vm.heap;
@@ -372,11 +373,17 @@ fun part(vm: *Vm, until: i64) bool {
 #        marking goes on either way
 # whole: 1 to finish a full collection in this stop
 pub fun collect(vm: *Vm, full: bool, whole: bool) {
-    val h:         *Heap = ?vm.heap;
-    val begun:     i64   = monotonic.now();
-    val requested: i64   = atomic.load(?h.due);
-    val marking:   bool  = h.marking || full || whole;
-    var i:         u64   = 0;
+    val h: *Heap = ?vm.heap;
+    # a vm that ran out of memory collects no more: what its lists dropped
+    # would be freed while it lives. dnit frees all of it at the end
+    if (shared.refused(?vm.shared)) {
+        atomic.store(?h.due, 0);
+        ret;
+    }
+    val begun:     i64  = monotonic.now();
+    val requested: i64  = atomic.load(?h.due);
+    val marking:   bool = h.marking || full || whole;
+    var i:         u64  = 0;
     for (i < vm.nworkers::u64) {
         sync.vacate(vm, ?vm.workers[i]);
         i = i + 1;
@@ -393,6 +400,10 @@ pub fun collect(vm: *Vm, full: bool, whole: bool) {
         done = part(vm, until);
     }
     val traced: i64 = monotonic.now();
+    if (shared.refused(?vm.shared)) {
+        atomic.store(?h.due, 0);
+        ret;
+    }
     if (done) { end(vm, marking); }
     or        { heap.resume(h); }
     val finished: i64         = monotonic.now();

@@ -1,0 +1,61 @@
+use std.text
+
+fun hit()
+
+var kept: []any = []
+
+fun fill(out: @num, count: num) do
+    for i in 1..count do
+        out.send(i)
+    end
+    out.done()
+end
+
+fun counter() fun() num do
+    var n: num = 0
+    ret fun() num do
+        n = n + 1
+        ret n
+    end
+end
+
+# goes n calls deep, which makes its task's room grow
+fun deep(n: num) num do
+    if n == 0 do
+        ret 0
+    end
+    ret 1 + deep(n - 1)
+end
+
+# makes a little of everything a program makes, and gives a total of it
+fun work() num do
+    var made: []rec = []
+    for i in 1..200 do
+        made.push({ n: i, name: "item {i}", parts: text.split("a,b,c", ",") })
+    end
+    var ch:  @num = []
+    var t:   task = run fill(ch, 50)
+    var sum: num  = 0
+    for v in ch do
+        sum = sum + v
+    end
+    t.wait()
+    var e: err = try do
+        ch.send(1)
+    end
+    var next: fun() num = counter()
+    next()
+    kept.push(made)
+    ret sum + next() + e.message.len + deep(300)
+end
+
+# grows without end inside a try, which must not take the failure
+fun hog() do
+    var e: err = try do
+        var all: []str = []
+        for do
+            all.push("piece {all.len}")
+        end
+    end
+    hit()
+end
