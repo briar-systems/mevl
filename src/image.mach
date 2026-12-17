@@ -1,0 +1,23 @@
+# a compiled program as a host holds it: bytes laid out as mevl.image.format
+# says. mevl.compile makes one and mevl.vm runs one. where the bytes come
+# from or go, a file, the network or the host's own memory, is the host's to say
+use F: mevl.image.format;
+use std.types.bool.bool;
+
+# the bytes of a compiled program. whoever made them owns them
+# ---
+# data: the first byte. it may sit on any boundary
+# len:  how many bytes there are
+pub rec Image {
+    data: *u8;
+    len:  u64;
+}
+
+# whether bytes begin as an image does, and not as source. this says nothing
+# of what follows them
+# ---
+# i:   the bytes
+# ret: 1 when they open as an image
+pub fun marked(i: Image) bool {
+    ret F.marked(i.data, i.len);
+}

@@ -1,3 +1,5 @@
 # the static library: all of mevl a host reaches
 
+fwd mevl.compile;
+fwd mevl.image;
 fwd mevl.vm;

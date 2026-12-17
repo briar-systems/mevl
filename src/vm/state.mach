@@ -268,15 +268,13 @@ pub val CUT_HOST:  i64 = 2;  # a host call was cut off because the host interrup
 # held:        values the host asked to keep
 # out:         where console output goes
 # err:         where problems go
-# ctx:         the host's own pointer, which out, err and find are given
-# find:        the host's own files: given ctx and a use path, sets the text and gives
-#              1, or gives 0. nil when the host has none
+# ctx:         the host's own pointer, which out and err are given
 # out_guard:   held while out or err is written to, so one writer at a time
 # input:       what console.read has taken from its input and not yet handed out
 # input_at:    how many bytes of input were handed out already
 # input_lock:  held while console.read takes from input
 # unclaimed:   tasks that failed with nobody waiting for them, linked by next
-# owned:       an image the vm compiled for itself, which goes when the vm does.
+# owned:       the vm's copy of its image, which goes when the vm does.
 #              nil when it has none
 # words:       how many 8-byte words owned takes
 # result:      what the last host call gave back, kept alive until the next
@@ -286,7 +284,7 @@ pub rec Vm {
     shared:      Shared;
     a:           *A.Allocator;
     heap:        Heap;
-    image:       F.Image;
+    image:       F.Opened;
     protos:      *Proto;
     texts:       *Value;
     globals:     *Value;
@@ -318,7 +316,6 @@ pub rec Vm {
     out:         Output;
     err:         Output;
     ctx:         ptr;
-    find:        fun(ptr, View, *View) bool;
     out_guard:   i64;
     input:       Buf;
     input_at:    u64;

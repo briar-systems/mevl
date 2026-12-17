@@ -1,22 +1,28 @@
 # the host's side of mevl, used the way an embedder uses it: test/host is a
 # small program, and each test loads it and works with it from outside
 use monotonic: mevl.core.clock;
-use mevl.build;
+use mevl.compile;
 use mevl.core.mem;
 use mevl.core.view;
+use mevl.image.Image;
 use mevl.vm;
 use mevl.vm.native;
 use A: std.allocator;
 use std.allocator.fixed;
 use std.allocator.heap;
 use std.allocator.testing;
+use std.collections.vector;
+use std.collections.vector.Vector;
 use fs: std.filesystem;
+use std.memory.raw_copy;
+use std.memory.raw_zero;
 use std.sync.atomic;
 use std.sync.thread;
 use std.sync.thread.Operation;
 use std.sync.thread.Thread;
 use std.system.os;
 use std.types.error.err;
+use std.types.result.res;
 use std.types.string.str;
 use std.types.view.View;
 
@@ -130,6 +136,47 @@ fun memory(m: *Memory) *A.Allocator {
     ret ?m.a;
 }
 
+# what the last compile a test asked for found wrong, empty when nothing
+#[testing]
+var told:  [16384]u8;
+#[testing]
+var ntold: u64 = 0;
+
+# the problems the last compile found, as text
+#[testing]
+fun problems() View {
+    ret View{data: ?told[0], len: ntold};
+}
+
+# compile a program as a host does, and load the image into a vm. held says
+# the first file is text in hand, else name is a file on disk. gives 0 when
+# the program has problems, which problems then gives, or the load fails
+#[testing]
+fun compiled(script: *vm.Vm, a: *A.Allocator, o: compile.Options, name: str, text: View, held: u1) u1 {
+    var made: compile.Result;
+    var ok:   u1 = 0;
+    if (held) { ok = compile.text(?made, a, o, name, text); }
+    or        { ok = compile.source(?made, a, o, name); }
+    ntold = made.problems.len;
+    if (ntold > $length_of(told)) { ntold = $length_of(told); }
+    raw_copy(?told[0], made.problems.data, ntold);
+    if (ok) { ok = vm.load(script, made.image); }
+    compile.dnit(?made);
+    ret ok;
+}
+
+# compile a program from its first file on disk and load it
+#[testing]
+fun from_file(script: *vm.Vm, a: *A.Allocator, name: str) u1 {
+    ret compiled(script, a, compile.Options{level: compile.FULL}, name, View{}, 0);
+}
+
+# compile a program whose first file is text in hand and load it
+#[testing]
+fun from_text(script: *vm.Vm, a: *A.Allocator, name: str, text: View) u1 {
+    ret compiled(script, a, compile.Options{level: compile.FULL}, name, text, 1);
+}
+
 # a vm with the test program in it. gives 0 when it did not load
 #[testing]
 fun start(script: *vm.Vm, a: *A.Allocator, threads: u32) u1 {
@@ -137,7 +184,7 @@ fun start(script: *vm.Vm, a: *A.Allocator, threads: u32) u1 {
     vm.native(script, "game.play", play);
     vm.native(script, "game.nap", nap);
     vm.native(script, "game.wrong", wrong);
-    ret vm.load_source(script, MAIN);
+    ret from_file(script, a, MAIN);
 }
 
 # whether a text has a part anywhere in it
@@ -214,66 +261,69 @@ test host__failure {
 
     # a file that is not there, and one that does not compile
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
-    if (vm.load_source(?script, "test/host/absent.mevl")) { ret 9; }
-    if (vm.failure(?script).len == 0)                     { ret 10; }
-    if (vm.call(?script, vm.NIL, nil))                    { ret 11; }
+    if (from_file(?script, a, "test/host/absent.mevl")) { ret 9; }
+    if (!holds(problems(), "cannot read"))              { ret 10; }
+    if (vm.call(?script, vm.NIL, nil))                  { ret 11; }
     vm.dnit(?script);
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
-    if (vm.load_source(?script, "test/corpus/mistakes.mevl"))                 { ret 12; }
-    if (!holds(vm.failure(?script), "a num belongs here, and this is a str")) { ret 13; }
+    if (from_file(?script, a, "test/corpus/mistakes.mevl"))          { ret 12; }
+    if (!holds(problems(), "a num belongs here, and this is a str")) { ret 13; }
     vm.dnit(?script);
 }
 
 test host__kinds {
     var m:      Memory;
     val a:      *A.Allocator = memory(?m);
-    var image:  View;
-    var said:   View;
     var script: vm.Vm;
     var out:    vm.Value     = vm.NIL;
-    var files:  build.Files  = build.Files{a: a};
-    if (!build.file(?files, view.of("test/host/kinds.mevl"), 0, ?image, ?said)) { ret 1; }
-    val wrote: err[fs.FsError] = fs.write_bytes(COMPILED, image.data, image.len, 0o644);
+    var made:   compile.Result;
+    if (!compile.source(?made, a, compile.Options{}, "test/host/kinds.mevl")) { ret 1; }
+    val wrote: err[fs.FsError] = fs.write_bytes(COMPILED, made.image.data, made.image.len, 0o644);
+    compile.dnit(?made);
     if (sel wrote.err) { ret 2; }
 
-    # a compiled file loads as an image, and a second load is refused
+    # an image the host reads from a file loads, and a second load is refused
+    val got: res[Vector[u8], fs.FsError] = fs.read_bytes(a, COMPILED);
+    if (sel got.err) { ret 3; }
+    var bytes: Vector[u8] = got.ok;
+    val image: Image      = Image{data: bytes.data, len: bytes.len};
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
-    if (!vm.load_image(?script, COMPILED))                                { ret 3; }
-    if (!vm.call(?script, vm.get(?script, "kinds", "double"), ?out, 4.0)) { ret 4; }
-    if (vm.as_num(out) != 8.0)                                            { ret 5; }
-    if (vm.load_image(?script, COMPILED))                                 { ret 6; }
-    if (!holds(vm.failure(?script), "already holds a program"))           { ret 7; }
+    if (!vm.load(?script, image))                                         { ret 4; }
+    if (!vm.call(?script, vm.get(?script, "kinds", "double"), ?out, 4.0)) { ret 5; }
+    if (vm.as_num(out) != 8.0)                                            { ret 6; }
+    if (vm.load(?script, image))                                          { ret 7; }
+    if (!holds(vm.failure(?script), "already holds a program"))           { ret 8; }
     vm.dnit(?script);
 
-    # it is refused as source, and none of it runs
+    # the vm keeps its own copy: the host's bytes can go once it has loaded
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
-    if (vm.load_source(?script, COMPILED))                                     { ret 8; }
-    if (!holds(vm.failure(?script), "this is a compiled program, not source")) { ret 9; }
-    if (!vm.is_nil(vm.get(?script, "kinds", "double")))                        { ret 10; }
-    # a vm that refused a file takes another
-    if (!vm.load_source(?script, "test/host/kinds.mevl")) { ret 11; }
+    if (!vm.load(?script, image)) { ret 9; }
+    raw_zero(bytes.data::ptr, bytes.len);
+    vector.dnit[u8](?bytes);
+    if (!vm.call(?script, vm.get(?script, "kinds", "double"), ?out, 5.0)) { ret 10; }
+    if (vm.as_num(out) != 10.0)                                           { ret 11; }
+    vm.dnit(?script);
+
+    # an image is refused as source
+    if (compile.source(?made, a, compile.Options{}, COMPILED))           { ret 12; }
+    if (!holds(made.problems, "this is a compiled program, not source")) { ret 13; }
+    compile.dnit(?made);
+
+    # source is refused as an image, and none of it runs
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    val text: View = view.of("var n: num = 1\n");
+    if (vm.load(?script, Image{data: text.data, len: text.len})) { ret 14; }
+    if (!holds(vm.failure(?script), "this is not a mevl image")) { ret 15; }
+    if (!vm.is_nil(vm.get(?script, "kinds", "double")))          { ret 16; }
+    # a vm that refused a program takes another
+    if (!from_file(?script, a, "test/host/kinds.mevl")) { ret 17; }
     vm.dnit(?script);
 
     # a vm that refused a program for a native it lacks ends clean after another refusal
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
-    if (vm.load_source(?script, MAIN))                            { ret 16; }
-    if (!holds(vm.failure(?script), "this host does not supply")) { ret 17; }
-    if (vm.load_image(?script, MAIN))                             { ret 18; }
-    vm.dnit(?script);
-    # and takes a program it can run
-    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
-    if (vm.load_source(?script, MAIN))                                    { ret 19; }
-    if (!vm.load_image(?script, COMPILED))                                { ret 20; }
-    if (!vm.call(?script, vm.get(?script, "kinds", "double"), ?out, 5.0)) { ret 21; }
-    if (vm.as_num(out) != 10.0)                                           { ret 22; }
-    vm.dnit(?script);
-
-    # source is refused as an image, and so is a file that is not there
-    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
-    if (vm.load_image(?script, "test/host/kinds.mevl"))                    { ret 12; }
-    if (!holds(vm.failure(?script), "this is not a mevl image"))           { ret 13; }
-    if (vm.load_image(?script, "test/host/absent.mevlc"))                  { ret 14; }
-    if (!holds(vm.failure(?script), "cannot read test/host/absent.mevlc")) { ret 15; }
+    if (from_file(?script, a, MAIN))                              { ret 18; }
+    if (!holds(vm.failure(?script), "this host does not supply")) { ret 19; }
+    if (vm.load(?script, Image{data: text.data, len: text.len}))  { ret 20; }
     vm.dnit(?script);
 }
 
@@ -309,7 +359,7 @@ test host__nested {
         refused = 0;
         vm.init(?script, a, vm.Options{threads: threads, out: echo, err: quiet, ctx: (?script)::ptr});
         vm.native(?script, "nested.again", again);
-        if (!vm.load_source(?script, "test/host/nested.mevl")) { ret 1; }
+        if (!from_file(?script, a, "test/host/nested.mevl")) { ret 1; }
         inner = vm.get(?script, "nested", "inner");
         # a native's call into its own vm is refused, and the call it is part of goes on
         if (!vm.call(?script, vm.get(?script, "nested", "outer"), ?out, 1.0)) { ret 2; }
@@ -357,7 +407,7 @@ test host__cut {
     for (threads <= 4) {
         vm.init(?script, a, vm.Options{threads: threads, out: quiet, err: quiet});
         vm.native(?script, "cut.doze", doze);
-        if (!vm.load_source(?script, "test/host/cut.mevl")) { ret 1; }
+        if (!from_file(?script, a, "test/host/cut.mevl")) { ret 1; }
         # a loop with no end is cut off at the limit, through its try, and its lock is let go
         vm.limit(?script, 0.05);
         if (vm.call(?script, vm.get(?script, "cut", "spin"), nil)) { ret 2; }
@@ -404,12 +454,12 @@ test host__cut {
 
         # top-level code with no end is cut off too. the vm keeps what the program had made
         vm.init(?script, a, vm.Options{threads: threads, out: quiet, err: quiet, limit: 0.05});
-        if (vm.load_source(?script, "test/host/stuck.mevl")) { ret 22; }
-        if (!timed_out(?script))                             { ret 23; }
+        if (from_file(?script, a, "test/host/stuck.mevl")) { ret 22; }
+        if (!timed_out(?script))                           { ret 23; }
         vm.limit(?script, 0.0);
         if (!vm.call(?script, vm.get(?script, "stuck", "ask"), ?out)) { ret 24; }
         if (vm.as_num(out) < 2.0)                                     { ret 25; }
-        if (vm.load_source(?script, "test/host/stuck.mevl"))          { ret 26; }
+        if (from_file(?script, a, "test/host/stuck.mevl"))            { ret 26; }
         vm.dnit(?script);
         threads = threads + 3;
     }
@@ -437,50 +487,50 @@ fun find(ctx: ptr, path: View, text: *View) u1 {
 
 test host__served {
     var m:      Memory;
-    val a:      *A.Allocator = memory(?m);
+    val a:      *A.Allocator    = memory(?m);
     var script: vm.Vm;
-    var out:    vm.Value     = vm.NIL;
-    # text the host holds loads, and the file it uses is the host's too
-    vm.init(?script, a, vm.Options{out: quiet, err: quiet, find: find});
-    if (!vm.load_text(?script, "mods.intro", view.of("use lib.help\n\nfun go(n: num) num do\n    ret help.twice(n) + 1\nend\n"))) { ret 1; }
-    if (!vm.call(?script, vm.get(?script, "mods.intro", "go"), ?out, 4.0))                                                        { ret 2; }
-    if (vm.as_num(out) != 9.0)                                                                                                    { ret 3; }
+    var out:    vm.Value        = vm.NIL;
+    val served: compile.Options = compile.Options{find: find, level: compile.FULL};
+    # text the host holds compiles, and the file it uses is the host's too
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    if (!compiled(?script, a, served, "mods.intro", view.of("use lib.help\n\nfun go(n: num) num do\n    ret help.twice(n) + 1\nend\n"), 1)) { ret 1; }
+    if (!vm.call(?script, vm.get(?script, "mods.intro", "go"), ?out, 4.0))                                                                  { ret 2; }
+    if (vm.as_num(out) != 9.0)                                                                                                              { ret 3; }
     vm.dnit(?script);
 
     # a file on disk asks the host before it looks beside itself
-    vm.init(?script, a, vm.Options{out: quiet, err: quiet, find: find});
-    if (!vm.load_source(?script, "test/host/uses.mevl"))             { ret 4; }
-    if (!vm.call(?script, vm.get(?script, "uses", "go"), ?out, 1.0)) { ret 5; }
-    if (vm.as_num(out) != 3.0)                                       { ret 6; }
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    if (!compiled(?script, a, served, "test/host/uses.mevl", View{}, 0)) { ret 4; }
+    if (!vm.call(?script, vm.get(?script, "uses", "go"), ?out, 1.0))     { ret 5; }
+    if (vm.as_num(out) != 3.0)                                           { ret 6; }
     vm.dnit(?script);
 
     # text never reads the disk: kinds.mevl is beside this test's files, and is not found
-    vm.init(?script, a, vm.Options{out: quiet, err: quiet, find: find});
-    if (vm.load_text(?script, "test.host.other", view.of("use test.host.kinds\n"))) { ret 7; }
-    if (!holds(vm.failure(?script), "test/host/other.mevl:1"))                      { ret 8; }
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    if (compiled(?script, a, served, "test.host.other", view.of("use test.host.kinds\n"), 1)) { ret 7; }
+    if (!holds(problems(), "test/host/other.mevl:1"))                                         { ret 8; }
     # a mistake in a file the host serves is shown under the name its path gives it
-    if (vm.load_text(?script, "main", view.of("use lib.broken\n"))) { ret 9; }
-    if (!holds(vm.failure(?script), "lib/broken.mevl:1"))           { ret 10; }
+    if (compiled(?script, a, served, "main", view.of("use lib.broken\n"), 1)) { ret 9; }
+    if (!holds(problems(), "lib/broken.mevl:1"))                              { ret 10; }
     # compiled bytes are not text
-    var image: View;
-    var said:  View;
-    var files: build.Files = build.Files{a: a};
-    if (!build.file(?files, view.of("test/host/kinds.mevl"), 0, ?image, ?said)) { ret 11; }
-    if (vm.load_text(?script, "main", image))                                   { ret 12; }
-    if (!holds(vm.failure(?script), "this is a compiled program, not source"))  { ret 13; }
+    var made: compile.Result;
+    if (!compile.source(?made, a, compile.Options{}, "test/host/kinds.mevl"))                      { ret 11; }
+    if (compiled(?script, a, served, "main", View{data: made.image.data, len: made.image.len}, 1)) { ret 12; }
+    if (!holds(problems(), "this is a compiled program, not source"))                              { ret 13; }
+    compile.dnit(?made);
     vm.dnit(?script);
 
     # text ends at its length, whatever bytes follow it, and so does what find gives
-    vm.init(?script, a, vm.Options{out: quiet, err: quiet, find: find});
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
     val long: View = view.of("use lib.cut\n\nvar n: num = cut.ONE + 1\n@@@ not mevl");
-    if (!vm.load_text(?script, "main", View{data: long.data, len: long.len - 12})) { ret 17; }
-    if (vm.as_num(vm.get(?script, "main", "n")) != 2.0)                            { ret 18; }
+    if (!compiled(?script, a, served, "main", View{data: long.data, len: long.len - 12}, 1)) { ret 17; }
+    if (vm.as_num(vm.get(?script, "main", "n")) != 2.0)                                      { ret 18; }
     vm.dnit(?script);
 
     # with no find, text can use std and nothing else
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
-    if (vm.load_text(?script, "main", view.of("use lib.help\n")))                                   { ret 14; }
-    if (!vm.load_text(?script, "main", view.of("use std.math\n\nvar big: num = math.max(1, 2)\n"))) { ret 15; }
+    if (from_text(?script, a, "main", view.of("use lib.help\n")))                                   { ret 14; }
+    if (!from_text(?script, a, "main", view.of("use std.math\n\nvar big: num = math.max(1, 2)\n"))) { ret 15; }
     if (vm.as_num(vm.get(?script, "main", "big")) != 2.0)                                           { ret 16; }
     vm.dnit(?script);
 }
@@ -506,7 +556,7 @@ test host__members {
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
     vm.native(?script, "member.point.shift", shift_point);
     vm.native(?script, "member.shift", shift_plain);
-    if (!vm.load_source(?script, "test/host/member.mevl"))        { ret 1; }
+    if (!from_file(?script, a, "test/host/member.mevl"))          { ret 1; }
     if (!vm.call(?script, vm.get(?script, "member", "go"), ?out)) { ret 2; }
     # 3 + 10, 3 + 100, and 1000 + 1
     if (vm.as_num(out) != 1117.0) { ret 3; }
@@ -515,7 +565,7 @@ test host__members {
     # the member is asked for by its own name, and a host without it is refused
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
     vm.native(?script, "member.shift", shift_plain);
-    if (vm.load_source(?script, "test/host/member.mevl"))                       { ret 4; }
+    if (from_file(?script, a, "test/host/member.mevl"))                         { ret 4; }
     if (!holds(vm.failure(?script), "this program needs 'member.point.shift'")) { ret 5; }
     vm.dnit(?script);
 }
@@ -568,7 +618,7 @@ test host__arguments {
     vm.native(?script, "main.strict", strict);
     vm.native(?script, "main.odd", odd);
     val text: str = "fun loose(level: num, loud: bool, name: str, track: num) num\nfun strict(level: num, loud: bool, name: str, track: num, what: any) num\nfun odd(x: any) num\n\nfun given() num do\n    ret loose(0.25, false, \"ab\", 3)\nend\n\nfun absent() num do\n    ret loose(nil, nil, nil, nil)\nend\n\nfun full() num do\n    ret strict(0.25, false, \"ab\", 3, {})\nend\n\nfun no_level() num do\n    ret strict(nil, true, \"ab\", 3, {})\nend\n\nfun no_loud() num do\n    ret strict(1, nil, \"ab\", 3, {})\nend\n\nfun no_name() num do\n    ret strict(1, true, nil, 3, {})\nend\n\nfun no_track() num do\n    ret strict(1, true, \"ab\", nil, {})\nend\n\nfun far_track() num do\n    ret strict(1, true, \"ab\", 9, {})\nend\n\nfun no_what() num do\n    ret strict(1, true, \"ab\", 3, nil)\nend\n\nfun odd_text() num do\n    ret odd(\"seven\")\nend\n\nfun odd_nil() num do\n    ret odd(nil)\nend\n";
-    if (!vm.load_text(?script, "main", view.of(text))) { ret 1; }
+    if (!from_text(?script, a, "main", view.of(text))) { ret 1; }
     var n: f64 = 0.0;
     # what is given is read as it is, and nil takes the default
     if (!argued(?script, "given", ?n) || n != 2028.0)  { ret 2; }
@@ -621,7 +671,7 @@ test host__natives {
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
     vm.native(?script, "game.play", play);
     vm.native(?script, "game.nap", nap);
-    if (vm.load_source(?script, MAIN))                                                                   { ret 13; }
+    if (from_file(?script, a, MAIN))                                                                     { ret 13; }
     if (!holds(vm.failure(?script), "this program needs 'game.wrong', which this host does not supply")) { ret 14; }
     vm.dnit(?script);
 
@@ -629,7 +679,7 @@ test host__natives {
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
     vm.forbid(?script, "std.file");
     if (!vm.is_nil(vm.array(?script)) || vm.type(?script, "main", "str") != vm.NO_TYPE) { ret 17; }
-    if (vm.load_source(?script, "test/host/needs_file.mevl"))                           { ret 15; }
+    if (from_file(?script, a, "test/host/needs_file.mevl"))                             { ret 15; }
     if (!holds(vm.failure(?script), "this program needs 'std.file."))                   { ret 16; }
     vm.dnit(?script);
 
@@ -637,7 +687,7 @@ test host__natives {
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
     vm.forbid(?script, "std.console.read");
     vm.native(?script, "nested.again", again);
-    if (!vm.load_source(?script, "test/host/nested.mevl"))          { ret 18; }
+    if (!from_file(?script, a, "test/host/nested.mevl"))            { ret 18; }
     if (!vm.call(?script, vm.get(?script, "nested", "shout"), nil)) { ret 19; }
     # the host can still reach it by name, and calling it fails
     if (vm.call(?script, vm.get(?script, "std.console", "read"), nil))               { ret 20; }
@@ -647,10 +697,10 @@ test host__natives {
     # naming it is enough to need it: kept as a value, handed to a function, or started as a task
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
     vm.forbid(?script, "std.console.read");
-    if (vm.load_text(?script, "main", view.of("use std.console\n\nvar f: fun() str = console.read\n")))                                            { ret 22; }
+    if (from_text(?script, a, "main", view.of("use std.console\n\nvar f: fun() str = console.read\n")))                                            { ret 22; }
     if (!holds(vm.failure(?script), "this program needs 'std.console.read'"))                                                                      { ret 23; }
-    if (vm.load_text(?script, "main", view.of("use std.console\n\nfun take(f: fun() str) do\nend\n\nfun go() do\n    take(console.read)\nend\n"))) { ret 24; }
-    if (vm.load_text(?script, "main", view.of("use std.console\n\nfun later() do\n    run console.read()\nend\n")))                                { ret 25; }
+    if (from_text(?script, a, "main", view.of("use std.console\n\nfun take(f: fun() str) do\nend\n\nfun go() do\n    take(console.read)\nend\n"))) { ret 24; }
+    if (from_text(?script, a, "main", view.of("use std.console\n\nfun later() do\n    run console.read()\nend\n")))                                { ret 25; }
     if (!holds(vm.failure(?script), "this program needs 'std.console.read'"))                                                                      { ret 26; }
     vm.dnit(?script);
 }
@@ -680,6 +730,7 @@ test host__values {
     if (!vm.set(?script, "main", "title", vm.NIL))                               { ret 17; }
     # a name in capitals stays what the program made it
     if (vm.as_num(vm.get(?script, "main", "LIMIT")) != 3.0 || vm.set(?script, "main", "LIMIT", vm.num(4.0))) { ret 19; }
+    if (!holds(vm.failure(?script), "a name in capitals can never be assigned again"))                       { ret 90; }
     if (!vm.is_nil(vm.get(?script, "main", "absent")) || !vm.is_nil(vm.get(?script, "absent", "title")))     { ret 18; }
 
     # records
@@ -838,7 +889,7 @@ test host__walk {
     val a:      *A.Allocator = memory(?m);
     var script: vm.Vm;
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
-    if (!vm.load_text(?script, "main", view.of("def point as {\n    x: num = 1\n    y: num\n}\n\nvar table: rec   = { title: \"low\", size: 3, gone: 1 }\nvar spot:  point = point{}\ntable[7]   = true\ntable.gone = nil\n"))) { ret 1; }
+    if (!from_text(?script, a, "main", view.of("def point as {\n    x: num = 1\n    y: num\n}\n\nvar table: rec   = { title: \"low\", size: 3, gone: 1 }\nvar spot:  point = point{}\ntable[7]   = true\ntable.gone = nil\n"))) { ret 1; }
     # a plain record gives each key it holds, text or not, in the order they were added
     val table: vm.Value = vm.get(?script, "main", "table");
     var place: u64      = 0;
@@ -924,7 +975,7 @@ fun churning(script: *vm.Vm, a: *A.Allocator, over: *A.Allocator, floor: u64) u1
     testing.counting_wrap(?counted, over);
     vm.init(script, over, vm.Options{threads: 1, out: quiet, err: quiet, floor: floor});
     vm.native(script, "main.tidy", tidy);
-    ret vm.load_text(script, "main", view.of(CHURN));
+    ret from_text(script, a, "main", view.of(CHURN));
 }
 
 # the most bytes a vm with a floor holds after any of eight calls that make garbage
@@ -1072,7 +1123,7 @@ test host__held {
     # natives on four threads hold and drop at once, and each leaves one record held
     vm.init(?script, a, vm.Options{threads: 4, out: quiet, err: quiet});
     vm.native(?script, "main.grip", grip);
-    if (!vm.load_text(?script, "main", view.of("fun grip(n: num) num\n\nfun all() num do\n    var tasks: []task = []\n    for n in 1..8 do\n        tasks.push(run grip(n))\n    end\n    var total: num = 0\n    for each in tasks do\n        total = total + each.wait()\n    end\n    ret total\nend\n"))) { ret 9; }
+    if (!from_text(?script, a, "main", view.of("fun grip(n: num) num\n\nfun all() num do\n    var tasks: []task = []\n    for n in 1..8 do\n        tasks.push(run grip(n))\n    end\n    var total: num = 0\n    for each in tasks do\n        total = total + each.wait()\n    end\n    ret total\nend\n"))) { ret 9; }
     var done: vm.Value = vm.NIL;
     if (!vm.call(?script, vm.get(?script, "main", "all"), ?done) || vm.as_num(done) != 8.0) { ret 10; }
     vm.collect(?script);
@@ -1135,7 +1186,7 @@ test host__wakes {
         vm.init(?script, a, vm.Options{threads: threads, out: quiet, err: quiet});
         vm.native(?script, "wakes.door", door);
         vm.native(?script, "wakes.open", open);
-        if (!vm.load_source(?script, "test/host/wakes.mevl")) { ret 1; }
+        if (!from_file(?script, a, "test/host/wakes.mevl")) { ret 1; }
         var out:   vm.Value = vm.NIL;
         var round: u32      = 0;
         for (round < 20) {
@@ -1191,7 +1242,18 @@ fun hit(c: *vm.Call) vm.Value {
     ret vm.NIL;
 }
 
-# a check compiles and links a program against the vm's natives, and runs none of it
+# compile a program as a host does, and check its image against a vm. gives 0
+# when the program has problems, which problems then gives, or the check fails
+#[testing]
+fun checked(script: *vm.Vm, a: *A.Allocator, name: str, text: View) u1 {
+    var made: compile.Result;
+    var ok:   u1 = compile.text(?made, a, compile.Options{level: compile.FULL}, name, text);
+    if (ok) { ok = vm.check(script, made.image); }
+    compile.dnit(?made);
+    ret ok;
+}
+
+# a check links an image against the vm's natives, and runs none of it
 test host__check {
     var m:      Memory;
     val a:      *A.Allocator = memory(?m);
@@ -1200,42 +1262,30 @@ test host__check {
     hits = 0;
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
     # a native the host does not supply fails the check as it fails the load
-    if (vm.check_text(?script, "probe", probe))                                                         { ret 1; }
+    if (checked(?script, a, "probe", probe))                                                            { ret 1; }
     if (!holds(vm.failure(?script), "this program needs 'probe.hit', which this host does not supply")) { ret 2; }
+    if (from_text(?script, a, "probe", probe))                                                          { ret 3; }
+    if (!holds(vm.failure(?script), "this program needs 'probe.hit', which this host does not supply")) { ret 4; }
     vm.native(?script, "probe.hit", hit);
-    if (!vm.check_text(?script, "probe", probe))   { ret 3; }
-    if (hits != 0 || vm.failure(?script).len != 0) { ret 4; }
-    # problems in the source are said in the words a load says them
-    if (vm.check_text(?script, "probe", view.of("fun hit()\n\nhit(1)\n"))) { ret 5; }
-    val why: View = vm.failure(?script);
-    if (vm.load_text(?script, "probe", view.of("fun hit()\n\nhit(1)\n"))) { ret 6; }
-    if (!view.eq(why, vm.failure(?script)))                               { ret 7; }
+    if (!checked(?script, a, "probe", probe))      { ret 5; }
+    if (hits != 0 || vm.failure(?script).len != 0) { ret 6; }
     # a check leaves the vm free to load, and a load runs the top level once
-    if (!vm.load_text(?script, "probe", probe)) { ret 8; }
-    if (hits != 1)                              { ret 9; }
+    if (!from_text(?script, a, "probe", probe)) { ret 7; }
+    if (hits != 1)                              { ret 8; }
     # a vm that holds a program refuses a check, as it refuses a load
-    if (vm.check_text(?script, "probe", probe))                         { ret 10; }
-    if (!holds(vm.failure(?script), "this vm already holds a program")) { ret 11; }
-    if (hits != 1)                                                      { ret 12; }
+    if (checked(?script, a, "probe", probe))                            { ret 9; }
+    if (!holds(vm.failure(?script), "this vm already holds a program")) { ret 10; }
+    if (hits != 1)                                                      { ret 11; }
     vm.dnit(?script);
 
     # a native the host took away fails the check
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
     vm.forbid(?script, "std.file");
-    if (vm.check_source(?script, "test/host/needs_file.mevl"))        { ret 13; }
-    if (!holds(vm.failure(?script), "this program needs 'std.file.")) { ret 14; }
-    if (vm.check_source(?script, "test/host/missing.mevl"))           { ret 15; }
-    if (!holds(vm.failure(?script), "missing"))                       { ret 16; }
-    vm.dnit(?script);
-
-    # with every native there, a check of the test program goes through and leaves it unloaded
-    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
-    vm.native(?script, "game.play", play);
-    vm.native(?script, "game.nap", nap);
-    vm.native(?script, "game.wrong", wrong);
-    if (!vm.check_source(?script, MAIN))              { ret 17; }
-    if (!vm.is_nil(vm.get(?script, "main", "sound"))) { ret 18; }
-    if (!vm.load_source(?script, MAIN))               { ret 19; }
-    if (vm.is_nil(vm.get(?script, "main", "sound")))  { ret 20; }
+    if (checked(?script, a, "probe", view.of("use std.file\n\nvar t: str = file.read(\"x\")\n"))) { ret 12; }
+    if (!holds(vm.failure(?script), "this program needs 'std.file."))                             { ret 13; }
+    # bytes that are no image fail it
+    val text: View = view.of("var n: num = 1\n");
+    if (vm.check(?script, Image{data: text.data, len: text.len})) { ret 14; }
+    if (!holds(vm.failure(?script), "this is not a mevl image"))  { ret 15; }
     vm.dnit(?script);
 }

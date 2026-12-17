@@ -26,15 +26,17 @@ Compiling always produces an image, and the vm only ever loads an image. Running
 | `src/opt` | the pass table, tree passes and code passes |
 | `src/back` | the emitter |
 | `src/image` | the instruction set and the image format |
+| `src/image.mach` | `mevl.image`, the `Image` a host holds |
 | `src/vm` | values, heap, objects, interpreter, scheduler, failures, and the two modules a native is written against |
-| `src/vm.mach` | `mevl.vm`, what a host imports: the vm put together with std and the compiler |
+| `src/vm.mach` | `mevl.vm`, what a host runs a program with: the vm put together with std |
+| `src/compile.mach` | `mevl.compile`, what a host compiles source with |
 | `src/std` | the standard library: `.mevl` declarations and their natives |
 | `src/lsp` | the language server |
 | `src/tool` | formatter, disassembler, problem printer, command line |
 | `src/test` | the test harnesses |
 | `src/build.mach` | source to image: the one place the pipeline is put together |
 
-Nothing in `front`, `opt` or `back` knows about the vm, and nothing under `src/vm` knows about source text. They meet only at `image`. `src/vm.mach` is the one place that reaches both, for `load_source`, and a host that never calls it carries no compiler: mach leaves out what is not reached.
+Nothing in `front`, `opt` or `back` knows about the vm, and nothing under `src/vm` knows about source text. They meet only at `image`, and so do `mevl.compile` and `mevl.vm`: neither imports the other, and a host that never compiles carries no compiler.
 
 `src/bin` holds the entries of what is built: `main.mach` for the command and `lib.mach` for the static library.
 

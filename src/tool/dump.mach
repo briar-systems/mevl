@@ -22,7 +22,7 @@ fun column(b: *Buf, from: u64, width: u64) {
 
 # one instruction on a line: how far into its function it is, its name, its
 # operands, and where it jumps to when it jumps
-fun word(b: *Buf, img: *F.Image, at: u32, i: u32) {
+fun word(b: *Buf, img: *F.Opened, at: u32, i: u32) {
     val info:  *C.Info = ?C.INFO[C.op(i)];
     val start: u64     = b.len;
     buf.text(b, "    ");
@@ -61,7 +61,7 @@ fun word(b: *Buf, img: *F.Image, at: u32, i: u32) {
 # ---
 # b:   buffer the text is added to
 # img: an image that F.open has opened
-pub fun dump(b: *Buf, img: *F.Image) {
+pub fun dump(b: *Buf, img: *F.Opened) {
     var n: u32 = 0;
     for (n < img.head.funs.count) {
         val f: *F.FunRec = ?img.funs[n];

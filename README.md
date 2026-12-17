@@ -51,15 +51,20 @@ The `mevl` command is left in `out/<target>/release/bin/`.
 
 ## Embed
 
-A host imports one module, `mevl.vm`.
+A host compiles source to an image with `mevl.compile`, and runs the image with `mevl.vm`.
 
 ```mach
+use mevl.compile;
 use mevl.vm;
+
+var made: compile.Result;
+if (!compile.source(?made, ?allocator, compile.Options{level: compile.FULL}, "script/game.mevl")) { complain(made.problems); }
 
 var script: vm.Vm;
 vm.init(?script, ?allocator, vm.Options{});
 vm.native(?script, "game.spawn", spawn);
-if (!vm.load_source(?script, "script/game.mevl")) { complain(vm.failure(?script)); }
+if (!vm.load(?script, made.image)) { complain(vm.failure(?script)); }
+compile.dnit(?made);
 vm.call(?script, vm.get(?script, "game", "update"), nil, 0.016);
 vm.dnit(?script);
 ```
