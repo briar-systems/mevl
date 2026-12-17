@@ -233,6 +233,7 @@ A `vm.Value` is a value of the program as the host holds it. It is a type of its
 | `str(vm, view)` | `is_str(v)`, `as_str(v)` |
 | `record(vm)` | `is_record(v)`, `at(vm, v, key)`, `put(vm, v, key, value)`, `next(vm, v, place, key, value)` |
 | `array(vm)` | `is_array(v)`, `len(v)`, `item(v, i)`, `push(vm, v, value)` |
+| `array_of(vm, type(vm, file, name))` | an array of the items a type of the program names |
 | `make(vm, file, name)` | a strict record of a type the program declares, as `name{}` makes it |
 | | `is_fun(v)`, `equal(a, b)` |
 
@@ -253,6 +254,14 @@ A `vm.Value` is a value of the program as the host holds it. It is a type of its
   A plain record gives its keys in the order they were added, and a key is any value, not only text. A strict record gives each field by its name. Setting a key the record has is safe while stepping. Adding one is not: the walk may then miss a key.
 - `make` gives each field its default, exactly as `name{}` does in the program. It runs no code of the program, so it cannot fail and a native can use it.
 - `array` gives `nil` until the vm holds a program.
+- `array` makes a `[]any`, which a program's `[]str` refuses. To hand a program a typed array, find its item type with `type` and make the array with `array_of`:
+
+  ```mach
+  val words: vm.Value = vm.array_of(?script, vm.type(?script, "main", "str"));
+  vm.push(?script, words, vm.str(?script, view.of("one")));
+  ```
+
+  `type` reads a type as source writes it: `num`, `str`, `[]num`, `@str`, or a type the file names, such as `player` or `[]player`. Built-in types read the same in any file. The program has an array type only where it names one, so `[][]str` is found only in a program that writes it, and no program can need one it never names. A function type cannot be named this way. `type` gives `NO_TYPE` and `failure` says why when there is no such type. `array_of` of `NO_TYPE` gives `nil`, so the two can be chained. A type stays good while the vm holds the program it was found in.
 - The text given to `fail` is copied, so it can be built in a buffer of the native's own.
 
 ### How long a value lasts

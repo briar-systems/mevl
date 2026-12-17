@@ -628,9 +628,9 @@ test host__natives {
     # nor with one the host has taken away. a vm with no program makes no array
     vm.init(?script, a, vm.Options{out: quiet, err: quiet});
     vm.forbid(?script, "std.file");
-    if (!vm.is_nil(vm.array(?script)))                                { ret 17; }
-    if (vm.load_source(?script, "test/host/needs_file.mevl"))         { ret 15; }
-    if (!holds(vm.failure(?script), "this program needs 'std.file.")) { ret 16; }
+    if (!vm.is_nil(vm.array(?script)) || vm.type(?script, "main", "str") != vm.NO_TYPE) { ret 17; }
+    if (vm.load_source(?script, "test/host/needs_file.mevl"))                           { ret 15; }
+    if (!holds(vm.failure(?script), "this program needs 'std.file."))                   { ret 16; }
     vm.dnit(?script);
 
     # a native taken away stops only the programs that name it: this one prints, and never reads
@@ -721,6 +721,21 @@ test host__values {
     if (!vm.call(?script, vm.get(?script, "main", "score"), ?out, p)) { ret 51; }
     if (vm.as_num(out) != 6.0)                                        { ret 52; }
     if (vm.call(?script, vm.get(?script, "main", "score"), ?out, r))  { ret 53; }
+
+    # an array the host makes of a type the program names is of that type
+    val made: vm.Value = vm.array_of(?script, vm.type(?script, "main", "str"));
+    if (!vm.push(?script, made, text) || vm.push(?script, made, vm.num(1.0)) || !vm.set(?script, "main", "names", made)) { ret 60; }
+    val team: vm.Value = vm.array_of(?script, vm.type(?script, "main", "player"));
+    if (!vm.push(?script, team, p) || vm.push(?script, team, r) || !vm.set(?script, "main", "team", team)) { ret 61; }
+    val row:  vm.Value = vm.array_of(?script, vm.type(?script, "", "num"));
+    val grid: vm.Value = vm.array_of(?script, vm.type(?script, "main", "[]num"));
+    if (!vm.push(?script, grid, row) || vm.push(?script, grid, made) || !vm.set(?script, "main", "grid", grid)) { ret 62; }
+    if (vm.set(?script, "main", "grid", row))                                                                   { ret 63; }
+    # a type the program never names is none, and a type's name is found only in its own file
+    if (vm.type(?script, "main", "[][][]str") != vm.NO_TYPE)                                                                                              { ret 64; }
+    if (!holds(vm.failure(?script), "the program has no such type"))                                                                                      { ret 65; }
+    if (vm.type(?script, "main", "absent") != vm.NO_TYPE || vm.type(?script, "", "player") != vm.NO_TYPE || vm.type(?script, "main", "[]") != vm.NO_TYPE) { ret 66; }
+    if (!vm.is_nil(vm.array_of(?script, vm.NO_TYPE)))                                                                                                     { ret 67; }
     vm.dnit(?script);
 }
 

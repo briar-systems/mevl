@@ -78,6 +78,95 @@ pub fun array(vm: *Vm) Value {
     ret V.handle(V.obj(O.array_new(local(vm), vm.image.head.any, 0)::ptr));
 }
 
+# a type of the program, as the host names it to make an array of it. good for
+# as long as the vm holds the program it was found in
+pub def Type: u32;
+
+pub val NO_TYPE: Type = F.NONE;  # no type: what type gives when the program has none such
+
+# the one type the program has of a kind with no parts: num, bool, rec and so on
+fun plain(vm: *Vm, kind: u8) Type {
+    var i: u32 = 0;
+    for (i < vm.image.head.types.count) {
+        if (vm.image.types[i].kind == kind) { ret i; }
+        i = i + 1;
+    }
+    ret NO_TYPE;
+}
+
+# the array or channel type the program has over an item type
+fun over(vm: *Vm, kind: u8, item: Type) Type {
+    var i: u32 = 0;
+    for (item != NO_TYPE && i < vm.image.head.types.count) {
+        if (vm.image.types[i].kind == kind && vm.image.types[i].elem == item) { ret i; }
+        i = i + 1;
+    }
+    ret NO_TYPE;
+}
+
+# a type the program has, by the name it bears in source: str, player, []str,
+# [][]num, @str. a program has an array type only when it names it somewhere
+# ---
+# vm:   the vm that holds the program
+# file: the file whose type names the name may use, by the path a use names it
+#       by. a name of only built-in types reads the same in any file
+# name: the type as source writes it. a function type cannot be named
+# ret:  the type. NO_TYPE when the program has none such, and failure says why
+pub fun type(vm: *Vm, file: string.str, name: string.str) Type {
+    if (vm.globals == nil) {
+        refuse(vm, "the vm holds no program yet");
+        ret NO_TYPE;
+    }
+    # the brackets and channels are taken off the front, and put back from the inside out
+    var n:     View = view.of(name);
+    var kinds: u64  = 0;
+    var depth: u32  = 0;
+    var more:  u1   = 1;
+    for (more && depth < 64) {
+        if (n.len >= 2 && n.data[0] == '[' && n.data[1] == ']') { n = view.cut(n, 2, n.len::u32); }
+        or (n.len >= 1 && n.data[0] == '@') {
+            kinds = kinds | (1::u64 << depth::u64);
+            n     = view.cut(n, 1, n.len::u32);
+        }
+        or        { more = 0; }
+        if (more) { depth = depth + 1; }
+    }
+    val head: *F.Header = vm.image.head;
+    var t:    Type      = NO_TYPE;
+    if (view.is(n, "num"))  { t = head.num; }
+    or (view.is(n, "str"))  { t = head.str; }
+    or (view.is(n, "any"))  { t = head.any; }
+    or (view.is(n, "err"))  { t = head.err; }
+    or (view.is(n, "bool")) { t = plain(vm, F.T_BOOL); }
+    or (view.is(n, "rec"))  { t = plain(vm, F.T_REC); }
+    or (view.is(n, "task")) { t = plain(vm, F.T_TASK); }
+    or {
+        val e: *u32 = machine.find(vm, view.of(file), n);
+        if (e != nil && e[1] == F.EXPORT_TYPE) { t = e[2]; }
+    }
+    for (depth > 0) {
+        depth = depth - 1;
+        if (((kinds >> depth::u64) & 1) == 1) { t = over(vm, F.T_CHAN, t); }
+        or                                    { t = over(vm, F.T_ARRAY, t); }
+    }
+    if (t == NO_TYPE) { refuse(vm, "the program has no such type"); }
+    ret t;
+}
+
+# an empty array of a type of items
+# ---
+# vm:   the vm the array is made in
+# item: the type of each item, as type gives it
+# ret:  the array, a []item to the program. nil when item is NO_TYPE, and
+#       failure says why
+pub fun array_of(vm: *Vm, item: Type) Value {
+    if (vm.globals == nil || item >= vm.image.head.types.count) {
+        refuse(vm, "an array needs a type of the program's for its items");
+        ret NIL;
+    }
+    ret V.handle(V.obj(O.array_new(local(vm), item, 0)::ptr));
+}
+
 # a record of a type a file of the program defines, exactly as name{} makes it
 # in the program: each field at its default, or nil where it has none. nil when
 # there is no such type
