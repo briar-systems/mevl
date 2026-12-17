@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-17
+
+### Added
+
+- A vm whose allocator refuses it memory ends, and the host goes on. The call under way gives 0, every task in the vm ends, and no `try` takes it in. `failure` says the vm ran out of memory, and from then on `load`, `check`, `call` and `drain` give 0 with the same failure, `collect` does nothing, and the value helpers give nil. `dnit` gives everything back. Before, the process ended (#50).
+
+### Changed
+
+- Compiling and running are apart. `mevl.compile` makes an image from source with its own allocator: `compile.source(result, allocator, options, name)` reads the first file from disk, `compile.text(result, allocator, options, name, text)` takes it from the host, and `compile.dnit(result)` lets it go. `result.problems` says what is wrong when it gives 0. `Options` carries `find`, `ctx` and `level`. `mevl.image.Image{data, len}` is the program's bytes, and `mevl.vm` runs one and takes no source (#81).
+- `vm.load(vm, image)` takes an `Image` where it took a `View`, and copies it, so the bytes are the host's again once it gives back. `vm.check(vm, image)` checks one without running it (#81).
+- An image is version 4. A constant is exported as one, so `vm.set` refuses it by what the image says rather than by how its name is spelled. An image built by an earlier mevl is refused, and must be built again (#81).
+
+### Removed
+
+- `vm.load_source` and `vm.load_text`. Compile with `compile.source` or `compile.text` and pass `result.image` to `vm.load` (#81).
+- `vm.load_image`. Reading an image from a file is the host's, which then passes the bytes to `vm.load` (#81).
+- `vm.check_source` and `vm.check_text`. Compile, then `vm.check` (#81).
+- `vm.Options.find` and `vm.Finder`. A host that serves files gives `find` and `ctx` in `compile.Options`, and `compile.Finder` is its type (#81).
+
 ## [0.6.0] - 2026-12-17
 
 ### Added
