@@ -1179,3 +1179,63 @@ test host__bump {
         round = round + 1;
     }
 }
+
+# how many times the host's hit was called
+#[testing]
+var hits: u64 = 0;
+
+# a native that counts each call in hits
+#[testing]
+fun hit(c: *vm.Call) vm.Value {
+    hits = hits + 1;
+    ret vm.NIL;
+}
+
+# a check compiles and links a program against the vm's natives, and runs none of it
+test host__check {
+    var m:      Memory;
+    val a:      *A.Allocator = memory(?m);
+    var script: vm.Vm;
+    val probe:  View         = view.of("fun hit()\n\nhit()\n");
+    hits = 0;
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    # a native the host does not supply fails the check as it fails the load
+    if (vm.check_text(?script, "probe", probe))                                                         { ret 1; }
+    if (!holds(vm.failure(?script), "this program needs 'probe.hit', which this host does not supply")) { ret 2; }
+    vm.native(?script, "probe.hit", hit);
+    if (!vm.check_text(?script, "probe", probe))   { ret 3; }
+    if (hits != 0 || vm.failure(?script).len != 0) { ret 4; }
+    # problems in the source are said in the words a load says them
+    if (vm.check_text(?script, "probe", view.of("fun hit()\n\nhit(1)\n"))) { ret 5; }
+    val why: View = vm.failure(?script);
+    if (vm.load_text(?script, "probe", view.of("fun hit()\n\nhit(1)\n"))) { ret 6; }
+    if (!view.eq(why, vm.failure(?script)))                               { ret 7; }
+    # a check leaves the vm free to load, and a load runs the top level once
+    if (!vm.load_text(?script, "probe", probe)) { ret 8; }
+    if (hits != 1)                              { ret 9; }
+    # a vm that holds a program refuses a check, as it refuses a load
+    if (vm.check_text(?script, "probe", probe))                         { ret 10; }
+    if (!holds(vm.failure(?script), "this vm already holds a program")) { ret 11; }
+    if (hits != 1)                                                      { ret 12; }
+    vm.dnit(?script);
+
+    # a native the host took away fails the check
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    vm.forbid(?script, "std.file");
+    if (vm.check_source(?script, "test/host/needs_file.mevl"))        { ret 13; }
+    if (!holds(vm.failure(?script), "this program needs 'std.file.")) { ret 14; }
+    if (vm.check_source(?script, "test/host/missing.mevl"))           { ret 15; }
+    if (!holds(vm.failure(?script), "missing"))                       { ret 16; }
+    vm.dnit(?script);
+
+    # with every native there, a check of the test program goes through and leaves it unloaded
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    vm.native(?script, "game.play", play);
+    vm.native(?script, "game.nap", nap);
+    vm.native(?script, "game.wrong", wrong);
+    if (!vm.check_source(?script, MAIN))              { ret 17; }
+    if (!vm.is_nil(vm.get(?script, "main", "sound"))) { ret 18; }
+    if (!vm.load_source(?script, MAIN))               { ret 19; }
+    if (vm.is_nil(vm.get(?script, "main", "sound")))  { ret 20; }
+    vm.dnit(?script);
+}
