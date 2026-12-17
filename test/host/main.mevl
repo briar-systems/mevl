@@ -135,3 +135,7 @@ end
 fun abandon() do
     run doomed()
 end
+
+# arrays the host makes of the program's types
+var team: []player = []
+var grid: [][]num  = []
