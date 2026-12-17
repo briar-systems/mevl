@@ -9,10 +9,12 @@ use mevl.front.diag;
 use mevl.front.diag.Diags;
 use mevl.front.lexer;
 use mevl.front.lexer.Lexed;
+use mevl.front.spec;
 use T: mevl.front.token;
 use mevl.front.token.Token;
 use N: mevl.front.tree;
 use mevl.front.tree.Node;
+use F: mevl.image.format;
 use std.types.bool.bool;
 use std.types.string.str;
 use std.types.view.View;
@@ -703,7 +705,19 @@ fun text(p: *Parser, t: Token) *Node {
             var scratch: Diags       = diag.init(p.a);
             var inner:   List[Token] = lexer.lex_inner(p.a, p.text, i + 1, t.line, ?scratch);
             var q:       Parser      = Parser{a: p.a, text: p.text, toks: inner.items, soft: 1, diags: p.diags};
-            N.append(n, ?tail, expression(?q));
+            var value:   *Node       = expression(?q);
+            if (cur(?q).kind == T.COLON) {
+                val colon: Token = take(?q);
+                val end:   Token = inner.items[inner.len - 1];
+                val f:     *Node = N.node(p.a, N.FORMAT, colon.start, end.end, t.line);
+                var shape: F.Spec;
+                f.a    = value;
+                f.name = view.cut(p.text, colon.end, end.start);
+                val wrong: str = spec.read(f.name, ?shape);
+                if (wrong != nil) { problem(p, colon, wrong); }
+                value = f;
+            }
+            N.append(n, ?tail, value);
             val close: Token = cur(?q);
             if (close.kind != T.EOF) { problem(p, close, "only one value goes inside the braces"); }
             i    = inner.items[inner.len - 1].start + 1;

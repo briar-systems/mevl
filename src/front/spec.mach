@@ -1,0 +1,111 @@
+# the spec after the colon in "{x:spec}", read into the F.Spec the vm lays the
+# value out by. it reads [[fill]align][+][0][width][.places][form]
+use F: mevl.image.format;
+use std.types.bool.bool;
+use std.types.string.str;
+use std.types.view.View;
+
+# how many bytes the character that starts with a byte takes, 0 when it starts none
+fun size(lead: u8) u32 {
+    if (lead < 0x80)                 { ret 1; }
+    if (lead >= 0xc2 && lead < 0xe0) { ret 2; }
+    if (lead >= 0xe0 && lead < 0xf0) { ret 3; }
+    if (lead >= 0xf0 && lead < 0xf5) { ret 4; }
+    ret 0;
+}
+
+# the code point of the character at a place in a spec
+fun point(v: View, at: u32, n: u32) u32 {
+    if (n == 1) { ret v.data[at]::u32; }
+    var c: u32 = v.data[at]::u32 & (0x7f >> n);
+    var i: u32 = 1;
+    for (i < n) {
+        c = (c << 6) | (v.data[at + i]::u32 & 0x3f);
+        i = i + 1;
+    }
+    ret c;
+}
+
+# the alignment a byte stands for, ALIGN_NONE when it stands for none
+fun align_of(c: u8) u8 {
+    if (c == '<') { ret F.ALIGN_LEFT; }
+    if (c == '>') { ret F.ALIGN_RIGHT; }
+    if (c == '^') { ret F.ALIGN_CENTER; }
+    ret F.ALIGN_NONE;
+}
+
+# the form a byte stands for, FORM_PLAIN when it stands for none
+fun form_of(c: u8) u8 {
+    if (c == 'e') { ret F.FORM_EXP; }
+    if (c == 'x') { ret F.FORM_HEX; }
+    if (c == 'X') { ret F.FORM_HEXUP; }
+    if (c == 'b') { ret F.FORM_BIN; }
+    if (c == 'o') { ret F.FORM_OCT; }
+    ret F.FORM_PLAIN;
+}
+
+# the digits at a place as a number, moving the place past them
+fun count(v: View, at: *u32, n: *u32) bool {
+    var any: bool = 0;
+    for (@at < v.len::u32 && v.data[@at] >= '0' && v.data[@at] <= '9') {
+        if (@n <= F.SPEC_MOST) { @n = @n * 10 + (v.data[@at] - '0')::u32; }
+        @at = @at + 1;
+        any = 1;
+    }
+    ret any;
+}
+
+# read a spec
+# ---
+# v:   the bytes between the colon and the closing brace
+# s:   where the spec goes
+# ret: nil when it reads, else what is wrong with it
+pub fun read(v: View, s: *F.Spec) str {
+    @s = F.Spec{fill: ' ', width: 0, places: F.NONE, align: F.ALIGN_NONE, flags: 0, form: F.FORM_PLAIN, spare: 0};
+    var at:  u32 = 0;
+    val end: u32 = v.len::u32;
+    if (end > 0) {
+        val n: u32 = size(v.data[0]);
+        if (n == 0 || n > end) { ret "a format's fill must be one whole character"; }
+        if (n < end && align_of(v.data[n]) != F.ALIGN_NONE) {
+            s.fill  = point(v, 0, n);
+            s.align = align_of(v.data[n]);
+            at      = n + 1;
+        }
+        or (align_of(v.data[0]) != F.ALIGN_NONE) {
+            s.align = align_of(v.data[0]);
+            at      = 1;
+        }
+    }
+    if (at < end && v.data[at] == '+') {
+        s.flags = s.flags | F.SPEC_PLUS;
+        at      = at + 1;
+    }
+    if (at < end && v.data[at] == '0') {
+        s.flags = s.flags | F.SPEC_ZERO;
+        at      = at + 1;
+    }
+    count(v, ?at, ?s.width);
+    if (at < end && v.data[at] == '.') {
+        at       = at + 1;
+        s.places = 0;
+        if (!count(v, ?at, ?s.places)) { ret "a . in a format is followed by how many places"; }
+    }
+    if (at < end && form_of(v.data[at]) != F.FORM_PLAIN) {
+        s.form = form_of(v.data[at]);
+        at     = at + 1;
+    }
+    if (at < end)                                                                { ret "a format reads [[fill]align][+][0][width][.places][e x X b o], in that order"; }
+    if (s.width > F.SPEC_MOST || (s.places != F.NONE && s.places > F.SPEC_MOST)) { ret "a format's width and places go up to 4096"; }
+    if ((s.flags & F.SPEC_ZERO) != 0 && s.align != F.ALIGN_NONE)                 { ret "a format pads with zeros or aligns, not both"; }
+    if (s.form >= F.FORM_HEX && s.places != F.NONE)                              { ret "x, X, b and o write whole numbers, which have no places"; }
+    ret nil;
+}
+
+# whether a spec asks for what only a number has: a sign, zeros or a form
+# ---
+# s:   the spec
+# ret: 1 when it does
+pub fun numeric(s: *F.Spec) bool {
+    ret s.flags != 0 || s.form != F.FORM_PLAIN;
+}

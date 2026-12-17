@@ -10,10 +10,12 @@ use mevl.front.diag.Diags;
 use P: mevl.front.program;
 use mevl.front.program.Module;
 use mevl.front.program.Program;
+use mevl.front.spec;
 use T: mevl.front.token;
 use N: mevl.front.tree;
 use mevl.front.tree.Node;
 use mevl.front.tree.Type;
+use F: mevl.image.format;
 use std.types.bool.bool;
 use std.types.view.View;
 
@@ -735,6 +737,16 @@ fun expr(c: *Checker, n: *Node, want: *Type) *Type {
         for (part != nil) {
             value(c, part, nil);
             part = part.next;
+        }
+        n.type = c.p.t_str;
+    }
+    or (k == N.FORMAT) {
+        val t:     *Type = value(c, n.a, nil);
+        var shape: F.Spec;
+        spec.read(n.name, ?shape);
+        if (t.kind == N.T_STR && spec.numeric(?shape)) { error(c, n, "a str takes only a fill, an alignment, a width and .places in a format"); }
+        or (t.kind != N.T_STR && t.kind != N.T_NUM && t.kind != N.T_ANY && t.kind != N.T_ERROR && (spec.numeric(?shape) || shape.places != F.NONE)) {
+            error(c, n, "a ", P.shown(c.p, t), " takes only a fill, an alignment and a width in a format");
         }
         n.type = c.p.t_str;
     }

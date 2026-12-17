@@ -20,7 +20,7 @@ The word after a dot, and a key before a colon inside braces, is always a name a
 | Literal | Form |
 |---|---|
 | number | `12`, `1.5`, `1.5e9`, `0xff`, `1_000_000`. A fraction needs a digit after the dot |
-| text | `"hello {name}"`. Braces hold any expression. Escapes are `\n` `\t` `\r` `\0` `\\` `\"` `\{` |
+| text | `"hello {name}"`. Braces hold any expression, and a format after a `:`. Escapes are `\n` `\t` `\r` `\0` `\\` `\"` `\{` |
 | raw text | `'C:\dir\{x}'`. Taken as written. `''` inside is one single quote |
 | other | `true`, `false`, `nil` |
 
@@ -134,6 +134,39 @@ A value moves into a place when the types are the same, when the place is `any`,
 ### Text
 
 `+` joins two texts. `<` and its kin order text by bytes. `t.len` is its length in bytes. `t[i]` is the one-byte text at position `i`, and `t[a..b]` is a copy of that span.
+
+### Formats
+
+A `:` after the value in braces lays it out by a format: `"{price:.2}"`, `"{name:<10}"`, `"{byte:02X}"`. The format runs to the closing brace and reads
+
+```
+[[fill] align] ["+"] ["0"] [width] ["." places] [form]
+```
+
+| Part | Takes | Does |
+|---|---|---|
+| `align` | any value | `<` left, `>` right, `^` centered, the odd fill to the right. Numbers sit right and anything else left when none is given |
+| `fill` | any value | the character the width is padded with, a space when none is given. Any character but `{`, `}` and `"` |
+| `+` | a number | shows the sign when it is not negative too |
+| `0` | a number | pads with zeros between the sign and the digits. It takes no `align` |
+| `width` | any value | the fewest characters the text takes. Longer text is never cut |
+| `.places` | a number | digits after the point, rounded, never with an exponent. `"{2/3:.2}"` is `0.67` |
+| `.places` | text | the most characters kept. `"{name:<8.8}"` is always 8 wide |
+| `e` | a number | one digit, the point, `places` more and an exponent: `"{x:.3e}"` is `-3.498e13`. With no places, as few digits as read back as the same number |
+| `x` `X` `b` `o` | a whole number | base 16 in lower or upper case, base 2, base 8. A negative one starts with `-` |
+
+```
+"{name:*^9}"     ***ada***
+"{n:5}"             42
+"{n:08b}"        00101010
+"0x{addr:x}"     0x3f2a
+"{delta:+.1}"    +0.5
+```
+
+- A format the value's type cannot take is refused before the program runs. An `any`, or a `nil`, is held to it when it comes, and fails if it does not fit.
+- Width and places count characters, not bytes, so text with accents lines up.
+- `nan`, `inf` and `-inf` read the same in every form, and `0` pads them with spaces.
+- Width and places go up to 4096.
 
 ### Arrays
 

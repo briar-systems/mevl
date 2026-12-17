@@ -1,0 +1,268 @@
+# a value laid out as text by the format of "{x:format}": a number in the form
+# it asks for, text cut to its places, and either padded to its width
+use mevl.core.buf;
+use mevl.core.buf.Buf;
+use mevl.core.list;
+use F: mevl.image.format;
+use O: mevl.vm.object;
+use mevl.vm.ops;
+use mevl.vm.state.Vm;
+use V: mevl.vm.value;
+use mevl.vm.value.Value;
+use std.format;
+use std.io.writer;
+use std.memory;
+use std.types.bool.bool;
+use std.types.result.res;
+use std.types.view.View;
+
+pub val OK:        u8 = 0;
+pub val NO_NUMBER: u8 = 1;  # the format asks for a sign, zeros or a form, and the value is no number
+pub val NO_WHOLE:  u8 = 2;  # x, X, b or o, and the number is not whole or is past 2^64
+pub val NO_PLACES: u8 = 3;  # .places, and the value is neither a number nor text
+
+val SIG_MOST: u64 = 800;  # significant digits past which an f64's exact value has only zeros
+
+# lay a value out
+# ---
+# vm:  the vm the value is of
+# b:   where the text is added. it is laid out from where b ends
+# v:   the value
+# s:   the format
+# ret: OK, or NO_NUMBER, NO_WHOLE or NO_PLACES when the value does not fit the format
+pub fun lay(vm: *Vm, b: *Buf, v: Value, s: *F.Spec) u8 {
+    val start: u64  = b.len;
+    var right: bool = 0;
+    var zeros: bool = 0;
+    if (V.is_num(v)) {
+        val x:    f64 = V.as_num(v);
+        val sign: u64 = b.len;
+        if (s.form >= F.FORM_HEX) {
+            if (!whole(b, x, s)) { ret NO_WHOLE; }
+        }
+        or (s.form == F.FORM_EXP)                                           { exponent(b, x, s.places); }
+        or (s.places != F.NONE)                                             { fixed(b, x, s.places); }
+        or                                                                  { buf.number(b, x); }
+        if ((s.flags & F.SPEC_PLUS) != 0 && x == x && b.items[sign] != '-') { open(b, sign, 1, '+'); }
+        right = 1;
+        zeros = (s.flags & F.SPEC_ZERO) != 0 && x == x && x - x == 0.0;
+    }
+    or ((s.flags != 0 || s.form != F.FORM_PLAIN)) { ret NO_NUMBER; }
+    or (V.is(v, F.K_STR)) {
+        val text: *F.Str = V.head(v)::*F.Str;
+        var len:  u64    = text.len;
+        if (s.places != F.NONE) { len = cut(O.bytes(text), text.len, s.places); }
+        list.reserve[u8](b, len);
+        memory.raw_copy((?b.items[b.len])::ptr, O.bytes(text)::ptr, len);
+        b.len = b.len + len;
+    }
+    or (s.places != F.NONE) { ret NO_PLACES; }
+    or                      { ops.show(vm, b, v, 0); }
+    val chars: u64 = count(b, start);
+    if (chars >= s.width::u64) { ret OK; }
+    val more: u64 = s.width::u64 - chars;
+    if (zeros) {
+        var at: u64 = start;
+        if (b.items[at] == '-' || b.items[at] == '+') { at = at + 1; }
+        open(b, at, more, '0');
+        ret OK;
+    }
+    var align: u8 = s.align;
+    if (align == F.ALIGN_NONE && right) { align = F.ALIGN_RIGHT; }
+    var before: u64 = 0;
+    if (align == F.ALIGN_RIGHT)  { before = more; }
+    if (align == F.ALIGN_CENTER) { before = more / 2; }
+    pad(b, start, before, s.fill);
+    pad(b, b.len, more - before, s.fill);
+    ret OK;
+}
+
+# how many characters the bytes of b from start hold
+fun count(b: *Buf, start: u64) u64 {
+    var n: u64 = 0;
+    var i: u64 = start;
+    for (i < b.len) {
+        if ((b.items[i] & 0xc0) != 0x80) { n = n + 1; }
+        i = i + 1;
+    }
+    ret n;
+}
+
+# how many bytes the first places characters of some text take
+fun cut(bytes: *u8, len: u64, places: u32) u64 {
+    var n: u32 = 0;
+    var i: u64 = 0;
+    for (i < len) {
+        if ((bytes[i] & 0xc0) != 0x80) {
+            if (n == places) { ret i; }
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+    ret len;
+}
+
+# make room for n bytes at a place in b, each set to a byte
+fun open(b: *Buf, at: u64, n: u64, c: u8) {
+    list.reserve[u8](b, n);
+    memory.raw_move((?b.items[at + n])::ptr, (?b.items[at])::ptr, b.len - at);
+    var i: u64 = 0;
+    for (i < n) {
+        b.items[at + i] = c;
+        i               = i + 1;
+    }
+    b.len = b.len + n;
+}
+
+# put n copies of a character at a place in b
+fun pad(b: *Buf, at: u64, n: u64, fill: u32) {
+    if (n == 0) { ret; }
+    var one:  [4]u8;
+    var size: u64 = 1;
+    if (fill < 0x80) { one[0] = fill::u8; }
+    or (fill < 0x800) {
+        one[0] = (0xc0 | (fill >> 6))::u8;
+        one[1] = (0x80 | (fill & 0x3f))::u8;
+        size   = 2;
+    }
+    or (fill < 0x10000) {
+        one[0] = (0xe0 | (fill >> 12))::u8;
+        one[1] = (0x80 | ((fill >> 6) & 0x3f))::u8;
+        one[2] = (0x80 | (fill & 0x3f))::u8;
+        size   = 3;
+    }
+    or {
+        one[0] = (0xf0 | (fill >> 18))::u8;
+        one[1] = (0x80 | ((fill >> 12) & 0x3f))::u8;
+        one[2] = (0x80 | ((fill >> 6) & 0x3f))::u8;
+        one[3] = (0x80 | (fill & 0x3f))::u8;
+        size   = 4;
+    }
+    open(b, at, n * size, ' ');
+    var i: u64 = 0;
+    for (i < n * size) {
+        b.items[at + i] = one[i % size];
+        i               = i + 1;
+    }
+}
+
+# a whole number in base 16, 2 or 8. 0 when x is not whole or is past 2^64
+fun whole(b: *Buf, x: f64, s: *F.Spec) bool {
+    var m: f64 = x;
+    if (m < 0.0)                                                   { m = 0.0 - m; }
+    if (m != m || m >= 18446744073709551616.0 || m::u64::f64 != m) { ret 0; }
+    if (x < 0.0)                                                   { buf.byte(b, '-'); }
+    var base: u64 = 16;
+    if (s.form == F.FORM_BIN) { base = 2; }
+    if (s.form == F.FORM_OCT) { base = 8; }
+    var digits: [64]u8;
+    var at:     u64 = 64;
+    var rest:   u64 = m::u64;
+    for {
+        val d: u8 = (rest % base)::u8;
+        at = at - 1;
+        if (d < 10)                 { digits[at] = '0' + d; }
+        or (s.form == F.FORM_HEXUP) { digits[at] = 'A' + d - 10; }
+        or                          { digits[at] = 'a' + d - 10; }
+        rest = rest / base;
+        if (rest == 0) { brk; }
+    }
+    buf.add(b, View{data: ?digits[at], len: 64 - at});
+    ret 1;
+}
+
+# a number to places digits after the point, never with an exponent
+fun fixed(b: *Buf, x: f64, places: u32) {
+    val room: u64 = 330 + places::u64;
+    list.reserve[u8](b, room);
+    var mem:   writer.Memory;
+    var w:     writer.Writer               = writer.memory(?mem, ?b.items[b.len], room);
+    val wrote: res[u64, writer.WriteError] = format.write_f64_f(?w, x, places::u64);
+    b.len = b.len + mem.len;
+}
+
+# a number as one digit, the point, places more and its exponent: -3.498e13. with
+# no places, as few digits as read back as the same number
+fun exponent(b: *Buf, x: f64, places: u32) {
+    if (x != x || x - x != 0.0) {
+        buf.number(b, x);
+        ret;
+    }
+    # the digits come from text in either form, and are read back into this one
+    var t: Buf = buf.init(b.a);
+    if (places == F.NONE) { buf.number(?t, x); }
+    or {
+        var sig: u64 = places::u64 + 1;
+        if (sig > SIG_MOST) { sig = SIG_MOST; }
+        list.reserve[u8](?t, sig + 32);
+        var mem:   writer.Memory;
+        var w:     writer.Writer               = writer.memory(?mem, t.items, sig + 32);
+        val wrote: res[u64, writer.WriteError] = format.write_f64_g(?w, x, sig);
+        t.len = mem.len;
+    }
+    var digits: Buf  = buf.init(b.a);
+    var power:  i64  = 0;
+    var point:  bool = 0;
+    var lead:   bool = 1;
+    var i:      u64  = 0;
+    if (t.items[0] == '-') {
+        buf.byte(b, '-');
+        i = 1;
+    }
+    for (i < t.len && t.items[i] != 'e') {
+        val c: u8 = t.items[i];
+        if (c == '.') { point = 1; }
+        or (lead && c == '0') {
+            if (point) { power = power - 1; }
+        }
+        or {
+            if (!point && !lead) { power = power + 1; }
+            if (point && lead)   { power = power - 1; }
+            lead = 0;
+            buf.byte(?digits, c);
+        }
+        i = i + 1;
+    }
+    # a first digit before the point stands at power 0, each one after it one higher
+    if (i < t.len) {
+        i = i + 1;
+        var neg:  bool = 0;
+        var more: i64  = 0;
+        if (t.items[i] == '+') { i = i + 1; }
+        or (t.items[i] == '-') {
+            neg = 1;
+            i   = i + 1;
+        }
+        for (i < t.len) {
+            more = more * 10 + (t.items[i] - '0')::i64;
+            i    = i + 1;
+        }
+        if (neg) { more = 0 - more; }
+        power = power + more;
+    }
+    if (digits.len == 0) {
+        buf.byte(?digits, '0');
+        power = 0;
+    }
+    for (digits.len > 1 && digits.items[digits.len - 1] == '0') { digits.len = digits.len - 1; }
+    buf.byte(b, digits.items[0]);
+    var want: u64 = digits.len - 1;
+    if (places != F.NONE) { want = places::u64; }
+    if (want > 0) {
+        buf.byte(b, '.');
+        var k: u64 = 1;
+        for (k <= want) {
+            if (k < digits.len) { buf.byte(b, digits.items[k]); }
+            or                  { buf.byte(b, '0'); }
+            k = k + 1;
+        }
+    }
+    buf.byte(b, 'e');
+    if (power < 0) {
+        buf.byte(b, '-');
+        power = 0 - power;
+    }
+    buf.uint(b, power::u64);
+    buf.dnit(?t);
+    buf.dnit(?digits);
+}
