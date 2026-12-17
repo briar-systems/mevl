@@ -22,7 +22,7 @@ fun clock(c: *Call) Value {
 }
 
 fun sleep(c: *Call) Value {
-    val seconds: f64 = native.num(c, 0);
+    val seconds: f64 = native.arg_num(c, 0);
     if (c.failed || !(seconds > 0.0)) { ret handle.NIL; }
     # the task is parked, and whichever worker sees its time come runs it on
     c.parked = sync.sleep(c.vm, c.task, monotonic.now() + (seconds * 1000000000.0)::i64);

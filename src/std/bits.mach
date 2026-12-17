@@ -12,7 +12,7 @@ val MOST: f64 = 4294967295.0;  # the most a number can be and still be bits
 
 # value at of the call as bits. fails the call when it is not a whole number up to MOST
 fun bits(c: *Call, at: u32) u32 {
-    ret native.whole(c, at, MOST)::u32;
+    ret native.arg_whole(c, at, MOST)::u32;
 }
 
 fun band(c: *Call) Value {
@@ -32,13 +32,13 @@ fun bnot(c: *Call) Value {
 }
 
 fun shl(c: *Call) Value {
-    val by: u64 = native.whole(c, 1, 4294967295.0);
+    val by: u64 = native.arg_whole(c, 1, 4294967295.0);
     if (by > 31) { ret handle.num(0.0); }
     ret handle.num((bits(c, 0) << by::u32)::f64);
 }
 
 fun shr(c: *Call) Value {
-    val by: u64 = native.whole(c, 1, 4294967295.0);
+    val by: u64 = native.arg_whole(c, 1, 4294967295.0);
     if (by > 31) { ret handle.num(0.0); }
     ret handle.num((bits(c, 0) >> by::u32)::f64);
 }

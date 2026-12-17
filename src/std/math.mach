@@ -208,49 +208,49 @@ pub fun atan(y: f64, x: f64) f64 {
 }
 
 fun n_floor(c: *Call) Value {
-    ret handle.num(V.floor(native.num(c, 0)));
+    ret handle.num(V.floor(native.arg_num(c, 0)));
 }
 
 fun n_ceil(c: *Call) Value {
-    ret handle.num(0.0 - V.floor(0.0 - native.num(c, 0)));
+    ret handle.num(0.0 - V.floor(0.0 - native.arg_num(c, 0)));
 }
 
 fun n_round(c: *Call) Value {
-    val n: f64 = native.num(c, 0);
+    val n: f64 = native.arg_num(c, 0);
     ret handle.num(float.copysign_f64(V.floor(float.abs_f64(n) + 0.5), n));
 }
 
 fun n_sqrt(c: *Call) Value {
-    ret handle.num(float.sqrt_f64(native.num(c, 0)));
+    ret handle.num(float.sqrt_f64(native.arg_num(c, 0)));
 }
 
 fun n_pow(c: *Call) Value {
-    ret handle.num(pow(native.num(c, 0), native.num(c, 1)));
+    ret handle.num(pow(native.arg_num(c, 0), native.arg_num(c, 1)));
 }
 
 fun n_exp(c: *Call) Value {
-    ret handle.num(exp(native.num(c, 0)));
+    ret handle.num(exp(native.arg_num(c, 0)));
 }
 
 fun n_log(c: *Call) Value {
-    ret handle.num(log(native.num(c, 0)));
+    ret handle.num(log(native.arg_num(c, 0)));
 }
 
 fun n_sin(c: *Call) Value {
-    ret handle.num(sin(native.num(c, 0)));
+    ret handle.num(sin(native.arg_num(c, 0)));
 }
 
 fun n_cos(c: *Call) Value {
-    ret handle.num(cos(native.num(c, 0)));
+    ret handle.num(cos(native.arg_num(c, 0)));
 }
 
 fun n_tan(c: *Call) Value {
-    val n: f64 = native.num(c, 0);
+    val n: f64 = native.arg_num(c, 0);
     ret handle.num(sin(n) / cos(n));
 }
 
 fun n_atan(c: *Call) Value {
-    ret handle.num(atan(native.num(c, 0), native.num(c, 1)));
+    ret handle.num(atan(native.arg_num(c, 0), native.arg_num(c, 1)));
 }
 
 # a random number from 0 up to 1. each worker has numbers of its own, so tasks

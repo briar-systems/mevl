@@ -32,9 +32,9 @@ fun rest(text: View, from: u64) View {
 }
 
 fun find(c: *Call) Value {
-    val text: View = native.text(c, 0);
-    val part: View = native.text(c, 1);
-    val from: u64  = native.whole(c, 2, 9007199254740992.0);
+    val text: View = native.arg_text(c, 0);
+    val part: View = native.arg_text(c, 1);
+    val from: u64  = native.arg_whole(c, 2, 9007199254740992.0);
     if (c.failed || from == 0 || from > text.len + 1) { ret handle.NIL; }
     val at: u64 = seek(text, part, from - 1);
     if (at == text.len && part.len != 0) { ret handle.NIL; }
@@ -43,7 +43,7 @@ fun find(c: *Call) Value {
 
 # the call's text with each byte from low to high moved by a distance, as a new str
 fun shifted(c: *Call, low: u8, high: u8, by: u8) Value {
-    val text: View   = native.text(c, 0);
+    val text: View   = native.arg_text(c, 0);
     val made: *F.Str = O.str_new(?c.worker.local, text.len);
     var i:    u64    = 0;
     for (i < text.len) {
@@ -68,15 +68,15 @@ fun blank(b: u8) bool {
 }
 
 fun trim(c: *Call) Value {
-    var text: View = native.text(c, 0);
+    var text: View = native.arg_text(c, 0);
     for (text.len > 0 && blank(text.data[0])) { text = rest(text, 1); }
     for (text.len > 0 && blank(text.data[text.len - 1])) { text.len = text.len - 1; }
     ret handle.str(c.vm, text);
 }
 
 fun split(c: *Call) Value {
-    var text: View = native.text(c, 0);
-    val by:   View = native.text(c, 1);
+    var text: View = native.arg_text(c, 0);
+    val by:   View = native.arg_text(c, 1);
     if (c.failed) { ret handle.NIL; }
     val made: *O.Array = O.array_new(?c.worker.local, c.vm.image.head.str, 0);
     for {
@@ -92,7 +92,7 @@ fun split(c: *Call) Value {
 }
 
 fun join(c: *Call) Value {
-    val by: View = native.text(c, 1);
+    val by: View = native.arg_text(c, 1);
     if (c.failed)                           { ret handle.NIL; }
     if (!handle.is_array(native.arg(c, 0))) { ret native.fail(c, "value 1 of this call must be an array, and it is nil"); }
     val parts: *O.Array = V.head(native.arg(c, 0).bits)::*O.Array;
@@ -107,9 +107,9 @@ fun join(c: *Call) Value {
 }
 
 fun replace(c: *Call) Value {
-    var text: View = native.text(c, 0);
-    val old:  View = native.text(c, 1);
-    val new:  View = native.text(c, 2);
+    var text: View = native.arg_text(c, 0);
+    val old:  View = native.arg_text(c, 1);
+    val new:  View = native.arg_text(c, 2);
     if (c.failed)     { ret handle.NIL; }
     if (old.len == 0) { ret native.arg(c, 0); }
     val b: *Buf = ops.scratch(c.worker);
@@ -124,8 +124,8 @@ fun replace(c: *Call) Value {
 }
 
 fun byte(c: *Call) Value {
-    val text: View = native.text(c, 0);
-    val at:   u64  = native.whole(c, 1, 9007199254740992.0);
+    val text: View = native.arg_text(c, 0);
+    val at:   u64  = native.arg_whole(c, 1, 9007199254740992.0);
     if (c.failed) { ret handle.NIL; }
     if (at == 0 || at > text.len) {
         val b: *Buf = ops.scratch(c.worker);
@@ -139,7 +139,7 @@ fun byte(c: *Call) Value {
 }
 
 fun char(c: *Call) Value {
-    val code: u8 = native.whole(c, 0, 255.0)::u8;
+    val code: u8 = native.arg_whole(c, 0, 255.0)::u8;
     if (c.failed) { ret handle.NIL; }
     ret handle.str(c.vm, View{data: ?code, len: 1});
 }

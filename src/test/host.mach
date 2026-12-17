@@ -56,7 +56,7 @@ var strayed: u1 = 0;
 # game.nap(value): waits 2 ms outside the vm and gives its value back
 #[testing]
 fun nap(c: *vm.Call) vm.Value {
-    val n: f64 = native.num(c, 0);
+    val n: f64 = native.arg_num(c, 0);
     if (!hosting) { strayed = 1; }
     vm.leave(c);
     os.sleep(2000000);
@@ -287,8 +287,8 @@ var refused: u64 = 0;
 #[testing]
 fun again(c: *vm.Call) vm.Value {
     var out: vm.Value = vm.NIL;
-    if (vm.call(c.vm, inner, ?out, native.num(c, 0)))  { ret out; }
-    if (holds(vm.failure(c.vm), "this vm is running")) { refused = refused + 1; }
+    if (vm.call(c.vm, inner, ?out, native.arg_num(c, 0))) { ret out; }
+    if (holds(vm.failure(c.vm), "this vm is running"))    { refused = refused + 1; }
     vm.drain(c.vm);
     ret vm.num(-1.0);
 }
@@ -335,7 +335,7 @@ fun watchdog(arg: *u8) {
 # cut.doze(seconds): waits outside the vm, where no limit reaches, and gives 0
 #[testing]
 fun doze(c: *vm.Call) vm.Value {
-    val seconds: f64 = native.num(c, 0);
+    val seconds: f64 = native.arg_num(c, 0);
     vm.leave(c);
     os.sleep((seconds * 1000000000.0)::i64);
     vm.enter(c);
@@ -488,13 +488,13 @@ test host__served {
 # member.point.shift(by): a member, which is given the record it was called on first
 #[testing]
 fun shift_point(c: *vm.Call) vm.Value {
-    ret vm.num(vm.as_num(vm.at(c.vm, vm.arg(c, 0), "x")) + native.num(c, 1));
+    ret vm.num(vm.as_num(vm.at(c.vm, vm.arg(c, 0), "x")) + native.arg_num(c, 1));
 }
 
 # member.shift(n): a function of the same name beside the member
 #[testing]
 fun shift_plain(c: *vm.Call) vm.Value {
-    ret vm.num(native.num(c, 0) + 1.0);
+    ret vm.num(native.arg_num(c, 0) + 1.0);
 }
 
 test host__members {
@@ -517,6 +517,80 @@ test host__members {
     vm.native(?script, "member.shift", shift_plain);
     if (vm.load_source(?script, "test/host/member.mevl"))                       { ret 4; }
     if (!holds(vm.failure(?script), "this program needs 'member.point.shift'")) { ret 5; }
+    vm.dnit(?script);
+}
+
+# main.loose(level, loud, name, track): every value optional, each read through
+# the public helpers, and the four given back as one number
+#[testing]
+fun loose(c: *vm.Call) vm.Value {
+    val level: f64  = vm.arg_num_or(c, 0, 0.5);
+    val loud:  u1   = vm.arg_bool_or(c, 1, 1);
+    val name:  View = vm.arg_text_or(c, 2, view.of("none"));
+    val track: u64  = vm.arg_whole_or(c, 3, 8.0, 7);
+    ret vm.num(level * 100.0 + loud::f64 * 10.0 + track::f64 + name.len::f64 * 1000.0);
+}
+
+# main.strict(level, loud, name, track, what): every value required
+#[testing]
+fun strict(c: *vm.Call) vm.Value {
+    val level: f64      = vm.arg_num(c, 0);
+    val loud:  u1       = vm.arg_bool(c, 1);
+    val name:  View     = vm.arg_text(c, 2);
+    val track: u64      = vm.arg_whole(c, 3, 8.0);
+    val what:  vm.Value = vm.arg_some(c, 4);
+    if (vm.is_nil(what)) { ret vm.NIL; }
+    ret vm.num(level * 100.0 + loud::f64 * 10.0 + track::f64 + name.len::f64 * 1000.0);
+}
+
+# main.odd(x): a number read from an any, which may hold anything
+#[testing]
+fun odd(c: *vm.Call) vm.Value {
+    ret vm.num(vm.arg_num_or(c, 0, 1.0));
+}
+
+# load a program that calls the argument natives, and run one of its functions,
+# giving whether it ran and the number it gave back
+#[testing]
+fun argued(script: *vm.Vm, name: str, out: *f64) u1 {
+    var got: vm.Value = vm.NIL;
+    if (!vm.call(script, vm.get(script, "main", name), ?got)) { ret 0; }
+    @out = vm.as_num(got);
+    ret 1;
+}
+
+test host__arguments {
+    var m:      Memory;
+    val a:      *A.Allocator = memory(?m);
+    var script: vm.Vm;
+    vm.init(?script, a, vm.Options{out: quiet, err: quiet});
+    vm.native(?script, "main.loose", loose);
+    vm.native(?script, "main.strict", strict);
+    vm.native(?script, "main.odd", odd);
+    val text: str = "fun loose(level: num, loud: bool, name: str, track: num) num\nfun strict(level: num, loud: bool, name: str, track: num, what: any) num\nfun odd(x: any) num\n\nfun given() num do\n    ret loose(0.25, false, \"ab\", 3)\nend\n\nfun absent() num do\n    ret loose(nil, nil, nil, nil)\nend\n\nfun full() num do\n    ret strict(0.25, false, \"ab\", 3, {})\nend\n\nfun no_level() num do\n    ret strict(nil, true, \"ab\", 3, {})\nend\n\nfun no_loud() num do\n    ret strict(1, nil, \"ab\", 3, {})\nend\n\nfun no_name() num do\n    ret strict(1, true, nil, 3, {})\nend\n\nfun no_track() num do\n    ret strict(1, true, \"ab\", nil, {})\nend\n\nfun far_track() num do\n    ret strict(1, true, \"ab\", 9, {})\nend\n\nfun no_what() num do\n    ret strict(1, true, \"ab\", 3, nil)\nend\n\nfun odd_text() num do\n    ret odd(\"seven\")\nend\n\nfun odd_nil() num do\n    ret odd(nil)\nend\n";
+    if (!vm.load_text(?script, "main", view.of(text))) { ret 1; }
+    var n: f64 = 0.0;
+    # what is given is read as it is, and nil takes the default
+    if (!argued(?script, "given", ?n) || n != 2028.0)  { ret 2; }
+    if (!argued(?script, "absent", ?n) || n != 4067.0) { ret 3; }
+    if (!argued(?script, "full", ?n) || n != 2028.0)   { ret 4; }
+    # a required value that is nil fails the call, and says which value and what it must be
+    if (argued(?script, "no_level", ?n))                                                        { ret 5; }
+    if (!holds(vm.failure(?script), "value 1 of this call must be a number, and it is nil"))    { ret 6; }
+    if (argued(?script, "no_loud", ?n))                                                         { ret 7; }
+    if (!holds(vm.failure(?script), "value 2 of this call must be a bool, and it is nil"))      { ret 8; }
+    if (argued(?script, "no_name", ?n))                                                         { ret 9; }
+    if (!holds(vm.failure(?script), "value 3 of this call must be text, and it is nil"))        { ret 10; }
+    if (argued(?script, "no_track", ?n))                                                        { ret 11; }
+    if (!holds(vm.failure(?script), "value 4 of this call must be a number, and it is nil"))    { ret 12; }
+    if (argued(?script, "far_track", ?n))                                                       { ret 13; }
+    if (!holds(vm.failure(?script), "value 4 of this call must be a whole number from 0 to 8")) { ret 14; }
+    if (argued(?script, "no_what", ?n))                                                         { ret 15; }
+    if (!holds(vm.failure(?script), "value 5 of this call must not be nil"))                    { ret 16; }
+    # an optional value that is something else still fails, and says what it is
+    if (argued(?script, "odd_text", ?n))                                                       { ret 17; }
+    if (!holds(vm.failure(?script), "value 1 of this call must be a number, and it is a str")) { ret 18; }
+    if (!argued(?script, "odd_nil", ?n) || n != 1.0)                                           { ret 19; }
     vm.dnit(?script);
 }
 
@@ -917,7 +991,7 @@ fun grip(c: *vm.Call) vm.Value {
         }
         round = round + 1;
     }
-    val n: u32 = native.whole(c, 0, 8.0)::u32;
+    val n: u32 = native.arg_whole(c, 0, 8.0)::u32;
     vm.put(c.vm, some[0], "n", vm.num(n::f64));
     vm.hold(c.vm, some[0]);
     gripped[n - 1] = some[0];

@@ -72,49 +72,117 @@ pub fun enter(c: *Call) {
     sched.enter(c.worker);
 }
 
-# fail the call because the value at was nil, where it must be what
-fun missing(c: *Call, at: u32, what: string.str) {
+# fail the call because the value at is not what it must be
+fun wrong(c: *Call, at: u32, what: string.str) {
     val b: *Buf = ops.scratch(c.worker);
     buf.text(b, "value ");
     buf.uint(b, at::u64 + 1);
     buf.text(b, " of this call must be ");
     buf.text(b, what);
-    buf.text(b, ", and it is nil");
+    buf.text(b, ", and it is ");
+    ops.what(c.vm, b, arg(c, at).bits);
     fail_built(c);
 }
 
-# a number the call was given. fails the call when it is nil
+# a value the call was given that is not nil. fails the call when it is nil
+# ---
+# c:   the call the native was handed
+# at:  which value, counted from 0
+# ret: the value, nil when the call was failed
+pub fun arg_some(c: *Call, at: u32) Value {
+    val v: Value = arg(c, at);
+    if (v.bits != V.NIL) { ret v; }
+    val b: *Buf = ops.scratch(c.worker);
+    buf.text(b, "value ");
+    buf.uint(b, at::u64 + 1);
+    buf.text(b, " of this call must not be nil");
+    fail_built(c);
+    ret v;
+}
+
+# a number the call was given. fails the call when it is nil or no number
 # ---
 # c:   the call the native was handed
 # at:  which value, counted from 0
 # ret: the number, 0 when the call was failed
-pub fun num(c: *Call, at: u32) f64 {
+pub fun arg_num(c: *Call, at: u32) f64 {
     val v: V.Value = arg(c, at).bits;
     if (V.is_num(v)) { ret V.as_num(v); }
-    missing(c, at, "a number");
+    wrong(c, at, "a number");
     ret 0.0;
 }
 
-# a text the call was given, as the bytes it holds. fails the call when it is nil
+# a number the call was given, or a default when it is nil. fails the call when
+# it is something else
+# ---
+# c:    the call the native was handed
+# at:   which value, counted from 0
+# none: what to give when the value is nil or the call was given no such value
+# ret:  the number, the default when nil, 0 when the call was failed
+pub fun arg_num_or(c: *Call, at: u32, none: f64) f64 {
+    if (arg(c, at).bits == V.NIL) { ret none; }
+    ret arg_num(c, at);
+}
+
+# a bool the call was given. fails the call when it is nil or no bool
+# ---
+# c:   the call the native was handed
+# at:  which value, counted from 0
+# ret: the bool, 0 when the call was failed
+pub fun arg_bool(c: *Call, at: u32) u1 {
+    val v: V.Value = arg(c, at).bits;
+    if (v == V.TRUE)  { ret 1; }
+    if (v == V.FALSE) { ret 0; }
+    wrong(c, at, "a bool");
+    ret 0;
+}
+
+# a bool the call was given, or a default when it is nil. fails the call when
+# it is something else
+# ---
+# c:    the call the native was handed
+# at:   which value, counted from 0
+# none: what to give when the value is nil or the call was given no such value
+# ret:  the bool, the default when nil, 0 when the call was failed
+pub fun arg_bool_or(c: *Call, at: u32, none: u1) u1 {
+    if (arg(c, at).bits == V.NIL) { ret none; }
+    ret arg_bool(c, at);
+}
+
+# a text the call was given, as the bytes it holds. fails the call when it is
+# nil or no text
 # ---
 # c:   the call the native was handed
 # at:  which value, counted from 0
 # ret: the text's own bytes, empty when the call was failed
-pub fun text(c: *Call, at: u32) View {
+pub fun arg_text(c: *Call, at: u32) View {
     val v: V.Value = arg(c, at).bits;
     if (V.is(v, F.K_STR)) { ret O.text(V.head(v)::*F.Str); }
-    missing(c, at, "text");
+    wrong(c, at, "text");
     ret View{};
 }
 
-# a whole number from 0 to most the call was given. fails the call when it is not one
+# a text the call was given, or a default when it is nil. fails the call when
+# it is something else
+# ---
+# c:    the call the native was handed
+# at:   which value, counted from 0
+# none: what to give when the value is nil or the call was given no such value
+# ret:  the text's own bytes, the default when nil, empty when the call was failed
+pub fun arg_text_or(c: *Call, at: u32, none: View) View {
+    if (arg(c, at).bits == V.NIL) { ret none; }
+    ret arg_text(c, at);
+}
+
+# a whole number from 0 to most the call was given. fails the call when it is
+# nil or not one
 # ---
 # c:    the call the native was handed
 # at:   which value, counted from 0
 # most: the largest number allowed
 # ret:  the number, 0 when the call was failed
-pub fun whole(c: *Call, at: u32, most: f64) u64 {
-    val n: f64 = num(c, at);
+pub fun arg_whole(c: *Call, at: u32, most: f64) u64 {
+    val n: f64 = arg_num(c, at);
     if (c.failed)                                  { ret 0; }
     if (n >= 0.0 && n <= most && n == n::u64::f64) { ret n::u64; }
     val b: *Buf = ops.scratch(c.worker);
@@ -126,4 +194,17 @@ pub fun whole(c: *Call, at: u32, most: f64) u64 {
     buf.number(b, n);
     fail_built(c);
     ret 0;
+}
+
+# a whole number from 0 to most the call was given, or a default when it is nil.
+# fails the call when it is something else
+# ---
+# c:    the call the native was handed
+# at:   which value, counted from 0
+# most: the largest number allowed
+# none: what to give when the value is nil or the call was given no such value
+# ret:  the number, the default when nil, 0 when the call was failed
+pub fun arg_whole_or(c: *Call, at: u32, most: f64, none: u64) u64 {
+    if (arg(c, at).bits == V.NIL) { ret none; }
+    ret arg_whole(c, at, most);
 }

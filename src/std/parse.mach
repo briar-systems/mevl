@@ -17,7 +17,7 @@ fun blank(c: u8) bool {
 
 # a number as mevl writes one, with a sign before it and spaces around it allowed
 fun num(c: *Call) Value {
-    var text: View = native.text(c, 0);
+    var text: View = native.arg_text(c, 0);
     for (text.len > 0 && blank(text.data[0])) { text = View{data: ?text.data[1], len: text.len - 1}; }
     for (text.len > 0 && blank(text.data[text.len - 1])) { text.len = text.len - 1; }
     var minus: bool = 0;

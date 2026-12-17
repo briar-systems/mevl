@@ -439,6 +439,15 @@ fwd values.from;
 fwd values.into;
 
 fwd natives.arg;
+fwd natives.arg_some;
+fwd natives.arg_num;
+fwd natives.arg_num_or;
+fwd natives.arg_bool;
+fwd natives.arg_bool_or;
+fwd natives.arg_text;
+fwd natives.arg_text_or;
+fwd natives.arg_whole;
+fwd natives.arg_whole_or;
 fwd natives.host;
 fwd natives.fail;
 fwd natives.leave;
