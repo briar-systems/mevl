@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-17
+
+### Added
+
+- A format after a `:` in interpolation braces lays the value out: `"{price:.2}"`, `"{name:<10}"`, `"{byte:02X}"`, `"{x:.3e}"`. It reads `[[fill]align][+][0][width][.places][e x X b o]`: a fill character and alignment, a sign, zero padding, a width, places after the point or the most characters of text, and an exponent or base 16, 2 or 8 for a number. Width and places count characters. A format the value's type cannot take is refused before the program runs, and an `any` is held to it when it comes (#74).
+
+### Changed
+
+- An image is version 3, for the instruction that lays a value out. An image built by an earlier mevl is refused, and must be built again (#74).
+
 ## [0.4.0] - 2026-12-17
 
 0.3.4 was tagged but never published: its release build crashed on macOS at every thread exit, in std (briar-systems/mach-std#1329). 0.4.0 carries everything listed under 0.3.4, on std 10.19.0, which fixes it.
