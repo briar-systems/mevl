@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-17
+
+0.3.4 was tagged but never published: its release build crashed on macOS at every thread exit, in std (briar-systems/mach-std#1329). 0.4.0 carries everything listed under 0.3.4, on std 10.19.0, which fixes it.
+
+### Added
+
+- A host can make an array of any item type the program names. `vm.type(vm, file, name)` finds a type by how source writes it (`str`, `[]num`, `@str`, `player`, `[]player`), and `vm.array_of(vm, type)` makes an empty array of it, which a program binds as that type. `vm.array` still makes a `[]any`, which a program's `[]str` refuses (#71).
+- `mevl.vm` has checked helpers for a native's values. `arg_num`, `arg_bool`, `arg_text` and `arg_whole` fail the call on `nil` or a value of another kind, `arg_num_or`, `arg_bool_or`, `arg_text_or` and `arg_whole_or` give a default for `nil` or a value left out, and `arg_some` fails on `nil` alone. A failure names the value and what it is (#49).
+
+### Changed
+
+- `mevl.vm.native`'s `num`, `text` and `whole` are renamed `arg_num`, `arg_text` and `arg_whole` (#49).
+- A big array or record that was stored into since the last collection is traced only where it changed, in parts of 64 values, so a minor collection with a large old table in it stops the program for 0.01 ms where it took 0.4 ms (#64).
+- std is 10.19.0.
+
 ## [0.3.4] - 2026-12-16
 
 ### Changed
