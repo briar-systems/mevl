@@ -7,7 +7,7 @@
 use std.types.bool.bool;
 
 pub val MAGIC:   u32 = 0x4c56454d;  # "MEVL" read as a little-endian number
-pub val VERSION: u32 = 2;           # the version of this layout, which an image must carry to be opened
+pub val VERSION: u32 = 3;           # the version of this layout, which an image must carry to be opened
 
 pub val NONE: u32 = 0xffffffff;  # no type, where a type index is expected
 
@@ -112,6 +112,42 @@ pub rec TypeRec {
     members:  u32;
     defaults: u32;
 }
+
+# how "{x:spec}" lays a value out as text, four words in links
+# ---
+# fill:   the code point padding is made of. a space unless the spec gives one
+# width:  the fewest characters the text takes, 0 for none. longer text is never cut
+# places: digits after the point for a number, or the most characters of text.
+#         NONE when the spec gives none
+# align:  ALIGN_NONE to ALIGN_CENTER
+# flags:  SPEC_PLUS and SPEC_ZERO
+# form:   FORM_PLAIN to FORM_OCT
+pub rec Spec {
+    fill:   u32;
+    width:  u32;
+    places: u32;
+    align:  u8;
+    flags:  u8;
+    form:   u8;
+    spare:  u8;
+}
+
+pub val ALIGN_NONE:   u8 = 0;  # numbers to the right, anything else to the left
+pub val ALIGN_LEFT:   u8 = 1;  # <
+pub val ALIGN_RIGHT:  u8 = 2;  # >
+pub val ALIGN_CENTER: u8 = 3;  # ^, the odd fill to the right
+
+pub val SPEC_PLUS: u8 = 1;  # +: a number shows its sign when it is not negative too
+pub val SPEC_ZERO: u8 = 2;  # 0: a number is padded with zeros between its sign and its digits
+
+pub val FORM_PLAIN: u8 = 0;  # a number as text shows it, or to places digits after the point
+pub val FORM_EXP:   u8 = 1;  # e: one digit, the point, places more, and the exponent
+pub val FORM_HEX:   u8 = 2;  # x: a whole number in base 16, lower case
+pub val FORM_HEXUP: u8 = 3;  # X: a whole number in base 16, upper case
+pub val FORM_BIN:   u8 = 4;  # b: a whole number in base 2
+pub val FORM_OCT:   u8 = 5;  # o: a whole number in base 8
+
+pub val SPEC_MOST: u32 = 4096;  # the widest width and the most places a spec takes
 
 # one function of the program, a file's top-level code included
 # ---

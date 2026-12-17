@@ -1,0 +1,24 @@
+use std.console
+
+var name: str = "ada"
+var n:    num = 1
+console.print("{name:x}")
+console.print("{name:+5}")
+console.print("{true:.2}")
+console.print("{n:.2x}")
+console.print("{n:>08}")
+console.print("{n:5q}")
+console.print("{n:.}")
+console.print("{n:99999}")
+console.print("{n:{n}}")
+
+# every problem the file above has, by line and column
+#! :5:21: a str takes only a fill, an alignment, a width and .places in a format
+#! :6:21: a str takes only a fill, an alignment, a width and .places in a format
+#! :7:21: a bool takes only a fill, an alignment and a width in a format
+#! :8:18: x, X, b and o write whole numbers, which have no places
+#! :9:18: a format pads with zeros or aligns, not both
+#! :10:18: a format reads [[fill]align][+][0][width][.places][e x X b o], in that order
+#! :11:18: a . in a format is followed by how many places
+#! :12:18: a format's width and places go up to 4096
+#! :13:18: a format runs from the : to a closing }, with no { or " or line break in it

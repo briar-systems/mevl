@@ -11,6 +11,7 @@ use mevl.front.diag;
 use mevl.front.diag.Diags;
 use mevl.front.program.Module;
 use mevl.front.program.Program;
+use mevl.front.spec;
 use T: mevl.front.token;
 use N: mevl.front.tree;
 use mevl.front.tree.Node;
@@ -420,6 +421,19 @@ fun expr_to(e: *Emitter, n: *Node, to: u32) {
             part  = part.next;
         }
         ins(e, C.TEXT, to, first, count);
+    }
+    or (k == N.FORMAT) {
+        var shape: F.Spec;
+        spec.read(n.name, ?shape);
+        val at:    u32  = e.links.len::u32;
+        val words: *u32 = (?shape)::*u32;
+        var i:     u32  = 0;
+        for (i < 4) {
+            link(e, words[i]);
+            i = i + 1;
+        }
+        val o: u32 = expr(e, n.a);
+        ins_arg(e, C.FORM, to, o, at);
     }
     or (k == N.FUN) { closure(e, n, to); }
     or (k == N.TRY) {

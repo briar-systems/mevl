@@ -187,10 +187,23 @@ fun text(l: *Lexer, start: u32) {
         if (c == '\\' && peek(l, 0) != 0 && peek(l, 0) != '\n') { l.at = l.at + 1; }
         if (c == '{') {
             var depth: u32 = 1;
+            var nest:  u32 = 0;
             for (depth > 0) {
                 val t: Token = next(l);
-                if (t.kind == T.LBRACE) { depth = depth + 1; }
-                if (t.kind == T.RBRACE) { depth = depth - 1; }
+                if (t.kind == T.LBRACE)                                     { depth = depth + 1; }
+                if (t.kind == T.RBRACE)                                     { depth = depth - 1; }
+                if (t.kind == T.LPAREN || t.kind == T.LBRACK)               { nest = nest + 1; }
+                if ((t.kind == T.RPAREN || t.kind == T.RBRACK) && nest > 0) { nest = nest - 1; }
+                if (t.kind == T.COLON && depth == 1 && nest == 0) {
+                    if (!spec(l)) {
+                        diag.add(l.diags, t.start, l.at, "a format runs from the : to a closing }, with no { or \" or line break in it");
+                        # the text still runs to its quote, so what follows is not read as code
+                        for (peek(l, 0) != 0 && peek(l, 0) != '\n' && peek(l, 0) != '"') { l.at = l.at + 1; }
+                        if (peek(l, 0) == '"') { l.at = l.at + 1; }
+                        ret;
+                    }
+                    depth = 0;
+                }
                 if (t.kind == T.EOF || t.kind == T.NEWLINE) {
                     diag.add(l.diags, start, t.start, "this text is never closed");
                     l.at = t.start;
@@ -199,6 +212,18 @@ fun text(l: *Lexer, start: u32) {
             }
         }
     }
+}
+
+# the format after the : in "{x:format}", up to and past its closing brace.
+# 0, at what ended it, when a {, a quote or the end of the line comes first
+fun spec(l: *Lexer) bool {
+    for {
+        val c: u8 = peek(l, 0);
+        if (c == 0 || c == '\n' || c == '"' || c == '{') { ret 0; }
+        l.at = l.at + 1;
+        if (c == '}') { ret 1; }
+    }
+    ret 0;
 }
 
 # the rest of a 'raw text'. two quotes in a row are one quote
@@ -278,8 +303,20 @@ pub fun lex_inner(a: *A.Allocator, text: View, start: u32, line: u32, diags: *Di
     var out:   List[Token] = list.init[Token](a);
     var l:     Lexer       = Lexer{text: text, at: start, line: line, diags: diags};
     var depth: u32         = 0;
+    var nest:  u32         = 0;
     for {
         var t: Token = next(?l);
+        if (t.kind == T.LPAREN || t.kind == T.LBRACK)               { nest = nest + 1; }
+        if ((t.kind == T.RPAREN || t.kind == T.RBRACK) && nest > 0) { nest = nest - 1; }
+        # a format after a : at the top is no code: it runs to the brace, which ends the run
+        if (t.kind == T.COLON && depth == 0 && nest == 0) {
+            list.push[Token](?out, t);
+            val closed: bool = spec(?l);
+            var close:  u32  = l.at;
+            if (closed) { close = l.at - 1; }
+            list.push[Token](?out, Token{kind: T.EOF, start: close, end: l.at, line: t.line});
+            brk;
+        }
         if (t.kind == T.LBRACE) { depth = depth + 1; }
         if (t.kind == T.RBRACE) {
             if (depth == 0) { t.kind = T.EOF; }

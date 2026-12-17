@@ -1,0 +1,89 @@
+use std.console
+
+var third: num = 2 / 3
+var n:     num = 42
+var name:  str = "ada"
+
+# numbers to places, with a sign, padded with zeros
+console.print("{third:.2}")   #> 0.67
+console.print("{third:.0}")   #> 1
+console.print("{2.5:.0}")     #> 2
+console.print("{0.5:+.1}")    #> +0.5
+console.print("{3:+}")        #> +3
+console.print("{-42:08}")     #> -0000042
+console.print("{42:+06}")     #> +00042
+console.print("{1e21:.1}")    #> 1000000000000000000000.0
+console.print("{third:.20}")  #> 0.66666666666666662966
+
+# exponents
+console.print("{-3.4975779e13:e}")    #> -3.4975779e13
+console.print("{-3.4975779e13:.3e}")  #> -3.498e13
+console.print("{0.0015:e}")           #> 1.5e-3
+console.print("{9.999:.2e}")          #> 1.00e1
+console.print("{0:.3e}")              #> 0.000e0
+console.print("{1:e}")                #> 1e0
+
+# whole numbers in other bases
+console.print("{255:x}")      #> ff
+console.print("{255:X}")      #> FF
+console.print("{10:02X}")     #> 0A
+console.print("{5:08b}")      #> 00000101
+console.print("{8:o}")        #> 10
+console.print("{-255:x}")     #> -ff
+console.print("0x{16170:x}")  #> 0x3f2a
+
+# width, fill and alignment: numbers to the right, anything else to the left
+console.print("[{n:5}]")          #> [   42]
+console.print("[{name:10}]")      #> [ada       ]
+console.print("[{name:<10}]")     #> [ada       ]
+console.print("[{name:>10}]")     #> [       ada]
+console.print("[{name:^10}]")     #> [   ada    ]
+console.print("[{name:*^9}]")     #> [***ada***]
+console.print("[{name:.<8}]")     #> [ada.....]
+console.print("[{16170:#>10x}]")  #> [######3f2a]
+console.print("[{n:<5}]")         #> [42   ]
+console.print("[{name:2}]")       #> [ada]
+console.print("[{true:>6}]")      #> [  true]
+console.print("[{nil:<5}]")       #> [nil  ]
+console.print("[{[1, 2]:>8}]")    #> [  [1, 2]]
+
+# text cut to places, counted in characters as widths are
+console.print("[{name:.2}]")     #> [ad]
+console.print("[{name:<5.2}]")   #> [ad   ]
+console.print("[{"héllo":.2}]")  #> [hé]
+console.print("[{"héllo":>7}]")  #> [  héllo]
+console.print("[{name:é>6}]")    #> [éééada]
+
+# nan and the infinities read the same in every form, and pad with the fill
+console.print("[{1 / 0:08}]")    #> [     inf]
+console.print("[{0 / 0:+}]")     #> [nan]
+console.print("[{-1 / 0:.2e}]")  #> [-inf]
+
+# a value of any is held to its format when it comes
+var some: any = "text"
+console.print("[{some:.2}]")  #> [te]
+some = 1.5
+console.print("[{some:+.2}]")  #> [+1.50]
+console.print(try do
+    console.print("{some:x}")
+end.message)  #> x, X, b and o need a whole number below 2^64, and this is 1.5
+some = "text"
+console.print(try do
+    console.print("{some:x}")
+end.message)  #> a format with a sign, zeros or a form needs a number, and this is a str
+some = true
+console.print(try do
+    console.print("{some:.2}")
+end.message)  #> only a number or text takes .places in a format, and this is a bool
+var none: num = nil
+console.print(try do
+    console.print("{none:08}")
+end.message)  #> a format with a sign, zeros or a form needs a number, and this is nil
+
+# a format ends at the first } with no { open, so a value may hold braces and colons
+fun add(a: num, b: num) num do
+    ret a + b
+end
+console.print("[{add(1, 2):>4}]")  #> [   3]
+console.print("[{ {a: 1}:>9}]")    #> [   {a: 1}]
+console.print("[{[1, 2][2]:03}]")  #> [002]

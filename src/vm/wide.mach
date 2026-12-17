@@ -6,6 +6,7 @@ use mevl.core.buf.Buf;
 use C: mevl.image.code;
 use F: mevl.image.format;
 use mevl.vm.fail;
+use mevl.vm.form;
 use mevl.vm.heap;
 use mevl.vm.heap.Local;
 use O: mevl.vm.object;
@@ -675,6 +676,21 @@ pub fun step(w: *Worker, t: *Task) u8 {
             ops.what(vm, m, y);
             ret fail.raise_built(w, t);
         }
+    }
+    or (op == C.FORM) {
+        val m:   *Buf = ops.scratch(w);
+        val got: u8   = form.lay(vm, m, r[b], (?vm.image.links[C.ax(@fr.pc)])::*F.Spec);
+        if (got != form.OK) {
+            val v: Value = r[b];
+            m.len = 0;
+            if (got == form.NO_NUMBER) { buf.text(m, "a format with a sign, zeros or a form needs a number, and this is "); }
+            or (got == form.NO_WHOLE)  { buf.text(m, "x, X, b and o need a whole number below 2^64, and this is "); }
+            or                         { buf.text(m, "only a number or text takes .places in a format, and this is "); }
+            if (got == form.NO_WHOLE)  { buf.number(m, V.as_num(v)); }
+            or                         { ops.what(vm, m, v); }
+            ret fail.raise_built(w, t);
+        }
+        r[a] = V.obj(O.str_of(l, buf.view_of(m))::ptr);
     }
     or (op == C.IS) { r[a] = V.truth(ops.conforms(vm, r[b], C.ax(@fr.pc))); }
     or (op == C.AS) {

@@ -112,8 +112,9 @@ pub val TAKE:     u8 = 100;  # R[a] = the oldest item of channel R[b], waiting f
 pub val DONE:     u8 = 101;  # no more will be sent on channel R[a]
 pub val FAIL:     u8 = 102;  # fail with R[a], a message or an err
 pub val LOCK:     u8 = 103;  # take the lock of R[a], or the program's one lock when b is 1
+pub val FORM:     u8 = 104;  # R[a] = R[b] as text laid out by the F.Spec in links at the next word, an ARG
 
-pub val COUNT: u64 = 104;  # how many instructions there are
+pub val COUNT: u64 = 105;  # how many instructions there are
 
 # how an instruction's operands are read
 pub val ABC:  u8 = 0;
@@ -136,7 +137,7 @@ pub rec Info {
 }
 
 # one row for each instruction, in the order of the numbers
-pub val INFO: [104]Info = [104]Info{
+pub val INFO: [105]Info = [105]Info{
     Info{name: "nop", form: ABC, jump: 0, skip: 0},
     Info{name: "move", form: ABC, jump: 0, skip: 0},
     Info{name: "loadk", form: ABX, jump: 0, skip: 0},
@@ -240,7 +241,8 @@ pub val INFO: [104]Info = [104]Info{
     Info{name: "take", form: ABC, jump: 0, skip: 0},
     Info{name: "done", form: ABC, jump: 0, skip: 0},
     Info{name: "fail", form: ABC, jump: 0, skip: 0},
-    Info{name: "lock", form: ABC, jump: 0, skip: 0}
+    Info{name: "lock", form: ABC, jump: 0, skip: 0},
+    Info{name: "form", form: ABC, jump: 0, skip: 0}
 };
 
 # an instruction of the ABC form. no operand is cut to its width, so each must fit

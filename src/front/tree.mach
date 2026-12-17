@@ -101,6 +101,7 @@ pub val CHECK:  u8 = 51;  # a value the checker moved into a typed place through
 # parameters as fresh variables, each with its argument in b and its default in c,
 # and a is the expression
 pub val INLINE: u8 = 52;
+pub val FORMAT: u8 = 53;  # a piece of a text laid out by a format: a is the value, name the format's own bytes
 
 pub val TNAME:  u8 = 60;
 pub val TARRAY: u8 = 61;
