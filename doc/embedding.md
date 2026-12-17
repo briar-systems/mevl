@@ -1,21 +1,34 @@
 # Embedding mevl
 
-A host is a mach program that runs mevl inside itself. It imports one module, `mevl.vm`, and everything below is in it. `demo/embedding/` is a whole host built this way, and `src/test/host.mach` exercises every call.
+A host is a mach program that runs mevl inside itself. It works through three modules, each a step it can take alone and combine as it likes:
+
+| Module | Does |
+|---|---|
+| `mevl.image` | the `Image`: the bytes of a compiled program. Where they come from or go, a file, the network or the host's own memory, is the host's to say |
+| `mevl.compile` | turns source into an `Image` |
+| `mevl.vm` | runs an `Image`, and cares not where it came from |
+
+`demo/embedding/` is a whole host built this way, and `src/test/host.mach` exercises every call.
 
 ## The shape of a host
 
 ```mach
+use mevl.compile;
 use mevl.vm;
+
+var made: compile.Result;
+if (!compile.source(?made, ?allocator, compile.Options{level: compile.FULL}, "script/game.mevl")) { complain(made.problems); }
 
 var script: vm.Vm;
 vm.init(?script, ?allocator, vm.Options{});
 vm.native(?script, "game.spawn", spawn);
-if (!vm.load_source(?script, "script/game.mevl")) { complain(vm.failure(?script)); }
+if (!vm.load(?script, made.image)) { complain(vm.failure(?script)); }
+compile.dnit(?made);
 vm.call(?script, vm.get(?script, "game", "update"), nil, 0.016);
 vm.dnit(?script);
 ```
 
-Add mevl to a project as a dependency, and the module is there:
+Add mevl to a project as a dependency, and the modules are there:
 
 ```toml
 [dep.mevl]
@@ -31,19 +44,15 @@ version = "^0.6.0"
 | `dnit(vm)` | ends it and gives back all it took |
 | `native(vm, name, f)` | supplies the function behind a native, before `load` |
 | `forbid(vm, prefix)` | takes away every native whose name starts with the prefix |
-| `load(vm, image)` | takes in a compiled image and runs the top-level code of its files |
-| `load_image(vm, name)` | the same from a compiled file. Source is refused |
-| `load_source(vm, name)` | compiles a source file and loads the result. A compiled file is refused |
-| `load_text(vm, name, text)` | the same for source the host holds in memory, and reads no disk |
-| `check_source(vm, name)` | whether `load_source` would load the program, running none of it |
-| `check_text(vm, name, text)` | the same for `load_text` |
+| `load(vm, image)` | takes a copy of an image and runs the top-level code of its files |
+| `check(vm, image)` | whether `load` would take the image, running none of it |
 | `failure(vm)` | why the last `load`, `call` or `set` did not go through, as text |
 | `thrown(vm)` | the `err` record a failed call threw, or `nil` |
 | `limit(vm, seconds)` | sets how long a `load`, `call` or `drain` may run from now on |
 | `interrupt(vm)` | cuts off the one under way, from any thread |
 | `collect(vm)` | frees what nothing reaches, for a host between calls |
 
-`Options` has eight fields, and all of them can be left out.
+`Options` has seven fields, and all of them can be left out.
 
 | Field | Means |
 |---|---|
@@ -52,7 +61,6 @@ version = "^0.6.0"
 | `ctx` | the host's own pointer. `out` and `err` are given it, and a native reads it with `host(c)` |
 | `careful` | 1 runs every instruction the long way, to test the vm against itself |
 | `limit` | how many seconds a `load`, `call` or `drain` may run before it is cut off. 0 is no limit |
-| `find` | the host's own files, asked for each file a program loaded from source uses |
 | `floor` | how many bytes the vm hands out between one collection and the next. 0 is 4 MB |
 
 The rules a host keeps:
@@ -60,7 +68,7 @@ The rules a host keeps:
 - A vm stays where it is in memory once made.
 - One host thread uses a vm at a time. `interrupt` is the one call another thread may make.
 - A vm holds one program. A second `load` is refused.
-- The bytes given to `load` outlive the vm and start on an 8-byte boundary.
+- `load` keeps a copy of the image, so the host's bytes are its own again once `load` gives back.
 
 ## Memory
 
@@ -106,7 +114,23 @@ A vm that is running cannot be entered again. A native, or the `out` or `err` of
 
 A task that sleeps holds up whoever waits for it. `call` on a function that calls `time.sleep` takes as long as the sleep, and `drain` gives back only when no task is asleep, so it never does while one sleeps in a loop. A host that cannot wait sets a limit, takes `std.time.sleep` away with `forbid`, or supplies its own native under that name.
 
-## The host's own files
+## Compiling
+
+`mevl.compile` turns source into an image. One call compiles one program, and its `Result` holds the image and the problems until `dnit` gives back all the compile took.
+
+| Call | Does |
+|---|---|
+| `source(result, allocator, options, name)` | compiles the program whose first file is `name` on disk |
+| `text(result, allocator, options, name, text)` | compiles one whose first file is text the host holds, and reads no disk |
+| `dnit(result)` | gives back the image, the problems and all else the compile took |
+
+Each gives 1 when `result.image` holds the program, and 0 when `result.problems` says why not: the program's mistakes, a file that cannot be read, or compiled bytes where source belongs. A `Result` stays where it is in memory until `dnit`. The allocator is the compile's own, and may be the vm's or another.
+
+| Field of `Options` | Means |
+|---|---|
+| `level` | how much the optimizer does: `compile.NONE`, `compile.FULL`, or a level between |
+| `find` | the host's own files, asked for each file the program uses |
+| `ctx` | the host's own pointer, which `find` is given |
 
 A host can hold source itself: a library it carries inside it, or text it was handed from an archive or over a wire.
 
@@ -117,13 +141,12 @@ fun find(ctx: ptr, path: View, text: *View) u1 {
     ret 1;
 }
 
-vm.init(?script, ?allocator, vm.Options{find: find});
-vm.load_text(?script, "mods.intro", source);
+compile.text(?made, ?allocator, compile.Options{level: compile.FULL, find: find}, "mods.intro", source);
 ```
 
-`find` is asked for each file a program uses, by the path its `use` wrote, after `std` and before anything else. It sets the text and gives 1, or gives 0. The text must last until the load gives back, and a mistake in it is reported under the path as a file's name, `game/api.mevl`.
+`find` is asked for each file a program uses, by the path its `use` wrote, after `std` and before anything else. It sets the text and gives 1, or gives 0. The text must last until the compile gives back, and a mistake in it is reported under the path as a file's name, `game/api.mevl`.
 
-`load_text` compiles text the host holds. `name` is the use path the text goes by: `get` finds its top-level names under it. It never reads the disk, so a program loaded with it reaches `std`, what `find` gives it, and nothing else. `load_source` asks `find` too, and then looks beside the program's first file.
+`text` takes `name` as the use path the text goes by, and a vm's `get` finds the program's top-level names under it. It never reads the disk, so its program reaches `std`, what `find` gives it, and nothing else. `source` asks `find` too, and then looks beside the program's first file.
 
 ## A program that does not stop
 
@@ -151,9 +174,9 @@ vm.forbid(?script, "std.console.read");
 
 A program that names a native the host has not supplied does not load, and `failure` names the first one that is missing. Nothing of it runs. Only the natives its code names count: a program that says `use std.console` and prints loads without `console.read`. A native it declares and never names may be missing, and so may the rest of a module it uses a part of. The host can still reach such a function with `get`, and calling it fails.
 
-That holds for a program loaded from source. A compiled image is trusted, so load a file the host did not write with `load_source` and never with `load_image`. [Shipping a compiled program](#shipping-a-compiled-program) has the rest.
+That holds for an image the host compiled from source. An image from anywhere else is trusted, so compile what the host did not write, and never load bytes it was handed as an image. [Shipping a compiled program](#shipping-a-compiled-program) has the rest.
 
-`check_source` and `check_text` tell a host whether a program would load, without running any of it. They compile it as `load_source` and `load_text` would, join its natives to the vm's, and then let it go, so the vm can still load afterwards. Each gives 1 when a load would get as far as the program's top-level code, and otherwise `failure` says why in the words the load would use: the program's problems, or the native this host does not supply. A host that vets programs it does not trust, such as an index of mods, checks each against a vm set up as the real one would be, natives taken away included.
+`check` tells a host whether `load` would take an image, without running any of it. It joins the image's natives to the vm's and lets the image go, so the vm can still load afterwards. It gives 1 when a load would get as far as the program's top-level code, and otherwise `failure` says why in the words `load` would use. A host that vets programs it does not trust, such as an index of mods, compiles each and checks the image against a vm set up as the real one would be, natives taken away included.
 
 ## Natives
 
@@ -309,20 +332,19 @@ A failed task nothing waits on is written to `err` when the call that ran it ret
 
 ## Shipping a compiled program
 
-`mevl build game.mevl` writes `game.mevlc`, one file that holds the whole program: every file it uses, and no source. `load_image` takes it as it is.
+`mevl build game.mevl` writes `game.mevlc`, one file that holds the whole program: every file it uses, and no source. Its bytes are an image as they are: a host reads the file and hands them to `load`.
 
 To carry it inside the host, embed it:
 
 ```mach
-#[align(8)]
 #[embed("../../script/game.mevlc")]
 val GAME: [_]u8;
 
-vm.load(?script, View{data: ?GAME[0], len: $length_of(GAME)});
+vm.load(?script, Image{data: ?GAME[0], len: $length_of(GAME)});
 ```
 
-An image is read where it lies. Nothing is copied or patched, so it can sit in read-only memory. `demo/embedding/mach.toml` has a build step that compiles the script whenever it changes, before the host is built.
+`load` copies the image, so the embedded bytes may sit anywhere, read-only memory included. `demo/embedding/mach.toml` has a build step that compiles the script whenever it changes, before the host is built.
 
-An image lists the natives its program names, and a host that lacks one refuses it. It is otherwise trusted: `load` and `load_image` check that it is an image of this version, not that its instructions are sound. Load only images you built.
+An image lists the natives its program names, and a host that lacks one refuses it. It is otherwise trusted: `load` checks that it is an image of this version, not that its instructions are sound. Load only images you built.
 
-Source is the other way round. `load_source` puts a file through the compiler, which lets a program do only what the language allows, so it and `load_text` are the ones to use for source the host did not write, such as mods. No function looks at a file to decide which it is: `load_source` and `load_text` refuse compiled bytes without running any of them, and `load_image` refuses source.
+Source is the other way round. `mevl.compile` puts it through the compiler, which lets a program do only what the language allows, so compile source the host did not write, such as mods, and load the image that gives. Nothing looks at bytes to decide which they are: `compile.source` and `compile.text` refuse compiled bytes, and `load` refuses source.

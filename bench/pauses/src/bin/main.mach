@@ -2,6 +2,7 @@
 # thread and on every thread. run it from this folder, on a machine with
 # little else running: a gap the system makes counts as a pause here
 use A: std.allocator;
+use mevl.compile;
 use mevl.vm;
 use mevl.vm.heap.Stops;
 use std.allocator.page;
@@ -17,8 +18,15 @@ val MB:     u64 = 1048576;
 # a vm with the script in it and a live heap of at least mb megabytes. the
 # bytes the last collection found in use are what is live
 fun ready(script: *vm.Vm, a: *A.Allocator, threads: u32, mb: u64) u1 {
+    var made: compile.Result;
+    if (!compile.source(?made, a, compile.Options{level: compile.FULL}, SCRIPT)) {
+        print.printlnf("{}", made.problems.data);
+        ret 0;
+    }
     vm.init(script, a, vm.Options{threads: threads});
-    if (!vm.load_source(script, SCRIPT)) {
+    val loaded: u1 = vm.load(script, made.image);
+    compile.dnit(?made);
+    if (!loaded) {
         print.printlnf("{}", vm.failure(script).data);
         ret 0;
     }

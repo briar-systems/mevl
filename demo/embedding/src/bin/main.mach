@@ -2,6 +2,7 @@
 # image and embeds the image here, so the program that ships holds no source
 # and needs no file beside it
 use A: std.allocator;
+use mevl.image.Image;
 use mevl.vm;
 use std.allocator.heap;
 use std.print;
@@ -9,9 +10,7 @@ use std.runtime;
 use std.types.error.err;
 use std.types.view.View;
 
-# the script's image. an image is read where it lies, and its numbers sit on
-# 8-byte boundaries
-#[align(8)]
+# the script's image, which the vm copies when it loads
 #[embed("../../script/game.mevlc")]
 val GAME: [_]u8;
 
@@ -63,7 +62,7 @@ fun main(argc: i64, argv: **u8) i64 {
     vm.init(?script, ?a, vm.Options{ctx: ?game});
     vm.native(?script, "game.spawn", spawn);
     vm.native(?script, "game.log", log);
-    if (!vm.load(?script, View{data: ?GAME[0], len: $length_of(GAME)})) {
+    if (!vm.load(?script, Image{data: ?GAME[0], len: $length_of(GAME)})) {
         print.printlnf("{}", vm.failure(?script).data);
         ret 1;
     }

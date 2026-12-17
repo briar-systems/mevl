@@ -7,7 +7,7 @@
 use std.types.bool.bool;
 
 pub val MAGIC:   u32 = 0x4c56454d;  # "MEVL" read as a little-endian number
-pub val VERSION: u32 = 3;           # the version of this layout, which an image must carry to be opened
+pub val VERSION: u32 = 4;           # the version of this layout, which an image must carry to be opened
 
 pub val NONE: u32 = 0xffffffff;  # no type, where a type index is expected
 
@@ -232,9 +232,10 @@ pub rec ModuleRec {
 }
 
 # what a top-level name is, in the second word of a module's export
-pub val EXPORT_GLOBAL: u32 = 0;
-pub val EXPORT_FUN:    u32 = 1;
-pub val EXPORT_TYPE:   u32 = 2;
+pub val EXPORT_GLOBAL:   u32 = 0;  # a variable
+pub val EXPORT_FUN:      u32 = 1;  # a function
+pub val EXPORT_TYPE:     u32 = 2;  # a strict record type
+pub val EXPORT_CONSTANT: u32 = 3;  # a variable named in capitals, which is never assigned after its file runs
 
 # the first word of every heap object, static ones in an image included
 # ---
@@ -287,7 +288,7 @@ pub rec Fn {
     ncells: u64;
 }
 
-# an image found in memory, with each section located
+# an image opened where it lies in memory, with each section located
 # ---
 # base:    the image's first byte
 # head:    its Header, which lies at base
@@ -302,7 +303,7 @@ pub rec Fn {
 # natives: the functions the host supplies
 # modules: the files, in the order they run
 # values:  one Fn per function, for a function used as a value
-pub rec Image {
+pub rec Opened {
     base:    *u8;
     head:    *Header;
     nums:    *f64;
@@ -349,7 +350,7 @@ pub fun marked(bytes: *u8, len: u64) bool {
 #        the image and owns nothing
 # ret:   OK, or why the image was refused: BAD_ALIGN, BAD_SIZE, BAD_MAGIC or
 #        BAD_VERSION
-pub fun open(bytes: *u8, len: u64, out: *Image) u8 {
+pub fun open(bytes: *u8, len: u64, out: *Opened) u8 {
     if (bytes::u64 % 8 != 0)    { ret BAD_ALIGN; }
     if (!marked(bytes, len))    { ret BAD_MAGIC; }
     if (len < $size_of(Header)) { ret BAD_SIZE; }
@@ -379,7 +380,7 @@ pub fun open(bytes: *u8, len: u64, out: *Image) u8 {
 # i:   an opened image
 # k:   a text index, which is not checked
 # ret: the text, which lies in the image
-pub fun text(i: *Image, k: u32) *Str {
+pub fun text(i: *Opened, k: u32) *Str {
     ret (?i.base[i.strs[k]])::*Str;
 }
 

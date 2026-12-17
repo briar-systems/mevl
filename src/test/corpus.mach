@@ -7,7 +7,7 @@
 # a #> is a line the program prints. a file with a #! must fail, when it is
 # compiled or when it runs, with every #! text in what the failure says
 use A: std.allocator;
-use mevl.build;
+use mevl.compile;
 use mevl.core.buf;
 use mevl.core.buf.Buf;
 use mevl.core.mem;
@@ -134,22 +134,15 @@ fun run(a: *A.Allocator, name: View, how: u8) bool {
         o.threads = 1;
     }
     vm.init(?script, a, o);
-    var loaded: bool = 0;
-    if (how == IMAGE) {
-        # compiled with no optimizer, and through bytes that are not the compiler's own
-        var image: View;
-        var said:  View;
-        var files: build.Files = build.Files{a: a};
-        if (build.file(?files, path, 0, ?image, ?said)) {
-            val copy: *u64 = mem.make[u64](a, (image.len + 7) / 8);
-            memory.raw_copy(copy::*u8, image.data, image.len);
-            loaded = vm.load(?script, View{data: copy::*u8, len: image.len});
-        }
-        or { script.message = said; }
-    }
-    or          { loaded = vm.load_source(?script, file.items); }
+    # an image is compiled with no optimizer, so both ways meet the same corpus
+    var level: u8 = compile.FULL;
+    if (how == IMAGE) { level = compile.NONE; }
+    var made:     compile.Result;
+    val compiles: bool = compile.source(?made, a, compile.Options{level: level}, file.items);
+    var loaded:   bool = compiles && vm.load(?script, made.image);
     if (loaded) { vm.drain(?script); }
-    var why:  View = vm.failure(?script);
+    var why: View = made.problems;
+    if (compiles) { why = vm.failure(?script); }
     var good: bool = buf.view_of(?wants).len == got.len && contains(buf.view_of(?got), buf.view_of(?wants));
     if (fails.len == 0 && !loaded) { good = 0; }
     if (fails.len != 0) {
@@ -180,6 +173,7 @@ fun run(a: *A.Allocator, name: View, how: u8) bool {
         }
     }
     vm.dnit(?script);
+    compile.dnit(?made);
     ret good;
 }
 

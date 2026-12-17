@@ -10,6 +10,7 @@ use mevl.core.view;
 use mevl.front.diag;
 use mevl.front.diag.Diags;
 use mevl.front.program.Source;
+use mevl.image.Image;
 use F: mevl.image.format;
 use mevl.lsp.stdio;
 use mevl.opt.passes;
@@ -215,7 +216,7 @@ fun run(asked: *Asked) i64 {
     var script: vm.Vm;
     var failed: i64 = 0;
     vm.init(?script, asked.a, vm.Options{threads: asked.threads});
-    if (vm.load(?script, bytes)) { vm.drain(?script); }
+    if (vm.load(?script, Image{data: bytes.data, len: bytes.len})) { vm.drain(?script); }
     or {
         # why a program did not load ends its line only when it is a list of problems
         val why: View = vm.failure(?script);
@@ -290,7 +291,7 @@ fun fmt(asked: *Asked) i64 {
 fun show(asked: *Asked) i64 {
     var bytes: View;
     if (!image(asked, ?bytes)) { ret 1; }
-    var img: F.Image;
+    var img: F.Opened;
     if (F.open(bytes.data, bytes.len, ?img) != F.OK) { ret complain(asked.file, " is not a program this mevl can read"); }
     var b: Buf = buf.init(asked.a);
     dump.dump(?b, ?img);

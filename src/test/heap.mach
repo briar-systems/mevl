@@ -1,4 +1,5 @@
 # the collector from inside the vm: what a host using the api cannot see
+use mevl.compile;
 use mevl.core.view;
 use F: mevl.image.format;
 use mevl.vm;
@@ -42,13 +43,33 @@ fun flags(v: vm.Value) u8 {
     ret V.head(v.bits).flags;
 }
 
+# compile a program from its first file on disk and load it, as a host does
+#[testing]
+fun from_file(script: *vm.Vm, a: *A.Allocator, path: string.str) bool {
+    var made: compile.Result;
+    var ok:   bool = compile.source(?made, a, compile.Options{level: compile.FULL}, path);
+    if (ok) { ok = vm.load(script, made.image); }
+    compile.dnit(?made);
+    ret ok;
+}
+
+# compile a program whose first file is text in hand and load it, as a host does
+#[testing]
+fun from_text(script: *vm.Vm, a: *A.Allocator, name: string.str, text: View) bool {
+    var made: compile.Result;
+    var ok:   bool = compile.text(?made, a, compile.Options{level: compile.FULL}, name, text);
+    if (ok) { ok = vm.load(script, made.image); }
+    compile.dnit(?made);
+    ret ok;
+}
+
 test heap__barrier {
     var m:      Memory;
     val a:      *A.Allocator = memory(?m);
     var script: vm.Vm;
     vm.init(?script, a, vm.Options{threads: 1, out: quiet, err: quiet});
     # an array takes the item type any, which a program brings
-    if (!vm.load_text(?script, "main", view.of("fun one() num do\n    ret 1\nend\n"))) { ret 10; }
+    if (!from_text(?script, a, "main", view.of("fun one() num do\n    ret 1\nend\n"))) { ret 10; }
     val l: *mh.Local = ?script.workers[0].local;
 
     # what lives through a collection is old
@@ -100,7 +121,7 @@ test heap__minor {
     val a:      *A.Allocator = memory(?m);
     var script: vm.Vm;
     vm.init(?script, a, vm.Options{threads: 1, out: quiet, err: quiet});
-    if (!vm.load_text(?script, "main", view.of("fun one() num do\n    ret 1\nend\n"))) { ret 10; }
+    if (!from_text(?script, a, "main", view.of("fun one() num do\n    ret 1\nend\n"))) { ret 10; }
     val old: vm.Value = vm.record(?script);
     vm.hold(?script, old);
     vm.put(?script, old, "a", vm.num(0.0));
@@ -169,7 +190,7 @@ fun slowly(a: *A.Allocator, path: string.str, want: string.str) bool {
         big = next;
         i   = i + 1;
     }
-    var ok: bool = vm.load_source(?script, path);
+    var ok: bool = from_file(?script, a, path);
     ok = ok && view.eq(View{data: ?printed[0], len: nprinted}, view.of(want));
     ok = ok && script.heap.fulls.runs >= 20;
     vm.dnit(?script);

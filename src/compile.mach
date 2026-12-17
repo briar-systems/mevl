@@ -1,0 +1,118 @@
+# mevl source to an image, as a host asks for it. one call compiles one
+# program, and its result holds the image and the problems until dnit gives
+# back all the compile took. the vm never sees source: a host hands it the image
+#
+#     var made: compile.Result;
+#     if (!compile.text(?made, ?allocator, compile.Options{level: compile.FULL}, "game", source)) { complain(made.problems); }
+#     vm.load(?script, made.image);
+#     compile.dnit(?made);
+use A: std.allocator;
+use mevl.build;
+use mevl.core.view;
+use P: mevl.front.program;
+use mevl.image.Image;
+use mevl.opt.passes;
+use std.allocator.arena;
+use std.types.bool.bool;
+use std.types.string.str;
+use std.types.view.View;
+
+# a host's own files. given the ctx of the options and a use path such as
+# "game.util", it sets the text of that file and gives 1, or gives 0 when it
+# has no such file. the text must last until the compile that asked gives back
+pub def Finder: fun(ptr, View, *View) u1;
+
+pub val NONE: u8 = 0;            # the level that runs no pass of the optimizer
+pub val FULL: u8 = passes.FULL;  # the level that runs every pass
+
+# how to compile
+# ---
+# find:  asked for each file the program uses, after std. nil when the host
+#        has none, and then only std and the folder of a first file on disk serve
+# ctx:   the host's own pointer, which find is given
+# level: how much the optimizer does, from NONE to FULL
+pub rec Options {
+    find:  Finder;
+    ctx:   ptr;
+    level: u8;
+}
+
+# what one compile gave, and the memory it lives in. it stays where it is in
+# memory from the compile until dnit
+# ---
+# image:    the program, empty when it has problems. a copy outlives dnit only
+#           where the host made one, as vm.load does
+# problems: the program's problems as text, one after another, empty when it
+#           has none
+# find:     the find of the options, which the compile asks through this result
+# ctx:      the ctx of the options
+# arena:    everything the compile took, image and problems included
+# inner:    the allocator of arena
+pub rec Result {
+    image:    Image;
+    problems: View;
+    find:     Finder;
+    ctx:      ptr;
+    arena:    arena.Arena;
+    inner:    A.Allocator;
+}
+
+# compile the program that starts at a source file on disk. a file it uses
+# comes from std, then from find, then from the folder the first file is in
+# ---
+# r:    where the result goes, until dnit
+# a:    the allocator the compile takes all its memory from
+# o:    how to compile
+# name: the path of the first source file
+# ret:  1 when r holds the image. 0 when the file could not be read, is a
+#       compiled image, or has problems, and r's problems say why
+pub fun source(r: *Result, a: *A.Allocator, o: Options, name: str) bool {
+    var files: build.Files = begin(r, a, o);
+    var image: View;
+    val ok:    bool        = build.file(?files, view.of(name), o.level, ?image, ?r.problems);
+    if (ok) { r.image = Image{data: image.data, len: image.len}; }
+    ret ok;
+}
+
+# compile a program whose first file is text the host holds. the disk is never
+# read: a file it uses comes from std or from find, or the program has problems
+# ---
+# r:    where the result goes, until dnit
+# a:    the allocator the compile takes all its memory from
+# o:    how to compile
+# name: the use path the text goes by, such as "game" or "mods.intro". a vm
+#       finds the program's top-level names under it, and problems show it as a file
+# text: the source, which need last only until this gives back
+# ret:  1 when r holds the image. 0 when the text is a compiled image or has
+#       problems, and r's problems say why
+pub fun text(r: *Result, a: *A.Allocator, o: Options, name: str, text: View) bool {
+    var files: build.Files = begin(r, a, o);
+    var image: View;
+    val ok:    bool        = build.text(?files, view.of(name), text, o.level, ?image, ?r.problems);
+    if (ok) { r.image = Image{data: image.data, len: image.len}; }
+    ret ok;
+}
+
+# give back all a compile took. the image and problems are gone after it
+# ---
+# r: the result of source or text
+pub fun dnit(r: *Result) {
+    arena.dnit(?r.arena);
+    @r = Result{};
+}
+
+# set a result up for a compile, and give the files it reads through
+fun begin(r: *Result, a: *A.Allocator, o: Options) build.Files {
+    @r = Result{find: o.find, ctx: o.ctx};
+    arena.init(?r.arena, a, 1048576);
+    arena.allocator(?r.inner, ?r.arena);
+    var files: build.Files = build.Files{a: ?r.inner};
+    if (o.find != nil) { files.host = P.Resolver{ctx: r::ptr, find: served}; }
+    ret files;
+}
+
+# the find of a compiler's resolver, which asks the host's. ctx is the result
+fun served(ctx: ptr, path: View, out: *P.Source) bool {
+    val r: *Result = ctx::*Result;
+    ret r.find(r.ctx, path, ?out.text);
+}

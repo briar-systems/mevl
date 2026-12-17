@@ -1421,9 +1421,10 @@ fun modules(e: *Emitter) *F.ModuleRec {
         for (j < m.names.len) {
             val d:    *Node = m.names.items[j];
             var what: u32   = F.NONE;
-            if (d.kind == N.VAR)                       { what = F.EXPORT_GLOBAL; }
-            or (d.kind == N.FUN)                       { what = F.EXPORT_FUN; }
-            or (d.kind == N.DEF && N.has(d, N.STRICT)) { what = F.EXPORT_TYPE; }
+            if (d.kind == N.VAR && N.has(d, N.CONSTANT)) { what = F.EXPORT_CONSTANT; }
+            or (d.kind == N.VAR)                         { what = F.EXPORT_GLOBAL; }
+            or (d.kind == N.FUN)                         { what = F.EXPORT_FUN; }
+            or (d.kind == N.DEF && N.has(d, N.STRICT))   { what = F.EXPORT_TYPE; }
             if (what != F.NONE) {
                 link(e, text(e, d.name));
                 link(e, what);

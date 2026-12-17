@@ -20,7 +20,7 @@ It exits with 0 when all went well, 1 when the program or the file had a problem
 
 A `<file>` of `-` is the program on stdin, for every command that takes one. The files it uses are found from the folder the command runs in, and its problems are shown under the name `<stdin>`. `mevl build -` needs `-o`, having no file to write beside.
 
-`mevl build game.mevl` writes `game.mevlc` beside the source, or the file `-o` names. The result holds the whole program, with every file it uses, and `mevl run` and a host's `load_image` take it in place of the source. Its extension is `.mevlc`.
+`mevl build game.mevl` writes `game.mevlc` beside the source, or the file `-o` names. The result holds the whole program, with every file it uses, and `mevl run` takes it in place of the source, as a host's `load` takes its bytes. Its extension is `.mevlc`.
 
 `-O` picks how much the optimizer does. Without it everything is on.
 
