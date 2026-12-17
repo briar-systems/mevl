@@ -35,6 +35,8 @@ version = "^0.5.0"
 | `load_image(vm, name)` | the same from a compiled file. Source is refused |
 | `load_source(vm, name)` | compiles a source file and loads the result. A compiled file is refused |
 | `load_text(vm, name, text)` | the same for source the host holds in memory, and reads no disk |
+| `check_source(vm, name)` | whether `load_source` would load the program, running none of it |
+| `check_text(vm, name, text)` | the same for `load_text` |
 | `failure(vm)` | why the last `load`, `call` or `set` did not go through, as text |
 | `thrown(vm)` | the `err` record a failed call threw, or `nil` |
 | `limit(vm, seconds)` | sets how long a `load`, `call` or `drain` may run from now on |
@@ -150,6 +152,8 @@ vm.forbid(?script, "std.console.read");
 A program that names a native the host has not supplied does not load, and `failure` names the first one that is missing. Nothing of it runs. Only the natives its code names count: a program that says `use std.console` and prints loads without `console.read`. A native it declares and never names may be missing, and so may the rest of a module it uses a part of. The host can still reach such a function with `get`, and calling it fails.
 
 That holds for a program loaded from source. A compiled image is trusted, so load a file the host did not write with `load_source` and never with `load_image`. [Shipping a compiled program](#shipping-a-compiled-program) has the rest.
+
+`check_source` and `check_text` tell a host whether a program would load, without running any of it. They compile it as `load_source` and `load_text` would, join its natives to the vm's, and then let it go, so the vm can still load afterwards. Each gives 1 when a load would get as far as the program's top-level code, and otherwise `failure` says why in the words the load would use: the program's problems, or the native this host does not supply. A host that vets programs it does not trust, such as an index of mods, checks each against a vm set up as the real one would be, natives taken away included.
 
 ## Natives
 

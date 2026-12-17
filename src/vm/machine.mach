@@ -304,6 +304,37 @@ fun run(vm: *Vm, made: *F.Fn, args: *Value, count: u32, checked: bool, held: boo
     ret done;
 }
 
+# open an image and join its natives to the host's, running none of it. the
+# bytes must outlive the vm, or unlink, and sit on an 8-byte boundary
+# ---
+# vm:    the vm to take the image. it holds one program, so a vm that holds one refuses
+# bytes: the image
+# len:   how many bytes the image is
+# ret:   1 when the vm holds the image, linked. 0 when it was refused, and the
+#        vm keeps the reason and is as it was
+pub fun link(vm: *Vm, bytes: *u8, len: u64) bool {
+    if (vm.globals != nil || vm.bound != nil) { ret refuse(vm, "this vm already holds a program"); }
+    val code: u8 = F.open(bytes, len, ?vm.image);
+    if (code == F.BAD_MAGIC)   { ret refuse(vm, "this is not a mevl image"); }
+    if (code == F.BAD_VERSION) { ret refuse(vm, "this image was made by another version of mevl"); }
+    if (code == F.BAD_ALIGN)   { ret refuse(vm, "an image must sit on an 8-byte boundary"); }
+    if (code != F.OK)          { ret refuse(vm, "this image is cut short"); }
+    if (!join(vm)) {
+        unlink(vm);
+        ret 0;
+    }
+    ret 1;
+}
+
+# let go of an image link took in, before any of it ran, so the vm can load
+# ---
+# vm: the vm that linked it
+pub fun unlink(vm: *Vm) {
+    mem.free[S.Bound](vm.a, vm.bound, vm.image.head.natives.count::u64 + 1);
+    vm.bound = nil;
+    vm.image = F.Image{};
+}
+
 # take in an image and run the top-level code of each of its files in order.
 # the bytes must outlive the vm and sit on an 8-byte boundary
 # ---
@@ -313,19 +344,7 @@ fun run(vm: *Vm, made: *F.Fn, args: *Value, count: u32, checked: bool, held: boo
 # ret:   1 when the image was taken in and its top-level code ran. 0 when it
 #        was refused or that code failed, and the vm keeps the reason
 pub fun load(vm: *Vm, bytes: *u8, len: u64) bool {
-    if (vm.globals != nil) { ret refuse(vm, "this vm already holds a program"); }
-    val code: u8 = F.open(bytes, len, ?vm.image);
-    if (code == F.BAD_MAGIC)   { ret refuse(vm, "this is not a mevl image"); }
-    if (code == F.BAD_VERSION) { ret refuse(vm, "this image was made by another version of mevl"); }
-    if (code == F.BAD_ALIGN)   { ret refuse(vm, "an image must sit on an 8-byte boundary"); }
-    if (code != F.OK)          { ret refuse(vm, "this image is cut short"); }
-    if (!join(vm)) {
-        # a refused image leaves the vm as it was before
-        mem.free[S.Bound](vm.a, vm.bound, vm.image.head.natives.count::u64 + 1);
-        vm.bound = nil;
-        vm.image = F.Image{};
-        ret 0;
-    }
+    if (!link(vm, bytes, len)) { ret 0; }
     vm.globals = mem.make[Value](vm.a, vm.image.head.globals::u64 + 1);
     vm.protos  = mem.make[S.Proto](vm.a, vm.image.head.funs.count::u64 + 1);
     vm.texts   = mem.make[Value](vm.a, vm.image.head.strs.count::u64 + 1);

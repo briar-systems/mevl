@@ -208,7 +208,7 @@ pub fun load_image(vm: *Vm, name: string.str) u1 {
 # ret:  1 when the program is loaded. 0 when the file could not be read or
 #       has problems, or wherever load gives 0, and failure says why
 pub fun load_source(vm: *Vm, name: string.str) u1 {
-    ret compiled(vm, view.of(name), View{}, 0);
+    ret compiled(vm, view.of(name), View{}, 0, 1);
 }
 
 # compile a program whose first file is text the host holds, and load it. the
@@ -222,7 +222,32 @@ pub fun load_source(vm: *Vm, name: string.str) u1 {
 # ret:  1 when the program is loaded. 0 when it has problems, or wherever load
 #       gives 0, and failure says why
 pub fun load_text(vm: *Vm, name: string.str, text: View) u1 {
-    ret compiled(vm, view.of(name), text, 1);
+    ret compiled(vm, view.of(name), text, 1, 1);
+}
+
+# whether load_source would load a program, running none of it: compiled and
+# its natives joined to this vm's, then let go, so the vm can still load
+# ---
+# vm:   the vm whose natives and find to check against. one that holds a
+#       program refuses, as its load would
+# name: the path of the first source file, found as load_source finds it
+# ret:  1 when a load would get as far as the top-level code. 0 when not, and
+#       failure says why in the words the load would
+pub fun check_source(vm: *Vm, name: string.str) u1 {
+    ret compiled(vm, view.of(name), View{}, 0, 0);
+}
+
+# whether load_text would load a program, running none of it: compiled and
+# its natives joined to this vm's, then let go, so the vm can still load
+# ---
+# vm:   the vm whose natives and find to check against. one that holds a
+#       program refuses, as its load would
+# name: the use path the text goes by, as load_text takes it
+# text: the source, which need last only until this gives back
+# ret:  1 when a load would get as far as the top-level code. 0 when not, and
+#       failure says why in the words the load would
+pub fun check_text(vm: *Vm, name: string.str, text: View) u1 {
+    ret compiled(vm, view.of(name), text, 1, 0);
 }
 
 # the find of a compiler's resolver, which asks the host's. ctx is the vm
@@ -231,9 +256,26 @@ fun served(ctx: ptr, path: View, out: *P.Source) u1 {
     ret vm.find(vm.ctx, path, ?out.text);
 }
 
-# compile a program and load the image. held says its first file is text in
-# hand, named by its use path. otherwise name is a file on disk to read
-fun compiled(vm: *Vm, name: View, text: View, held: u1) u1 {
+# link an image and let it go, running none of it
+fun linked(vm: *Vm, image: View) u1 {
+    # an image sits on an 8-byte boundary
+    val words: u64  = (image.len + 7) / 8;
+    val copy:  *u64 = mem.make[u64](vm.a, words);
+    memory.raw_copy(copy::*u8, image.data, image.len);
+    val ok: u1 = machine.link(vm, copy::*u8, image.len);
+    if (ok) {
+        machine.unlink(vm);
+        vm.failure = V.NIL;
+        vm.message = View{};
+    }
+    mem.free[u64](vm.a, copy, words);
+    ret ok;
+}
+
+# compile a program, and load the image or only link it. held says its first
+# file is text in hand, named by its use path. otherwise name is a file on
+# disk to read. load says to run it, or else to let it go once it links
+fun compiled(vm: *Vm, name: View, text: View, held: u1, load: u1) u1 {
     var ar:    arena.Arena;
     var inner: A.Allocator;
     var image: View;
@@ -245,7 +287,8 @@ fun compiled(vm: *Vm, name: View, text: View, held: u1) u1 {
     if (vm.find != nil) { files.host = P.Resolver{ctx: vm::ptr, find: served}; }
     if (held)           { ok = build.text(?files, name, text, passes.FULL, ?image, ?said); }
     or                  { ok = build.file(?files, name, passes.FULL, ?image, ?said); }
-    if (ok)             { ok = keep(vm, image); }
+    if (ok && load)     { ok = keep(vm, image); }
+    or (ok)             { ok = linked(vm, image); }
     or {
         val b: *Buf = ops.scratch(?vm.workers[0]);
         buf.add(b, said);
