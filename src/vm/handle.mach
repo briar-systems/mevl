@@ -218,9 +218,12 @@ pub fun put(vm: *Vm, of: Value, key: string.str, v: Value) u1 {
     val k: View    = view.of(key);
     if (V.is(o, F.K_REC)) {
         # a key the record has had is set where it is, and only a new one needs a text made
-        val e: *O.Entry = O.rec_entry(V.head(o)::*O.Rec, k);
+        val r: *O.Rec   = V.head(o)::*O.Rec;
+        val t: *O.Table = r.table;
+        val e: *O.Entry = O.rec_entry(r, k);
         if (e != nil) {
-            heap.store(local(vm), V.head(o), ?e.value, v.bits);
+            # an entry found in a table the record has since outgrown takes no card
+            O.entry_store(local(vm), r, t, e, v.bits);
         }
         or (v.bits != V.NIL) { O.rec_set(local(vm), V.head(o)::*O.Rec, V.obj(O.str_of(local(vm), k)::ptr), v.bits); }
         ret 1;

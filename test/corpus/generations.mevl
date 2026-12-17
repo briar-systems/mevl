@@ -66,6 +66,34 @@ end
 console.print(table["key 1"])    #> [1, "1"]
 console.print(table["key 300"])  #> [300, "300"]
 
+# a big old array and a big old record, given young values a few places at a
+# time, far apart, and young items pushed past their ends
+var many: []node = []
+var wide: rec    = {}
+for i in 1..5000 do
+    many.push(nil)
+    wide["{i}"] = nil
+end
+churn(50000)
+for round in 1..40 do
+    var i: num = round * 7 % 5000 + 1
+    for i <= 5000 do
+        many[i]     = node{ value: round, next: node{ value: 1, next: nil } }
+        wide["{i}"] = node{ value: round, next: nil }
+        i           = i + 997
+    end
+    many.push(node{ value: 2, next: nil })
+    churn(5000)
+end
+var cards: num = 0
+for each in many do
+    cards = cards + total(each)
+end
+for i in 1..5000 do
+    cards = cards + total(wide["{i}"])
+end
+console.print(cards)  #> 8488
+
 # an old captured variable given young values
 fun keeper() fun(str) str do
     var last: str = ""

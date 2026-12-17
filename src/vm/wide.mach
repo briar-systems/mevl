@@ -225,7 +225,7 @@ fun set(w: *Worker, t: *Task, o: Value, key: Value, v: Value) u8 {
         val it: *O.Items = a.items;
         if (at == a.len || at >= it.cap)                      { ret no_item(w, t, key, a.len); }
         if (v != V.NIL && !ops.conforms(w.vm, v, a.head.aux)) { ret wrong_item(w, t, a.head.aux, v); }
-        heap.store(?w.local, ?a.head, ?O.values(it)[at], v);
+        O.item_store(?w.local, a, it, ?O.values(it)[at], v);
     }
     or { ret fail.raise_what(w, t, o, " has no keys to set"); }
     ret 0;
@@ -576,7 +576,10 @@ pub fun step(w: *Worker, t: *Task) u8 {
         val at: *Value = item(w, t, r[a], r[b]);
         if (at == nil)                                                                   { ret S.FAILED; }
         if (op == C.SETIC && r[c] != V.NIL && !ops.conforms(vm, r[c], V.head(r[a]).aux)) { ret wrong_item(w, t, V.head(r[a]).aux, r[c]); }
-        heap.store(l, V.head(r[a]), at, r[c]);
+        # the run is read again, and a place that is not in it takes no card: the
+        # array outgrew the run the store went to, and does not hold what it stored
+        val arr: *O.Array = V.head(r[a])::*O.Array;
+        O.item_store(l, arr, arr.items, at, r[c]);
     }
     or (op == C.LEN) {
         if (!V.is_obj(r[b])) { ret fail.raise(t, "nil has no length"); }

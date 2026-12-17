@@ -14,7 +14,12 @@ use std.sync.atomic;
 use std.types.bool.bool;
 use std.types.view.View;
 
-# a run of values. they follow it
+pub val CARDED: u64 = 256;  # a run of more values than this, or a table of more entries, keeps cards
+pub val CARD:   u64 = 64;   # how many values a card covers: of a run's values, or of an entry's key and value
+
+# a run of values. they follow it, and a run of more than CARDED values has a
+# card byte after them for each CARD of them, set when a young value is stored
+# into a place it covers while the array is old
 # ---
 # head: the object's first word
 # cap:  how many values it has room for
@@ -61,7 +66,8 @@ pub rec Entry {
 
 # the entries of a plain record in the order they were added, then an index
 # of mask + 1 slots that finds an entry by its key's hash. a slot is 0 when
-# empty, else one more than the entry's place
+# empty, else one more than the entry's place. a table of more than CARDED
+# entries has a card byte after its index for each CARD of the entries' values
 # ---
 # head:  the object's first word
 # cap:   how many entries it has room for
@@ -134,6 +140,95 @@ pub fun entries(t: *Table) *Entry {
 # the index slots of a table, which follow its entries
 fun index(t: *Table) *u32 {
     ret (t::u64 + $size_of(Table) + t.cap::u64 * $size_of(Entry))::*u32;
+}
+
+# how many bytes the cards over count values take, in whole words, or 0 when
+# there are no more than CARDED places
+fun cards_size(count: u64, places: u64) u64 {
+    if (places <= CARDED) { ret 0; }
+    ret (count + CARD * 8 - 1) / (CARD * 8) * 8;
+}
+
+# how many cards a run has, 0 when it has none
+# ---
+# it:  the run
+# ret: the number of its cards, a multiple of 8
+pub fun item_ncards(it: *Items) u64 {
+    ret cards_size(it.cap, it.cap);
+}
+
+# the cards of a run of more than CARDED values, which follow its values
+# ---
+# it:  the run
+# ret: its first card
+pub fun item_cards(it: *Items) *u8 {
+    ret (values(it)::u64 + it.cap * 8)::*u8;
+}
+
+# the card a place in a run is in
+# ---
+# it:   the run
+# slot: the place
+# ret:  its card, nil when the run has no cards or slot is not in it
+#[inline("always")]
+pub fun item_card(it: *Items, slot: *Value) *u8 {
+    if (it.cap <= CARDED) { ret nil; }
+    val i: u64 = (slot::u64 - values(it)::u64) / 8;
+    if (i >= it.cap) { ret nil; }
+    ret ?item_cards(it)[i / CARD];
+}
+
+# how many cards a table has, 0 when it has none
+# ---
+# t:   the table
+# ret: the number of its cards, a multiple of 8
+pub fun entry_ncards(t: *Table) u64 {
+    ret cards_size(t.cap::u64 * 2, t.cap::u64);
+}
+
+# the cards of a table of more than CARDED entries, which follow its index
+# ---
+# t:   the table
+# ret: its first card
+pub fun entry_cards(t: *Table) *u8 {
+    ret (index(t)::u64 + (t.mask::u64 + 1) * 4)::*u8;
+}
+
+# the card an entry of a table is in
+# ---
+# t:   the table
+# e:   the entry
+# ret: its card, nil when the table has no cards or e is not in it
+#[inline("always")]
+pub fun entry_card(t: *Table, e: *Entry) *u8 {
+    if (t.cap::u64 <= CARDED) { ret nil; }
+    val i: u64 = (e::u64 - entries(t)::u64) / $size_of(Entry);
+    if (i >= t.cap::u64) { ret nil; }
+    ret ?entry_cards(t)[i * 2 / CARD];
+}
+
+# store a value into a place of an array's run, with the barrier
+# ---
+# l:    the storing thread's own part of the heap
+# a:    the array
+# it:   the run the place is in, as read from the array once
+# slot: the place
+# v:    the value
+#[inline("always")]
+pub fun item_store(l: *Local, a: *Array, it: *Items, slot: *Value, v: Value) {
+    heap.store_card(l, ?a.head, slot, v, item_card(it, slot));
+}
+
+# store a value into an entry of a plain record, with the barrier
+# ---
+# l: the storing thread's own part of the heap
+# r: the record
+# t: the table the entry is in, as read from the record once
+# e: the entry
+# v: the value
+#[inline("always")]
+pub fun entry_store(l: *Local, r: *Rec, t: *Table, e: *Entry, v: Value) {
+    heap.store_card(l, ?r.head, ?e.value, v, entry_card(t, e));
 }
 
 # a text as a view of its bytes
@@ -259,7 +354,7 @@ pub fun strict_new(l: *Local, type: u32, count: u32) *Strict {
 # cap: how many values it has room for
 # ret: the run
 pub fun items_new(l: *Local, cap: u64) *Items {
-    val it: *Items = heap.alloc(l, F.K_ITEMS, $size_of(Items) + cap * 8)::*Items;
+    val it: *Items = heap.alloc(l, F.K_ITEMS, $size_of(Items) + cap * 8 + cards_size(cap, cap))::*Items;
     it.cap = cap;
     ret it;
 }
@@ -303,7 +398,7 @@ pub fun array_push(l: *Local, a: *Array, v: Value) {
         a.items = more;
         it      = more;
     }
-    heap.write(l, ?a.head, v);
+    heap.write_card(l, ?a.head, v, item_card(it, ?values(it)[n]));
     values(it)[n] = v;
     a.len         = n + 1;
 }
@@ -323,7 +418,7 @@ pub fun array_at(a: *Array, i: u64) Value {
 fun table_new(l: *Local, cap: u32) *Table {
     var slots: u32 = 8;
     for (slots < cap * 2) { slots = slots * 2; }
-    val t: *Table = heap.alloc(l, F.K_TABLE, $size_of(Table) + cap::u64 * $size_of(Entry) + slots::u64 * 4)::*Table;
+    val t: *Table = heap.alloc(l, F.K_TABLE, $size_of(Table) + cap::u64 * $size_of(Entry) + slots::u64 * 4 + cards_size(cap::u64 * 2, cap::u64))::*Table;
     t.cap  = cap;
     t.mask = slots - 1;
     ret t;
@@ -438,9 +533,10 @@ fun add(t: *Table, key: Value, v: Value) {
 # v:   its new value
 # ret: 1 when the key was there, 0 when it was not and nothing changed
 pub fun rec_put(l: *Local, r: *Rec, key: Value, v: Value) bool {
-    val e: *Entry = find(r.table, key);
+    val t: *Table = r.table;
+    val e: *Entry = find(t, key);
     if (e == nil) { ret 0; }
-    heap.store(l, ?r.head, ?e.value, v);
+    entry_store(l, r, t, e, v);
     ret 1;
 }
 
@@ -459,9 +555,8 @@ pub fun rec_set(l: *Local, r: *Rec, key: Value, v: Value) {
         atomic.spin_hint();
     }
     var t: *Table = r.table;
-    heap.write(l, ?r.head, key);
     e = find(t, key);
-    if (e != nil) { heap.store(l, ?r.head, ?e.value, v); }
+    if (e != nil) { entry_store(l, r, t, e, v); }
     or {
         if (t.used == t.cap) {
             # a full table is copied without the entries that were taken out
@@ -483,7 +578,9 @@ pub fun rec_set(l: *Local, r: *Rec, key: Value, v: Value) {
             r.table = more;
             t       = more;
         }
-        heap.write(l, ?r.head, v);
+        val card: *u8 = entry_card(t, ?entries(t)[t.used]);
+        heap.write_card(l, ?r.head, key, card);
+        heap.write_card(l, ?r.head, v, card);
         add(t, key, v);
     }
     atomic.store(?r.guard, 0);

@@ -152,6 +152,83 @@ fun trace(vm: *Vm, o: *F.Head) {
     or (k == F.K_TASK) { task(vm, ?s, o::*Task); }
 }
 
+# mark what the dirty cards of a run of count values hold, or none of it, and
+# clean them
+fun clean(s: *Shade, v: *Value, count: u64, cards: *u8, ncards: u64, tracing: bool) {
+    val words: *u64 = cards::*u64;
+    var w:     u64  = 0;
+    for (w < ncards / 8) {
+        if (words[w] != 0) {
+            var c: u64 = w * 8;
+            for (c < w * 8 + 8) {
+                val from: u64 = c * O.CARD;
+                if (cards[c] != 0 && tracing && from < count) {
+                    var n: u64 = count - from;
+                    if (n > O.CARD) { n = O.CARD; }
+                    values(s, ?v[from], n);
+                }
+                c = c + 1;
+            }
+            words[w] = 0;
+        }
+        w = w + 1;
+    }
+}
+
+# clean the cards of an old object a young one was stored into, and when tracing
+# mark what the dirty ones hold. gives 0 when it must be traced whole instead:
+# it is no big array or record, or the run behind it is young and has places
+# no card was dirtied for
+fun cards(vm: *Vm, o: *F.Head, tracing: bool) bool {
+    var s: Shade = Shade{h: ?vm.heap};
+    if (o.kind == F.K_ARRAY) {
+        val a:  *O.Array = o::*O.Array;
+        val it: *O.Items = a.items;
+        val nc: u64      = O.item_ncards(it);
+        if (nc == 0) { ret 0; }
+        val whole: bool = (it.head.flags & F.YOUNG) != 0;
+        var n:     u64  = a.len;
+        if (n > it.cap) { n = it.cap; }
+        clean(?s, O.values(it), n, O.item_cards(it), nc, tracing && !whole);
+        ret !whole;
+    }
+    if (o.kind == F.K_REC) {
+        val t:  *O.Table = (o::*O.Rec).table;
+        val nc: u64      = O.entry_ncards(t);
+        if (nc == 0) { ret 0; }
+        val whole: bool = (t.head.flags & F.YOUNG) != 0;
+        var n:     u64  = t.used::u64;
+        if (n > t.cap::u64) { n = t.cap::u64; }
+        clean(?s, O.entries(t)::*Value, n * 2, O.entry_cards(t), nc, tracing && !whole);
+        ret !whole;
+    }
+    ret 0;
+}
+
+# have a minor collection trace what a thread remembered, and forget it: only the
+# dirty cards of a big array or record, and the rest whole. they are old, so
+# marking them would not trace them
+fun recall(vm: *Vm, l: *Local) {
+    var i: u64 = 0;
+    for (i < l.remembered.len) {
+        val o: *F.Head = l.remembered.items[i];
+        if (!cards(vm, o, 1)) { list.push[*F.Head](?vm.heap.marks, o); }
+        i = i + 1;
+    }
+    heap.forget(l);
+}
+
+# forget what a thread remembered, with the cards cleaned, which a full collection
+# does, as it traces everything
+fun forget(vm: *Vm, l: *Local) {
+    var i: u64 = 0;
+    for (i < l.remembered.len) {
+        cards(vm, l.remembered.items[i], 0);
+        i = i + 1;
+    }
+    heap.forget(l);
+}
+
 # the heap's call for each object a sweep frees, with the vm as ctx. a task
 # gives back the memory it ran in
 pub fun finalize(ctx: ptr, o: *F.Head) {
@@ -226,8 +303,8 @@ fun begin(vm: *Vm, full: bool) {
         val w: *S.Worker = ?vm.workers[i];
         # a worker away in a native still has its task, which the native may write into
         if (w.task != nil) { heap.touch(?w.local, ?w.task.head); }
-        if (full)          { heap.forget(?w.local); }
-        or                 { heap.recall(h, ?w.local); }
+        if (full)          { forget(vm, ?w.local); }
+        or                 { recall(vm, ?w.local); }
         i = i + 1;
     }
     roots(vm);
@@ -254,7 +331,7 @@ fun end(vm: *Vm, full: bool) {
             c                           = c + 1;
         }
         # what was remembered while a full collection marked is old now, as all is
-        if (full) { heap.forget(?vm.workers[i].local); }
+        if (full) { forget(vm, ?vm.workers[i].local); }
         i = i + 1;
     }
     fail.disclose(vm, 1);
