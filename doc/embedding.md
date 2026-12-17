@@ -163,9 +163,11 @@ fun spawn(kind: str, x: num, y: num) num
 ```mach
 fun spawn(c: *vm.Call) vm.Value {
     val game: *Game = vm.host(c);
-    val kind: View  = vm.as_str(vm.arg(c, 0));
-    if (kind.len == 0) { ret vm.fail(c, "spawn needs a kind"); }
-    place(game, kind, vm.as_num(vm.arg(c, 1)), vm.as_num(vm.arg(c, 2)));
+    val kind: View  = vm.arg_text(c, 0);
+    val x:    f64   = vm.arg_num(c, 1);
+    val y:    f64   = vm.arg_num_or(c, 2, 0.0);
+    if (c.failed) { ret vm.NIL; }
+    place(game, kind, x, y);
     game.spawned = game.spawned + 1.0;
     ret vm.num(game.spawned);
 }
@@ -178,6 +180,10 @@ vm.native(?script, "game.spawn", spawn);
 | Call | Does |
 |---|---|
 | `arg(c, i)` | value `i` the call was given, counted from 0 |
+| `arg_num(c, i)`, `arg_bool(c, i)`, `arg_text(c, i)` | value `i` as a number, a `u1` or the bytes of a text. Fails the call when it is `nil` or something else |
+| `arg_whole(c, i, most)` | value `i` as a whole number from 0 to `most`, and fails the call when it is not one |
+| `arg_num_or(c, i, none)`, `arg_bool_or`, `arg_text_or`, `arg_whole_or(c, i, most, none)` | the same, but `none` when value `i` is `nil` or was left out |
+| `arg_some(c, i)` | value `i`, and fails the call when it is `nil` |
 | `host(c)` | the `ctx` of the vm's options |
 | `fail(c, why)` | fails the call as `fail` does in a program. Gives `nil` to return in turn |
 | `leave(c)`, `enter(c)` | steps out of the vm around a wait on the outside world, and back in |
@@ -197,11 +203,21 @@ vm.native(?script, "game.push", push);
 
 A member is given the record it was called on as value 0, and the values of the call after it. A program that declares a native member needs it whether or not its code names it, since a member can be reached through an `any`. Two natives the host would know by one name are a problem in the program, which a type `ball` in `game.mevl` and a file `game/ball.mevl` can come to.
 
+A helper that fails the call gives back 0, an empty view or `nil`, and sets `c.failed`. A native that read its values this way checks `c.failed` once before it acts, and gives back `nil`. The failure names the value and what it had to be, as in `value 2 of this call must be a number, and it is nil`.
+
+`as_num` and `as_bool` give 0 for `nil`, so a native that reads its values with them cannot tell `set_volume(nil, 0)` from `set_volume(0, 0)`. Reading with `arg_num` or `arg_num_or` says which `nil` means: a failure or a default.
+
 What a native can rely on:
 
 - Each value is of the type the declaration gives it, or `nil`. A default in the declaration has already been filled in.
 - What it gives back is checked against the declared result type, and a wrong one fails the call.
 - `c.vm` is the vm, for making values.
+
+Some conventions keep natives alike:
+
+- An id of 64 bits does not fit a number, which is whole only to 2^53. Give the program a small number that the host maps to the id, or a record whose fields the host reads back, and never the id itself.
+- A position in a text counts bytes from 1, as indexing a `str` does in a program.
+- A native whose value may be left out says so with a default in its declaration, or reads it with an `_or` helper. Either way `nil` never quietly stands for 0.
 
 A native that will block, on a file or a socket or a sleep, calls `leave` first and `enter` after, and touches no value between the two. The vm's other tasks carry on meanwhile. With more than one thread a native can run on any of them.
 
