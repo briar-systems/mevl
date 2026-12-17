@@ -1,6 +1,6 @@
 [project]
 id = "mevl"
-version = "0.3.4"
+version = "0.4.0"
 mach = "^8"
 src = "src"
 work = "out/{target.name}/{profile.name}"
@@ -67,5 +67,5 @@ simd = "scalarize"
 
 [dep.std]
 git = "https://github.com/briar-systems/mach-std"
-version = "^10.15.1"
-pin = "7cb63791b163622f8f8cf52ef62ed8e4f206c6c5"
+version = "^10.19.0"
+pin = "269182a4c0c2b09f8677dc999d929eb31b5ad2fc"
