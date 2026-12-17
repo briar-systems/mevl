@@ -7,6 +7,7 @@ use V: mevl.vm.value;
 use mevl.vm.value.Value;
 use A: std.allocator;
 use std.sync.atomic;
+use std.types.bool.bool;
 
 # one value that is held
 # ---
@@ -59,19 +60,24 @@ fun cell(h: *Held, v: Value) *Cell {
     ret ?h.cells[at];
 }
 
-# double the cells, and put every held value in its new place
-fun grow(h: *Held) {
+# double the cells, and put every held value in its new place. gives 0 when
+# the allocator refused the cells, and the table is as it was
+fun grow(h: *Held) bool {
     val old:  *Cell = h.cells;
     val have: u64   = h.cap;
-    h.cap = have * 2;
-    if (have == 0) { h.cap = 16; }
-    h.cells = mem.make[Cell](h.a, h.cap);
+    var want: u64   = have * 2;
+    if (have == 0) { want = 16; }
+    val more: *Cell = mem.try_make[Cell](h.a, want);
+    if (more == nil) { ret 0; }
+    h.cells = more;
+    h.cap   = want;
     var i: u64 = 0;
     for (i < have) {
         if (old[i].n != 0) { @cell(h, old[i].v) = old[i]; }
         i = i + 1;
     }
     mem.free[Cell](h.a, old, have);
+    ret 1;
 }
 
 # wait for the guard and take it
@@ -90,8 +96,12 @@ fun lock(h: *Held) {
 pub fun hold(h: *Held, v: Value) {
     if (!V.is_obj(v)) { ret; }
     lock(h);
-    # half the cells stay free, so a search is short
-    if ((h.len + 1) * 2 > h.cap) { grow(h); }
+    # half the cells stay free, so a search is short. a vm refused the room
+    # has run out of memory, and holds nothing more
+    if ((h.len + 1) * 2 > h.cap && !grow(h)) {
+        atomic.store(?h.guard, 0);
+        ret;
+    }
     val c: *Cell = cell(h, v);
     if (c.n == 0) {
         c.v   = v;

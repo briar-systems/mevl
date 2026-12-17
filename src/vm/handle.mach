@@ -9,6 +9,7 @@ use mevl.vm.machine;
 use O: mevl.vm.object;
 use mevl.vm.ops;
 use mevl.vm.sched;
+use S: mevl.vm.state;
 use mevl.vm.state.Vm;
 use V: mevl.vm.value;
 use std.types.string;
@@ -23,6 +24,15 @@ pub val NIL: Value = Value{bits: V.NIL};  # the value nil
 # the free cells of the thread that is calling
 fun local(vm: *Vm) *Local {
     ret ?sched.worker(vm).local;
+}
+
+# a new object as a value, or nil when the vm ran out of memory making it
+fun made(vm: *Vm, o: ptr) Value {
+    if (o == nil) {
+        refuse(vm, S.STARVED);
+        ret NIL;
+    }
+    ret V.handle(V.obj(o));
 }
 
 # say why something asked of the vm was not done. gives 0
@@ -56,26 +66,29 @@ pub fun bool(b: u1) Value {
 # ---
 # vm:   the vm the text is made in
 # text: the bytes to copy
-# ret:  the text
+# ret:  the text, nil when the vm ran out of memory
 pub fun str(vm: *Vm, text: View) Value {
-    ret V.handle(V.obj(O.str_of(local(vm), text)::ptr));
+    if (machine.starved(vm)) { ret NIL; }
+    ret made(vm, O.str_of(local(vm), text)::ptr);
 }
 
 # an empty record
 # ---
 # vm:  the vm the record is made in
-# ret: a plain record, which takes any key
+# ret: a plain record, which takes any key. nil when the vm ran out of memory
 pub fun record(vm: *Vm) Value {
-    ret V.handle(V.obj(O.rec_new(local(vm), 0)::ptr));
+    if (machine.starved(vm)) { ret NIL; }
+    ret made(vm, O.rec_new(local(vm), 0)::ptr);
 }
 
 # an empty array that takes any value
 # ---
 # vm:  the vm the array is made in
-# ret: the array, nil when the vm holds no program yet
+# ret: the array, nil when the vm holds no program yet or ran out of memory
 pub fun array(vm: *Vm) Value {
-    if (vm.globals == nil) { ret NIL; }
-    ret V.handle(V.obj(O.array_new(local(vm), vm.image.head.any, 0)::ptr));
+    if (vm.globals == nil)   { ret NIL; }
+    if (machine.starved(vm)) { ret NIL; }
+    ret made(vm, O.array_new(local(vm), vm.image.head.any, 0)::ptr);
 }
 
 # a type of the program, as the host names it to make an array of it. good for
@@ -157,14 +170,15 @@ pub fun type(vm: *Vm, file: string.str, name: string.str) Type {
 # ---
 # vm:   the vm the array is made in
 # item: the type of each item, as type gives it
-# ret:  the array, a []item to the program. nil when item is NO_TYPE, and
-#       failure says why
+# ret:  the array, a []item to the program. nil when item is NO_TYPE or the vm
+#       ran out of memory, and failure says why
 pub fun array_of(vm: *Vm, item: Type) Value {
     if (vm.globals == nil || item >= vm.image.head.types.count) {
         refuse(vm, "an array needs a type of the program's for its items");
         ret NIL;
     }
-    ret V.handle(V.obj(O.array_new(local(vm), item, 0)::ptr));
+    if (machine.starved(vm)) { ret NIL; }
+    ret made(vm, O.array_new(local(vm), item, 0)::ptr);
 }
 
 # a record of a type a file of the program defines, exactly as name{} makes it
@@ -174,11 +188,13 @@ pub fun array_of(vm: *Vm, item: Type) Value {
 # vm:   the vm that holds the program
 # file: the file that defines the type, by the path a use names it by
 # name: the type's name
-# ret:  the record, nil when the file defines no record type of that name
+# ret:  the record, nil when the file defines no record type of that name or
+#       the vm ran out of memory
 pub fun make(vm: *Vm, file: string.str, name: string.str) Value {
     val e: *u32 = machine.find(vm, view.of(file), view.of(name));
     if (e == nil || e[1] != F.EXPORT_TYPE || vm.image.types[e[2]].kind != F.T_STRICT) { ret NIL; }
-    ret V.handle(V.obj(ops.strict(vm, local(vm), e[2])::ptr));
+    if (machine.starved(vm))                                                          { ret NIL; }
+    ret made(vm, ops.strict(vm, local(vm), e[2])::ptr);
 }
 
 # whether a value is nil
@@ -301,8 +317,10 @@ pub fun at(vm: *Vm, of: Value, key: string.str) Value {
 # key: the key, or the field's name
 # v:   the value. nil takes a key out of a plain record, and any field takes nil
 # ret: 1 when it was set. 0 when of is not a record, when it has no such field,
-#      or when the value is not of the field's type, and failure says which
+#      when the value is not of the field's type, or when the vm ran out of
+#      memory, and failure says which
 pub fun put(vm: *Vm, of: Value, key: string.str, v: Value) u1 {
+    if (machine.starved(vm)) { ret 0; }
     val o: V.Value = of.bits;
     val k: View    = view.of(key);
     if (V.is(o, F.K_REC)) {
@@ -314,7 +332,10 @@ pub fun put(vm: *Vm, of: Value, key: string.str, v: Value) u1 {
             # an entry found in a table the record has since outgrown takes no card
             O.entry_store(local(vm), r, t, e, v.bits);
         }
-        or (v.bits != V.NIL) { O.rec_set(local(vm), V.head(o)::*O.Rec, V.obj(O.str_of(local(vm), k)::ptr), v.bits); }
+        or (v.bits != V.NIL) {
+            val name: *F.Str = O.str_of(local(vm), k);
+            if (name == nil || !O.rec_set(local(vm), V.head(o)::*O.Rec, V.obj(name::ptr), v.bits)) { ret refuse(vm, S.STARVED); }
+        }
         ret 1;
     }
     if (!V.is(o, F.K_STRICT)) { ret refuse(vm, "only a record has keys to set"); }
@@ -379,12 +400,13 @@ pub fun item(v: Value, i: u64) Value {
 # vm:  the vm the array is of
 # to:  the array
 # v:   the item. an array of any item type takes nil
-# ret: 1 when it was added. 0 when to is not an array, or the item is not of
-#      its item type, and failure says which
+# ret: 1 when it was added. 0 when to is not an array, when the item is not of
+#      its item type, or when the vm ran out of memory, and failure says which
 pub fun push(vm: *Vm, to: Value, v: Value) u1 {
+    if (machine.starved(vm))                                               { ret 0; }
     if (!V.is(to.bits, F.K_ARRAY))                                         { ret refuse(vm, "only an array can be pushed to"); }
     if (v.bits != V.NIL && !ops.conforms(vm, v.bits, V.head(to.bits).aux)) { ret refuse(vm, "the value is not of the array's item type"); }
-    O.array_push(local(vm), V.head(to.bits)::*O.Array, v.bits);
+    if (!O.array_push(local(vm), V.head(to.bits)::*O.Array, v.bits))       { ret refuse(vm, S.STARVED); }
     ret 1;
 }
 
@@ -395,7 +417,7 @@ pub fun push(vm: *Vm, to: Value, v: Value) u1 {
 # vm:  the vm the record is made in
 # x:   the host record to read
 # ret: a plain record. text is copied into it, and a Value field that is nil
-#      leaves no key
+#      leaves no key. nil when the vm ran out of memory making it
 pub fun from[T](vm: *Vm, x: *T) Value {
     val made: Value = record(vm);
     $each f in $fields(T) {
@@ -409,6 +431,7 @@ pub fun from[T](vm: *Vm, x: *T) Value {
         $or                                            { $error("vm.from: a field must be a number, a u1, a str, a View, a vm.Value or a record"); }
         put(vm, made, f.name, v);
     }
+    if (machine.starved(vm)) { ret NIL; }
     ret made;
 }
 

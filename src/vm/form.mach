@@ -40,9 +40,11 @@ pub fun lay(vm: *Vm, b: *Buf, v: Value, s: *F.Spec) u8 {
         if (s.form >= F.FORM_HEX) {
             if (!whole(b, x, s)) { ret NO_WHOLE; }
         }
-        or (s.form == F.FORM_EXP)                                           { exponent(b, x, s.places); }
-        or (s.places != F.NONE)                                             { fixed(b, x, s.places); }
-        or                                                                  { buf.number(b, x); }
+        or (s.form == F.FORM_EXP) { exponent(b, x, s.places); }
+        or (s.places != F.NONE)   { fixed(b, x, s.places); }
+        or                        { buf.number(b, x); }
+        # a soft buffer that was refused room holds less than was laid, and the vm has run out
+        if (b.failed)                                                       { ret OK; }
         if ((s.flags & F.SPEC_PLUS) != 0 && x == x && b.items[sign] != '-') { open(b, sign, 1, '+'); }
         right = 1;
         zeros = (s.flags & F.SPEC_ZERO) != 0 && x == x && x - x == 0.0;
@@ -51,8 +53,8 @@ pub fun lay(vm: *Vm, b: *Buf, v: Value, s: *F.Spec) u8 {
     or (V.is(v, F.K_STR)) {
         val text: *F.Str = V.head(v)::*F.Str;
         var len:  u64    = text.len;
-        if (s.places != F.NONE) { len = cut(O.bytes(text), text.len, s.places); }
-        list.reserve[u8](b, len);
+        if (s.places != F.NONE)        { len = cut(O.bytes(text), text.len, s.places); }
+        if (!list.reserve[u8](b, len)) { ret OK; }
         memory.raw_copy((?b.items[b.len])::ptr, O.bytes(text)::ptr, len);
         b.len = b.len + len;
     }
@@ -104,7 +106,7 @@ fun cut(bytes: *u8, len: u64, places: u32) u64 {
 
 # make room for n bytes at a place in b, each set to a byte
 fun open(b: *Buf, at: u64, n: u64, c: u8) {
-    list.reserve[u8](b, n);
+    if (!list.reserve[u8](b, n)) { ret; }
     memory.raw_move((?b.items[at + n])::ptr, (?b.items[at])::ptr, b.len - at);
     var i: u64 = 0;
     for (i < n) {
@@ -174,7 +176,7 @@ fun whole(b: *Buf, x: f64, s: *F.Spec) bool {
 # a number to places digits after the point, never with an exponent
 fun fixed(b: *Buf, x: f64, places: u32) {
     val room: u64 = 330 + places::u64;
-    list.reserve[u8](b, room);
+    if (!list.reserve[u8](b, room)) { ret; }
     var mem:   writer.Memory;
     var w:     writer.Writer               = writer.memory(?mem, ?b.items[b.len], room);
     val wrote: res[u64, writer.WriteError] = format.write_f64_f(?w, x, places::u64);
@@ -189,18 +191,23 @@ fun exponent(b: *Buf, x: f64, places: u32) {
         ret;
     }
     # the digits come from text in either form, and are read back into this one
-    var t: Buf = buf.init(b.a);
+    var t: Buf = buf.like(b);
     if (places == F.NONE) { buf.number(?t, x); }
     or {
         var sig: u64 = places::u64 + 1;
         if (sig > SIG_MOST) { sig = SIG_MOST; }
-        list.reserve[u8](?t, sig + 32);
-        var mem:   writer.Memory;
-        var w:     writer.Writer               = writer.memory(?mem, t.items, sig + 32);
-        val wrote: res[u64, writer.WriteError] = format.write_f64_g(?w, x, sig);
-        t.len = mem.len;
+        if (list.reserve[u8](?t, sig + 32)) {
+            var mem:   writer.Memory;
+            var w:     writer.Writer               = writer.memory(?mem, t.items, sig + 32);
+            val wrote: res[u64, writer.WriteError] = format.write_f64_g(?w, x, sig);
+            t.len = mem.len;
+        }
     }
-    var digits: Buf  = buf.init(b.a);
+    if (t.failed) {
+        buf.dnit(?t);
+        ret;
+    }
+    var digits: Buf  = buf.like(b);
     var power:  i64  = 0;
     var point:  bool = 0;
     var lead:   bool = 1;
@@ -243,6 +250,11 @@ fun exponent(b: *Buf, x: f64, places: u32) {
     if (digits.len == 0) {
         buf.byte(?digits, '0');
         power = 0;
+    }
+    if (digits.failed) {
+        buf.dnit(?t);
+        buf.dnit(?digits);
+        ret;
     }
     for (digits.len > 1 && digits.items[digits.len - 1] == '0') { digits.len = digits.len - 1; }
     buf.byte(b, digits.items[0]);

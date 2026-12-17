@@ -88,7 +88,17 @@ vm.dnit(?script);
 fixed.reset(?state);
 ```
 
-The collector still runs in such a vm, and what it frees is used again by the vm, so only what the vm asks the allocator for counts against the buffer. Memory the allocator cannot supply ends the process, so size the buffer with room to spare.
+The collector still runs in such a vm, and what it frees is used again by the vm, so only what the vm asks the allocator for counts against the buffer.
+
+### When the allocator runs out
+
+The first time the allocator refuses the vm anything, the vm has run out of memory and is done. The call under way gives 0, every task in the vm ends as it does when a call is cut off, and no `try` in the program takes it in, since a program has nothing it could do about it. `failure` says the vm ran out of memory. The host goes on as before.
+
+```mach
+if (!vm.call(?script, update, nil, dt)) { complain(vm.failure(?script)); }
+```
+
+A vm in that state does nothing more. `load`, `check`, `call` and `drain` give 0 with the same failure, and `collect` does nothing. The helpers that make values, `str`, `record`, `array` and the like, give nil, and `put` and `push` fail. `dnit` still gives everything back, so a host that keeps many vms drops the one that ran out and makes another. The same holds when the allocator refuses `init` or `load`.
 
 ### When the vm collects
 

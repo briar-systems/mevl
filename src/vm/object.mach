@@ -239,13 +239,24 @@ pub fun text(s: *F.Str) View {
     ret View{data: bytes(s), len: s.len};
 }
 
+# an object as a value, or nil for one the heap refused, so that nothing is
+# ever made of an object that is not there
+# ---
+# p:   the object, or nil
+# ret: the value
+pub fun boxed(p: ptr) Value {
+    if (p == nil) { ret V.NIL; }
+    ret V.obj(p);
+}
+
 # a new text of len bytes, for the caller to fill
 # ---
 # l:   the calling thread's own free cells
 # len: how many bytes it holds, the 0 that follows them not counted
-# ret: the text, every byte 0
+# ret: the text, every byte 0. nil when the heap refused it
 pub fun str_new(l: *Local, len: u64) *F.Str {
     val s: *F.Str = heap.alloc(l, F.K_STR, $size_of(F.Str) + len + 1)::*F.Str;
+    if (s == nil) { ret nil; }
     s.len = len;
     # a 0 follows the bytes, so that a host can read them as a str too
     bytes(s)[len] = 0;
@@ -256,9 +267,10 @@ pub fun str_new(l: *Local, len: u64) *F.Str {
 # ---
 # l:   the calling thread's own free cells
 # v:   the bytes to copy
-# ret: the text
+# ret: the text. nil when the heap refused it
 pub fun str_of(l: *Local, v: View) *F.Str {
     val s: *F.Str = str_new(l, v.len);
+    if (s == nil) { ret nil; }
     memory.raw_copy(bytes(s)::ptr, v.data::ptr, v.len);
     ret s;
 }
@@ -309,9 +321,10 @@ pub fun str_order(a: *F.Str, b: *F.Str) i64 {
 # ---
 # l:   the calling thread's own free cells
 # v:   the value it starts with
-# ret: the cell
+# ret: the cell. nil when the heap refused it
 pub fun cell_new(l: *Local, v: Value) *Cell {
     val c: *Cell = heap.alloc(l, F.K_CELL, $size_of(Cell))::*Cell;
+    if (c == nil) { ret nil; }
     c.value = v;
     ret c;
 }
@@ -321,9 +334,10 @@ pub fun cell_new(l: *Local, v: Value) *Cell {
 # l:      the calling thread's own free cells
 # index:  which function of the image it runs
 # ncells: how many cells follow it
-# ret:    the function value
+# ret:    the function value. nil when the heap refused it
 pub fun fn_new(l: *Local, index: u32, ncells: u64) *F.Fn {
     val f: *F.Fn = heap.alloc(l, F.K_FN, $size_of(F.Fn) + ncells * 8)::*F.Fn;
+    if (f == nil) { ret nil; }
     f.head.aux = index;
     f.ncells   = ncells;
     ret f;
@@ -334,9 +348,10 @@ pub fun fn_new(l: *Local, index: u32, ncells: u64) *F.Fn {
 # l:     the calling thread's own free cells
 # type:  its type, as the image numbers them
 # count: how many fields the type has
-# ret:   the record
+# ret:   the record. nil when the heap refused it
 pub fun strict_new(l: *Local, type: u32, count: u32) *Strict {
     val s: *Strict = heap.alloc(l, F.K_STRICT, $size_of(Strict) + count::u64 * 8)::*Strict;
+    if (s == nil) { ret nil; }
     s.head.aux   = type;
     s.head.spare = count::u16;
     val f: *Value = fields(s);
@@ -352,9 +367,10 @@ pub fun strict_new(l: *Local, type: u32, count: u32) *Strict {
 # ---
 # l:   the calling thread's own free cells
 # cap: how many values it has room for
-# ret: the run
+# ret: the run. nil when the heap refused it
 pub fun items_new(l: *Local, cap: u64) *Items {
     val it: *Items = heap.alloc(l, F.K_ITEMS, $size_of(Items) + cap * 8 + cards_size(cap, cap))::*Items;
+    if (it == nil) { ret nil; }
     it.cap = cap;
     ret it;
 }
@@ -370,29 +386,34 @@ var none: Items = Items{head: F.Head{kind: F.K_ITEMS, flags: F.STATIC}};
 # type: its item type, as the image numbers them
 # cap:  how many items to make room for. 0 makes room on the first push, and
 #       below 4 it makes room for 4
-# ret:  the array
+# ret:  the array. nil when the heap refused it or its room
 pub fun array_new(l: *Local, type: u32, cap: u64) *Array {
     val a: *Array = heap.alloc(l, F.K_ARRAY, $size_of(Array))::*Array;
+    if (a == nil) { ret nil; }
     a.head.aux = type;
     a.items    = ?none;
     if (cap > 0) {
         var room: u64 = cap;
         if (room < 4) { room = 4; }
         a.items = items_new(l, room);
+        if (a.items == nil) { ret nil; }
     }
     ret a;
 }
 
 # add an item at the end of an array. a full array moves to a bigger run first
 # ---
-# l: the calling thread's own free cells
-# a: the array
-# v: the item. it is not held to the array's item type here
-pub fun array_push(l: *Local, a: *Array, v: Value) {
+# l:   the calling thread's own free cells
+# a:   the array
+# v:   the item. it is not held to the array's item type here
+# ret: 1 when it was added. 0 when the heap refused a bigger run, and the
+#      array is as it was
+pub fun array_push(l: *Local, a: *Array, v: Value) bool {
     var it: *Items = a.items;
     val n:  u64    = a.len;
     if (n >= it.cap) {
         val more: *Items = items_new(l, n * 2 + 4);
+        if (more == nil) { ret 0; }
         memory.raw_copy(values(more)::ptr, values(it)::ptr, it.cap * 8);
         heap.write_ptr(l, ?a.head, more::ptr);
         a.items = more;
@@ -401,6 +422,7 @@ pub fun array_push(l: *Local, a: *Array, v: Value) {
     heap.write_card(l, ?a.head, v, item_card(it, ?values(it)[n]));
     values(it)[n] = v;
     a.len         = n + 1;
+    ret 1;
 }
 
 # item i of an array, counted from 0, or nil when there is none
@@ -414,11 +436,12 @@ pub fun array_at(a: *Array, i: u64) Value {
     ret values(it)[i];
 }
 
-# a new empty table with room for cap entries
+# a new empty table with room for cap entries. nil when the heap refused it
 fun table_new(l: *Local, cap: u32) *Table {
     var slots: u32 = 8;
     for (slots < cap * 2) { slots = slots * 2; }
     val t: *Table = heap.alloc(l, F.K_TABLE, $size_of(Table) + cap::u64 * $size_of(Entry) + slots::u64 * 4 + cards_size(cap::u64 * 2, cap::u64))::*Table;
+    if (t == nil) { ret nil; }
     t.cap  = cap;
     t.mask = slots - 1;
     ret t;
@@ -428,12 +451,14 @@ fun table_new(l: *Local, cap: u32) *Table {
 # ---
 # l:    the calling thread's own free cells
 # room: how many entries to make room for. below 4 it makes room for 4
-# ret:  the record
+# ret:  the record. nil when the heap refused it or its table
 pub fun rec_new(l: *Local, room: u32) *Rec {
     var cap: u32 = room;
     if (cap < 4) { cap = 4; }
     val r: *Rec = heap.alloc(l, F.K_REC, $size_of(Rec))::*Rec;
+    if (r == nil) { ret nil; }
     r.table = table_new(l, cap);
+    if (r.table == nil) { ret nil; }
     ret r;
 }
 
@@ -546,8 +571,10 @@ pub fun rec_put(l: *Local, r: *Rec, key: Value, v: Value) bool {
 # r:   the record
 # key: the key
 # v:   its value, or nil to take the key out
-pub fun rec_set(l: *Local, r: *Rec, key: Value, v: Value) {
-    if (rec_put(l, r, key, v) || v == V.NIL) { ret; }
+# ret: 1 when it was set. 0 when the heap refused a bigger table, and the
+#      record is as it was
+pub fun rec_set(l: *Local, r: *Rec, key: Value, v: Value) bool {
+    if (rec_put(l, r, key, v) || v == V.NIL) { ret 1; }
     var e:    *Entry = nil;
     var free: i64    = 0;
     for (!atomic.cas(?r.guard, ?free, 1)) {
@@ -568,6 +595,10 @@ pub fun rec_set(l: *Local, r: *Rec, key: Value, v: Value) {
                 i = i + 1;
             }
             val more: *Table = table_new(l, live * 2 + 4);
+            if (more == nil) {
+                atomic.store(?r.guard, 0);
+                ret 0;
+            }
             i = 0;
             for (i < t.used) {
                 if (old[i].value != V.NIL) { add(more, old[i].key, old[i].value); }
@@ -584,6 +615,7 @@ pub fun rec_set(l: *Local, r: *Rec, key: Value, v: Value) {
         add(t, key, v);
     }
     atomic.store(?r.guard, 0);
+    ret 1;
 }
 
 # the next entry of a record at or after a place, or nil. place moves past it

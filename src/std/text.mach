@@ -45,7 +45,8 @@ fun find(c: *Call) Value {
 fun shifted(c: *Call, low: u8, high: u8, by: u8) Value {
     val text: View   = native.arg_text(c, 0);
     val made: *F.Str = O.str_new(?c.worker.local, text.len);
-    var i:    u64    = 0;
+    if (made == nil) { ret handle.NIL; }
+    var i: u64 = 0;
     for (i < text.len) {
         var b: u8 = text.data[i];
         if (b >= low && b <= high) { b = b + by; }
@@ -79,13 +80,15 @@ fun split(c: *Call) Value {
     val by:   View = native.arg_text(c, 1);
     if (c.failed) { ret handle.NIL; }
     val made: *O.Array = O.array_new(?c.worker.local, c.vm.image.head.str, 0);
+    if (made == nil) { ret handle.NIL; }
     for {
         # with nothing to split by, each byte is a piece
         var at: u64 = seek(text, by, 0);
         if (by.len == 0 && text.len > 0)  { at = 1; }
         if (by.len == 0 && text.len == 0) { brk; }
-        O.array_push(?c.worker.local, made, handle.str(c.vm, View{data: text.data, len: at}).bits);
-        if (at == text.len) { brk; }
+        val piece: Value = handle.str(c.vm, View{data: text.data, len: at});
+        if (handle.is_nil(piece) || !O.array_push(?c.worker.local, made, piece.bits)) { ret handle.NIL; }
+        if (at == text.len)                                                           { brk; }
         text = rest(text, at + by.len);
     }
     ret V.handle(V.obj(made::ptr));

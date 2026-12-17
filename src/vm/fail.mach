@@ -1,4 +1,5 @@
 # failures: recording one where it happens, and carrying it to the try that takes it
+use mevl.core.shared;
 use mevl.core.buf;
 use mevl.core.buf.Buf;
 use mevl.core.view;
@@ -73,7 +74,7 @@ pub fun raise_text(w: *Worker, t: *Task, va: ...) u8 {
 # t:   the task that fails
 # ret: FAILED
 pub fun raise_built(w: *Worker, t: *Task) u8 {
-    ret raise_value(t, V.obj(O.str_of(?w.local, buf.view_of(?w.scratch))::ptr));
+    ret raise_value(t, O.boxed(O.str_of(?w.local, buf.view_of(?w.scratch))::ptr));
 }
 
 # fail because a value is not what an instruction needs: "wanted, and this is a type"
@@ -117,12 +118,13 @@ fun origin(vm: *Vm, f: *F.FunRec, pc: *u32) *F.LineRec {
     ret from;
 }
 
-# an err that says a place: a line of a function
+# an err that says a place: a line of a function. nil when the heap refused it
 fun place(w: *Worker, fn: u32, line: u32) *O.Strict {
     val vm: *Vm       = w.vm;
     val f:  *F.FunRec = ?vm.image.funs[fn];
     val e:  *O.Strict = ops.strict(vm, ?w.local, vm.image.head.err);
-    val x:  *Value    = O.fields(e);
+    if (e == nil) { ret nil; }
+    val x: *Value = O.fields(e);
     x[FILE] = V.obj(F.text(?vm.image, vm.image.modules[f.module].file)::ptr);
     x[LINE] = V.num(line::f64);
     x[NAME] = V.obj(F.text(?vm.image, f.name)::ptr);
@@ -144,31 +146,34 @@ fun stands(w: *Worker, t: *Task, at: u32, trace: *O.Array) {
     }
     for (call != 0 && trace.len < DEEPEST) {
         val c: *F.InlineRec = ?vm.image.inlines[call - 1];
-        O.array_push(?w.local, trace, V.obj(place(w, c.fn, line)::ptr));
+        if (!O.array_push(?w.local, trace, O.boxed(place(w, c.fn, line)::ptr))) { ret; }
         line = c.line;
         call = c.outer;
     }
-    if (trace.len < DEEPEST) { O.array_push(?w.local, trace, V.obj(place(w, fn, line)::ptr)); }
+    if (trace.len < DEEPEST) { O.array_push(?w.local, trace, O.boxed(place(w, fn, line)::ptr)); }
 }
 
-# what a task threw, as an err. one is made unless an err was thrown
+# what a task threw, as an err. one is made unless an err was thrown, and is
+# nil when the heap refused it or a part of it
 fun error_of(w: *Worker, t: *Task) Value {
     val vm: *Vm = w.vm;
     if (V.is(t.thrown, F.K_STRICT) && V.head(t.thrown).aux == vm.image.head.err) { ret t.thrown; }
     var message: Value = t.thrown;
-    if (t.why != nil)            { message = V.obj(O.str_of(?w.local, view.of(t.why))::ptr); }
+    if (t.why != nil)            { message = O.boxed(O.str_of(?w.local, view.of(t.why))::ptr); }
     or (!V.is(message, F.K_STR)) { message = ops.join(w, ?message, 1); }
     val trace: *O.Array = O.array_new(?w.local, vm.image.head.err, t.depth::u64 + 1);
-    var at:    u32      = t.depth;
+    if (trace == nil) { ret V.NIL; }
+    var at: u32 = t.depth;
     for (trace.len < DEEPEST) {
         stands(w, t, at, trace);
         if (at == 0) { brk; }
         at = at - 1;
     }
     # the err itself says the innermost place
-    val e:   *O.Strict = ops.strict(vm, ?w.local, vm.image.head.err);
-    val x:   *Value    = O.fields(e);
-    val top: *Value    = O.fields(V.head(O.array_at(trace, 0))::*O.Strict);
+    val e: *O.Strict = ops.strict(vm, ?w.local, vm.image.head.err);
+    if (e == nil || heap.refused(?w.local)) { ret V.NIL; }
+    val x:   *Value = O.fields(e);
+    val top: *Value = O.fields(V.head(O.array_at(trace, 0))::*O.Strict);
     x[MESSAGE] = message;
     x[FILE]    = top[FILE];
     x[LINE]    = top[LINE];
@@ -203,12 +208,14 @@ pub fun unwind(w: *Worker, t: *Task) bool {
     ret 0;
 }
 
-# write text where the vm's output goes, one writer at a time
+# write text where the vm's output goes, one writer at a time. a vm that ran
+# out of memory writes nothing more, since what it built may be cut short
 # ---
 # vm:   the vm whose output it is
 # to:   the output to write to: the vm's out or its err
 # text: the text to write
 pub fun write(vm: *Vm, to: S.Output, text: View) {
+    if (shared.refused(?vm.shared)) { ret; }
     var free: i64 = 0;
     for (!atomic.cas(?vm.out_guard, ?free, 1)) {
         free = 0;
@@ -252,7 +259,9 @@ pub fun describe(vm: *Vm, b: *Buf, e: Value) {
 # vm: the vm whose err output is written to
 # e:  the err the task ended with
 pub fun report(vm: *Vm, e: Value) {
-    var b: Buf = buf.init(vm.a);
+    # a vm out of memory writes nothing, and its err may never have been made
+    if (shared.refused(?vm.shared)) { ret; }
+    var b: Buf = buf.init_soft(vm.a);
     buf.text(?b, "a task failed: ");
     describe(vm, ?b, e);
     write(vm, vm.err, buf.view_of(?b));

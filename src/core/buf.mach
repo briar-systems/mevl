@@ -19,6 +19,25 @@ pub fun init(a: *A.Allocator) Buf {
     ret list.init[u8](a);
 }
 
+# an empty soft buffer, which a refused allocation does not end the program
+# for: what does not fit is dropped, and failed is set
+# ---
+# a:   allocator the bytes come from, which must outlive the buffer
+# ret: the buffer, holding nothing
+pub fun init_soft(a: *A.Allocator) Buf {
+    ret list.init_soft[u8](a);
+}
+
+# an empty buffer that takes its bytes as another does, and is soft when it is
+# ---
+# b:   the buffer to take after
+# ret: the new buffer, holding nothing
+pub fun like(b: *Buf) Buf {
+    var made: Buf = init(b.a);
+    made.soft = b.soft;
+    ret made;
+}
+
 # give a buffer's memory back and leave it empty
 # ---
 # b: buffer to end
@@ -39,7 +58,7 @@ pub fun byte(b: *Buf, c: u8) {
 # b: buffer to add to
 # v: bytes to copy in
 pub fun add(b: *Buf, v: View) {
-    list.reserve[u8](b, v.len);
+    if (!list.reserve[u8](b, v.len)) { ret; }
     var i: u64 = 0;
     for (i < v.len) {
         b.items[b.len + i] = v.data[i];
@@ -125,9 +144,10 @@ pub fun number(b: *Buf, n: f64) {
 # what a buffer holds. a 0 follows the bytes, so the view's data is a str as well
 # ---
 # b:   buffer to read
-# ret: the buffer's own bytes, not a copy, so they last until it is next written to
+# ret: the buffer's own bytes, not a copy, so they last until it is next
+#      written to. nothing when a soft buffer failed
 pub fun view_of(b: *Buf) View {
-    list.reserve[u8](b, 1);
+    if (!list.reserve[u8](b, 1)) { ret view.of(""); }
     b.items[b.len] = 0;
     ret View{data: b.items, len: b.len};
 }
