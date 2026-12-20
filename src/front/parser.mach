@@ -21,24 +21,27 @@ use std.types.view.View;
 
 # the state of one parse over a run of tokens
 # ---
-# a:     allocator the nodes are made from
-# text:  the whole text the tokens were lexed from
-# toks:  the tokens, the last an EOF
-# at:    the index of the current token
-# soft:  how many open brackets surround the parser, inside which line breaks do not count
-# last:  the byte offset where the last token taken ended
-# quiet: set once a problem is recorded, so one mistake gives one message. cleared
-#        at the end of each line
-# diags: where problems are recorded
+# a:      allocator the nodes are made from
+# text:   the whole text the tokens were lexed from
+# toks:   the tokens, the last an EOF
+# at:     the index of the current token
+# soft:   how many open brackets surround the parser, inside which line breaks do not count
+# last:   the byte offset where the last token taken ended
+# quiet:  set once a problem is recorded, so one mistake gives one message. cleared
+#         at the end of each line
+# failed: set once the allocator refused a node or text, for good. the tree is
+#         then no good, and every function gives back as soon as it sees it
+# diags:  where problems are recorded
 rec Parser {
-    a:     *A.Allocator;
-    text:  View;
-    toks:  *Token;
-    at:    u64;
-    soft:  u32;
-    last:  u32;
-    quiet: bool;
-    diags: *Diags;
+    a:      *A.Allocator;
+    text:   View;
+    toks:   *Token;
+    at:     u64;
+    soft:   u32;
+    last:   u32;
+    quiet:  bool;
+    failed: bool;
+    diags:  *Diags;
 }
 
 # parse a lexed file into its tree
@@ -46,17 +49,19 @@ rec Parser {
 # a:     allocator the nodes are made from
 # x:     the file's text and tokens
 # diags: where problems are recorded
-# ret:   the FILE node, whose run is the file's top-level items. never nil
+# ret:   the FILE node, whose run is the file's top-level items. nil when the
+#        allocator refused memory, and only then
 pub fun parse(a: *A.Allocator, x: *Lexed, diags: *Diags) *Node {
     var p:    Parser = Parser{a: a, text: x.text, toks: x.tokens.items, diags: diags};
-    val file: *Node  = N.node(a, N.FILE, 0, x.text.len::u32, 1);
+    val file: *Node  = node(?p, N.FILE, 0, x.text.len::u32, 1);
     var tail: *Node  = nil;
-    for {
+    for (!p.failed) {
         skip_lines(?p);
         if (kind(?p) == T.EOF) { brk; }
         N.append(file, ?tail, item(?p, 1));
         end_line(?p);
     }
+    if (p.failed) { ret nil; }
     ret file;
 }
 
@@ -151,8 +156,24 @@ fun text_of(p: *Parser, t: Token) View {
     ret view.cut(p.text, t.start, t.end);
 }
 
+# a new node over a token, or nil when the allocator refused it
 fun make(p: *Parser, k: u8, t: Token) *Node {
-    ret N.node(p.a, k, t.start, t.end, t.line);
+    ret node(p, k, t.start, t.end, t.line);
+}
+
+# a new node, or nil when the allocator refused it, which fails the parse
+fun node(p: *Parser, k: u8, start: u32, end: u32, line: u32) *Node {
+    val n: *Node = N.node(p.a, k, start, end, line);
+    if (n == nil) { p.failed = 1; }
+    ret n;
+}
+
+# what a buffer of text holds, or nothing when the allocator refused it, which
+# fails the parse
+fun taken(p: *Parser, b: *Buf) View {
+    val v: View = buf.view_of(b);
+    if (b.failed) { p.failed = 1; }
+    ret v;
 }
 
 # a name where keywords are allowed too: after a dot, or as a key
@@ -176,7 +197,8 @@ fun item(p: *Parser, top: bool) *Node {
 }
 
 fun use(p: *Parser) *Node {
-    val n:     *Node = make(p, N.USE, take(p));
+    val n: *Node = make(p, N.USE, take(p));
+    if (n == nil) { ret nil; }
     val first: Token = expect(p, T.NAME, "use needs the path of a file, like std.console");
     var last:  Token = first;
     for (kind(p) == T.DOT) {
@@ -196,7 +218,8 @@ fun use(p: *Parser) *Node {
 }
 
 fun def(p: *Parser) *Node {
-    val n:    *Node = make(p, N.DEF, take(p));
+    val n: *Node = make(p, N.DEF, take(p));
+    if (n == nil) { ret nil; }
     val name: Token = expect(p, T.NAME, "def needs a name for the type");
     n.name  = text_of(p, name);
     n.start = name.start;
@@ -209,11 +232,12 @@ fun def(p: *Parser) *Node {
     n.flags = N.STRICT;
     take(p);
     var tail: *Node = nil;
-    for {
+    for (!p.failed) {
         skip_lines(p);
         if (kind(p) == T.RBRACE || kind(p) == T.EOF) { brk; }
         val key: Token = any_name(p, "a field reads: name: type");
         val f:   *Node = make(p, N.FIELD, key);
+        if (f == nil) { ret nil; }
         f.name = text_of(p, key);
         expect(p, T.COLON, "a field reads: name: type");
         f.a = type(p);
@@ -229,6 +253,7 @@ fun def(p: *Parser) *Node {
 # a fun. named is set for a declaration and clear for a function written as a value
 fun function(p: *Parser, named: bool) *Node {
     val n: *Node = make(p, N.FUN, take(p));
+    if (n == nil) { ret nil; }
     if (named) {
         # a keyword can name a function, which is then reached only through its file
         var name: Token = any_name(p, "fun needs a name, or parens when it is a value");
@@ -246,9 +271,10 @@ fun function(p: *Parser, named: bool) *Node {
     p.soft = p.soft + 1;
     expect(p, T.LPAREN, "a function needs its parens, even when empty");
     var tail: *Node = nil;
-    for (kind(p) != T.RPAREN && kind(p) != T.EOF) {
+    for (kind(p) != T.RPAREN && kind(p) != T.EOF && !p.failed) {
         val name: Token = expect(p, T.NAME, "a parameter reads: name: type");
         val q:    *Node = make(p, N.PARAM, name);
+        if (q == nil) { ret nil; }
         q.name = text_of(p, name);
         expect(p, T.COLON, "a parameter reads: name: type");
         q.a = type(p);
@@ -286,6 +312,7 @@ fun type(p: *Parser) *Node {
     val k: u8    = t.kind;
     if (k == T.NUM || k == T.STR || k == T.BOOL || k == T.ANY || k == T.REC || k == T.NAME) {
         val n: *Node = make(p, N.TNAME, take(p));
+        if (n == nil) { ret nil; }
         n.name = text_of(p, t);
         if (k == T.NAME && accept(p, T.DOT)) {
             val name: Token = expect(p, T.NAME, "a type from another file reads: file.type");
@@ -297,6 +324,7 @@ fun type(p: *Parser) *Node {
     }
     if (k == T.LBRACK) {
         val n: *Node = make(p, N.TARRAY, take(p));
+        if (n == nil) { ret nil; }
         expect(p, T.RBRACK, "an array type reads: []type");
         n.a   = type(p);
         n.end = p.last;
@@ -304,17 +332,19 @@ fun type(p: *Parser) *Node {
     }
     if (k == T.AT) {
         val n: *Node = make(p, N.TCHAN, take(p));
+        if (n == nil) { ret nil; }
         n.a   = type(p);
         n.end = p.last;
         ret n;
     }
     if (k == T.FUN) {
-        val n:    *Node = make(p, N.TFUN, take(p));
-        val soft: u32   = p.soft;
+        val n: *Node = make(p, N.TFUN, take(p));
+        if (n == nil) { ret nil; }
+        val soft: u32 = p.soft;
         p.soft = p.soft + 1;
         expect(p, T.LPAREN, "a function type needs its parens, even when empty");
         var tail: *Node = nil;
-        for (kind(p) != T.RPAREN && kind(p) != T.EOF) {
+        for (kind(p) != T.RPAREN && kind(p) != T.EOF && !p.failed) {
             N.append(n, ?tail, type(p));
             if (!accept(p, T.COMMA)) { brk; }
         }
@@ -330,12 +360,13 @@ fun type(p: *Parser) *Node {
 
 # the lines between a do and its end
 fun block(p: *Parser) *Node {
-    val n:    *Node = make(p, N.BLOCK, cur(p));
-    val soft: u32   = p.soft;
+    val n: *Node = make(p, N.BLOCK, cur(p));
+    if (n == nil) { ret nil; }
+    val soft: u32 = p.soft;
     expect(p, T.DO, "a block opens with do");
     p.soft = 0;
     var tail: *Node = nil;
-    for {
+    for (!p.failed) {
         skip_lines(p);
         if (kind(p) == T.END || kind(p) == T.EOF) { brk; }
         N.append(n, ?tail, item(p, 0));
@@ -354,6 +385,7 @@ fun statement(p: *Parser) *Node {
         take(p);
         val name: Token = expect(p, T.NAME, "var needs a name");
         val n:    *Node = make(p, N.VAR, name);
+        if (n == nil) { ret nil; }
         n.name = text_of(p, name);
         expect(p, T.COLON, "a variable says its type: var name: type = value");
         n.a = type(p);
@@ -367,6 +399,7 @@ fun statement(p: *Parser) *Node {
     if (k == T.FOR) { ret loop(p); }
     if (k == T.RET) {
         val n: *Node = make(p, N.RET, take(p));
+        if (n == nil)                                                     { ret nil; }
         if (kind(p) != T.NEWLINE && kind(p) != T.EOF && kind(p) != T.END) { n.a = expression(p); }
         n.end = p.last;
         ret n;
@@ -375,19 +408,23 @@ fun statement(p: *Parser) *Node {
     if (k == T.CNT) { ret make(p, N.CNT, take(p)); }
     if (k == T.FAIL) {
         val n: *Node = make(p, N.FAIL, take(p));
+        if (n == nil) { ret nil; }
         n.a   = expression(p);
         n.end = p.last;
         ret n;
     }
     if (k == T.LOCK) {
         val n: *Node = make(p, N.LOCK, take(p));
+        if (n == nil)        { ret nil; }
         if (kind(p) != T.DO) { n.a = expression(p); }
         n.b = block(p);
         ret n;
     }
     val e: *Node = expression(p);
+    if (e == nil) { ret nil; }
     if (kind(p) == T.ASSIGN) {
         val n: *Node = make(p, N.ASSIGN, take(p));
+        if (n == nil) { ret nil; }
         if (e.kind != N.NAME && e.kind != N.MEMBER && e.kind != N.INDEX) {
             problem(p, t, "only a name, a field or an item can be assigned to");
         }
@@ -400,7 +437,8 @@ fun statement(p: *Parser) *Node {
     if (e.kind != N.CALL && e.kind != N.TRY && e.kind != N.RUN) {
         problem(p, t, "this line does nothing: it should be a call, an assignment or a statement");
     }
-    val n: *Node = N.node(p.a, N.EXPR, e.start, e.end, e.line);
+    val n: *Node = node(p, N.EXPR, e.start, e.end, e.line);
+    if (n == nil) { ret nil; }
     n.a = e;
     ret n;
 }
@@ -408,6 +446,7 @@ fun statement(p: *Parser) *Node {
 # an if from its condition on. t is the if or the or that opened it
 fun branch(p: *Parser, t: Token) *Node {
     val n: *Node = make(p, N.IF, t);
+    if (n == nil) { ret nil; }
     n.a = expression(p);
     n.b = block(p);
     # an or on a later line carries the if on
@@ -425,6 +464,7 @@ fun branch(p: *Parser, t: Token) *Node {
 
 fun loop(p: *Parser) *Node {
     val n: *Node = make(p, N.FOR, take(p));
+    if (n == nil) { ret nil; }
     n.op = N.FOR_WHILE;
     if (kind(p) == T.DO) { n.op = N.FOR_EVER; }
     or (kind(p) == T.NAME && (ahead(p, 1) == T.IN || ahead(p, 1) == T.COMMA)) {
@@ -433,6 +473,7 @@ fun loop(p: *Parser) *Node {
         for {
             val name: Token = expect(p, T.NAME, "for needs a name for each item");
             val v:    *Node = make(p, N.LOOPVAR, name);
+            if (v == nil) { ret nil; }
             v.name = text_of(p, name);
             N.append(n, ?tail, v);
             if (!accept(p, T.COMMA)) { brk; }
@@ -467,6 +508,7 @@ fun binary(p: *Parser, level: u8) *Node {
     if (level == 2) {
         if (kind(p) != T.NOT) { ret binary(p, 3); }
         val n: *Node = make(p, N.UNARY, take(p));
+        if (n == nil) { ret nil; }
         n.op  = T.NOT;
         n.a   = binary(p, 2);
         n.end = p.last;
@@ -474,9 +516,11 @@ fun binary(p: *Parser, level: u8) *Node {
     }
     if (level == 8) { ret unary(p); }
     var left: *Node = binary(p, level + 1);
+    if (left == nil) { ret nil; }
     for (level_of(kind(p)) == level) {
         val op: Token = take(p);
-        val n:  *Node = N.node(p.a, N.BINARY, left.start, op.end, op.line);
+        val n:  *Node = node(p, N.BINARY, left.start, op.end, op.line);
+        if (n == nil) { ret nil; }
         n.op = op.kind;
         n.a  = left;
         if (op.kind == T.IS) {
@@ -498,6 +542,7 @@ fun binary(p: *Parser, level: u8) *Node {
 fun unary(p: *Parser) *Node {
     if (kind(p) != T.MINUS) { ret postfix(p); }
     val n: *Node = make(p, N.UNARY, take(p));
+    if (n == nil) { ret nil; }
     n.op  = T.MINUS;
     n.a   = unary(p);
     n.end = p.last;
@@ -507,18 +552,20 @@ fun unary(p: *Parser) *Node {
 # a primary and everything that follows it: members, calls, indexes, as, and name{ }
 fun postfix(p: *Parser) *Node {
     var n: *Node = primary(p);
-    for {
+    for (n != nil) {
         val t: Token = cur(p);
         if (t.kind == T.DOT) {
             take(p);
             val name: Token = any_name(p, "a name belongs after the dot");
-            val m:    *Node = N.node(p.a, N.MEMBER, name.start, name.end, name.line);
+            val m:    *Node = node(p, N.MEMBER, name.start, name.end, name.line);
+            if (m == nil) { ret nil; }
             m.name = text_of(p, name);
             m.a    = n;
             n      = m;
         }
         or (t.kind == T.LPAREN) {
-            val c: *Node = N.node(p.a, N.CALL, n.start, t.end, t.line);
+            val c: *Node = node(p, N.CALL, n.start, t.end, t.line);
+            if (c == nil) { ret nil; }
             c.a = n;
             sequence(p, c, T.RPAREN, "this call is missing its )");
             n = c;
@@ -528,7 +575,8 @@ fun postfix(p: *Parser) *Node {
         }
         or (t.kind == T.AS) {
             take(p);
-            val c: *Node = N.node(p.a, N.AS, n.start, t.end, t.line);
+            val c: *Node = node(p, N.AS, n.start, t.end, t.line);
+            if (c == nil) { ret nil; }
             c.a   = n;
             c.b   = type(p);
             c.end = p.last;
@@ -536,10 +584,12 @@ fun postfix(p: *Parser) *Node {
         }
         or (t.kind == T.LBRACE && t.start == n.end && (n.kind == N.NAME || (n.kind == N.MEMBER && n.a.kind == N.NAME))) {
             # name{ ... } makes a strict record of that type
-            val named: *Node = N.node(p.a, N.TNAME, n.start, n.end, n.line);
+            val named: *Node = node(p, N.TNAME, n.start, n.end, n.line);
+            if (named == nil) { ret nil; }
             named.name = n.name;
             if (n.kind == N.MEMBER) { named.name2 = n.a.name; }
-            n       = record(p);
+            n = record(p);
+            if (n == nil) { ret nil; }
             n.a     = named;
             n.start = named.start;
         }
@@ -553,7 +603,8 @@ fun index(p: *Parser, of: *Node) *Node {
     val open: Token = take(p);
     val soft: u32   = p.soft;
     p.soft = p.soft + 1;
-    val n: *Node = N.node(p.a, N.INDEX, of.start, open.end, open.line);
+    val n: *Node = node(p, N.INDEX, of.start, open.end, open.line);
+    if (n == nil) { ret nil; }
     n.a = of;
     if (accept(p, T.DOTDOT)) {
         n.kind = N.SLICE;
@@ -561,6 +612,7 @@ fun index(p: *Parser, of: *Node) *Node {
     }
     or {
         val e: *Node = expression(p);
+        if (e == nil) { ret nil; }
         if (e.kind == N.RANGE) {
             n.kind = N.SLICE;
             n.b    = e.a;
@@ -580,7 +632,7 @@ fun sequence(p: *Parser, n: *Node, close: u8, message: str) {
     val soft: u32 = p.soft;
     p.soft = p.soft + 1;
     var tail: *Node = nil;
-    for (kind(p) != close && kind(p) != T.EOF) {
+    for (kind(p) != close && kind(p) != T.EOF && !p.failed) {
         N.append(n, ?tail, expression(p));
         if (!accept(p, T.COMMA)) { brk; }
     }
@@ -591,13 +643,15 @@ fun sequence(p: *Parser, n: *Node, close: u8, message: str) {
 
 # a { name: value } record from its opening brace on
 fun record(p: *Parser) *Node {
-    val n:    *Node = make(p, N.RECORD, take(p));
-    val soft: u32   = p.soft;
+    val n: *Node = make(p, N.RECORD, take(p));
+    if (n == nil) { ret nil; }
+    val soft: u32 = p.soft;
     p.soft = p.soft + 1;
     var tail: *Node = nil;
-    for (kind(p) != T.RBRACE && kind(p) != T.EOF) {
+    for (kind(p) != T.RBRACE && kind(p) != T.EOF && !p.failed) {
         val key: Token = any_name(p, "a record reads: { name: value, name: value }");
         val f:   *Node = make(p, N.PAIR, key);
+        if (f == nil) { ret nil; }
         f.name = text_of(p, key);
         expect(p, T.COLON, "a record reads: { name: value, name: value }");
         f.a = expression(p);
@@ -616,6 +670,7 @@ fun primary(p: *Parser) *Node {
     val k: u8    = t.kind;
     if (k == T.NUMBER) {
         val n: *Node = make(p, N.NUM, take(p));
+        if (n == nil) { ret nil; }
         n.num = number(p, t);
         ret n;
     }
@@ -625,18 +680,21 @@ fun primary(p: *Parser) *Node {
     }
     if (k == T.RAW) {
         val n: *Node = make(p, N.STR, take(p));
-        var b: Buf   = buf.init(p.a);
-        var i: u32   = t.start + 1;
+        if (n == nil) { ret nil; }
+        var b: Buf = buf.init(p.a);
+        var i: u32 = t.start + 1;
         for (i + 1 < t.end) {
             buf.byte(?b, p.text.data[i]);
             if (p.text.data[i] == '\'') { i = i + 1; }
             i = i + 1;
         }
-        n.name = buf.view_of(?b);
+        n.name = taken(p, ?b);
+        if (p.failed) { ret nil; }
         ret n;
     }
     if (k == T.TRUE || k == T.FALSE) {
         val n: *Node = make(p, N.BOOL, take(p));
+        if (n == nil)    { ret nil; }
         if (k == T.TRUE) { n.num = 1.0; }
         ret n;
     }
@@ -644,6 +702,7 @@ fun primary(p: *Parser) *Node {
     if (k == T.THIS) { ret make(p, N.THIS, take(p)); }
     if (k == T.NAME) {
         val n: *Node = make(p, N.NAME, take(p));
+        if (n == nil) { ret nil; }
         n.name = text_of(p, t);
         ret n;
     }
@@ -658,6 +717,7 @@ fun primary(p: *Parser) *Node {
     }
     if (k == T.LBRACK) {
         val n: *Node = make(p, N.ARRAY, t);
+        if (n == nil) { ret nil; }
         sequence(p, n, T.RBRACK, "this array is missing its ]");
         ret n;
     }
@@ -665,13 +725,16 @@ fun primary(p: *Parser) *Node {
     if (k == T.FUN)    { ret function(p, 0); }
     if (k == T.TRY) {
         val n: *Node = make(p, N.TRY, take(p));
+        if (n == nil) { ret nil; }
         n.a   = block(p);
         n.end = p.last;
         ret n;
     }
     if (k == T.RUN) {
         val n: *Node = make(p, N.RUN, take(p));
+        if (n == nil) { ret nil; }
         n.a = postfix(p);
+        if (n.a == nil)         { ret nil; }
         if (n.a.kind != N.CALL) { problem(p, t, "run starts a call, like run load(name)"); }
         n.end = p.last;
         ret n;
@@ -689,12 +752,13 @@ fun number(p: *Parser, t: Token) f64 {
 
 # a "text" token into a STR, or a TEXT whose run is the pieces to join
 fun text(p: *Parser, t: Token) *Node {
-    val n:    *Node = make(p, N.TEXT, t);
+    val n: *Node = make(p, N.TEXT, t);
+    if (n == nil) { ret nil; }
     var tail: *Node = nil;
     var b:    Buf   = buf.init(p.a);
     var from: u32   = t.start + 1;
     var i:    u32   = t.start + 1;
-    for (i + 1 < t.end) {
+    for (i + 1 < t.end && !p.failed) {
         val c: u8 = p.text.data[i];
         if (c == '\\') {
             buf.byte(?b, escape(p, t, p.text.data[i + 1]));
@@ -704,12 +768,21 @@ fun text(p: *Parser, t: Token) *Node {
             if (b.len > 0) { N.append(n, ?tail, piece(p, ?b, from, i, t.line)); }
             var scratch: Diags       = diag.init(p.a);
             var inner:   List[Token] = lexer.lex_inner(p.a, p.text, i + 1, t.line, ?scratch);
-            var q:       Parser      = Parser{a: p.a, text: p.text, toks: inner.items, soft: 1, diags: p.diags};
-            var value:   *Node       = expression(?q);
+            if (inner.failed) {
+                p.failed = 1;
+                ret nil;
+            }
+            var q:     Parser = Parser{a: p.a, text: p.text, toks: inner.items, soft: 1, diags: p.diags};
+            var value: *Node  = expression(?q);
+            if (q.failed) {
+                p.failed = 1;
+                ret nil;
+            }
             if (cur(?q).kind == T.COLON) {
                 val colon: Token = take(?q);
                 val end:   Token = inner.items[inner.len - 1];
-                val f:     *Node = N.node(p.a, N.FORMAT, colon.start, end.end, t.line);
+                val f:     *Node = node(p, N.FORMAT, colon.start, end.end, t.line);
+                if (f == nil) { ret nil; }
                 var shape: F.Spec;
                 f.a    = value;
                 f.name = view.cut(p.text, colon.end, end.start);
@@ -729,6 +802,7 @@ fun text(p: *Parser, t: Token) *Node {
         }
     }
     if (b.len > 0 || n.list == nil) { N.append(n, ?tail, piece(p, ?b, from, t.end - 1, t.line)); }
+    if (p.failed)                   { ret nil; }
     # text with no braces is one plain piece
     if (n.list.next == nil && n.list.kind == N.STR) {
         n.list.start = t.start;
@@ -740,9 +814,11 @@ fun text(p: *Parser, t: Token) *Node {
 
 # the bytes gathered so far as one piece of a text, leaving the buffer empty
 fun piece(p: *Parser, b: *Buf, start: u32, end: u32, line: u32) *Node {
-    val s: *Node = N.node(p.a, N.STR, start, end, line);
-    s.name = buf.view_of(b);
+    val s: *Node = node(p, N.STR, start, end, line);
+    if (s == nil) { ret nil; }
+    s.name = taken(p, b);
     @b     = buf.init(p.a);
+    if (p.failed) { ret nil; }
     ret s;
 }
 

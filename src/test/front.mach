@@ -10,17 +10,22 @@ use mevl.front.diag;
 use mevl.front.diag.Diags;
 use mevl.front.lexer;
 use mevl.front.lexer.Lexed;
+use P: mevl.front.program;
+use mevl.front.program.Program;
 use mevl.front.program.Source;
 use T: mevl.front.token;
 use mevl.front.token.Token;
+use mevl.opt.passes;
 use mevl.tool.format;
 use std.allocator.arena;
 use std.allocator.heap;
+use std.allocator.testing;
 use fs: std.filesystem;
 use std.io.writer;
 use std.memory;
 use std.types.bool.bool;
 use std.types.error.err;
+use std.types.size.usize;
 use std.types.string.str;
 use std.types.view.View;
 
@@ -60,10 +65,11 @@ fun trimmed(v: View) View {
 #[testing]
 fun same(a: *A.Allocator, one: View, two: View) bool {
     var diags: Diags = diag.init(a);
-    var x:     Lexed = lexer.lex(a, one, ?diags);
-    var y:     Lexed = lexer.lex(a, two, ?diags);
-    var i:     u64   = 0;
-    var j:     u64   = 0;
+    var x:     Lexed;
+    var y:     Lexed;
+    if (!lexer.lex(a, one, ?diags, ?x) || !lexer.lex(a, two, ?diags, ?y)) { ret 0; }
+    var i: u64 = 0;
+    var j: u64 = 0;
     for {
         var sb:    bool;
         var tb:    bool;
@@ -91,9 +97,10 @@ fun say(v: View) {
 fun survive(ar: *arena.Arena, a: *A.Allocator, text: View) bool {
     var diags: Diags       = diag.init(a);
     var files: build.Files = build.Files{a: a, root: view.of(DIR)};
-    build.check(?files, view.of("broken"), Source{file: view.of("broken.mevl"), text: text}, ?diags);
-    val laid: View = format.format(a, text);
-    val kept: bool = same(a, text, laid) && view.eq(format.format(a, laid), laid);
+    val p:     *Program    = build.check(?files, view.of("broken"), Source{file: view.of("broken.mevl"), text: text}, ?diags);
+    var laid:  View;
+    var again: View;
+    val kept:  bool        = p != nil && !p.failed && format.format(a, text, ?laid) && same(a, text, laid) && format.format(a, laid, ?again) && view.eq(again, laid);
     arena.reset(ar);
     ret kept;
 }
@@ -123,12 +130,11 @@ test front__broken {
     val opened: err[A.Error] = arena.init(?ar, ?a, 1 << 20);
     val wired:  err[A.Error] = arena.allocator(?sa, ?ar);
     var all:    List[View]   = list.init[View](?a);
-    build.under(?a, view.of(DIR), 0, ?all);
-    if (all.len == 0) { ret 98; }
+    if (!build.under(?a, view.of(DIR), 0, ?all) || all.len == 0) { ret 98; }
     var i: u64 = 0;
     for (i < all.len) {
         var from: Source;
-        if (!build.read(?a, all.items[i], ?from)) { ret 97; }
+        if (build.read(?a, all.items[i], ?from) != P.FOUND) { ret 97; }
         val scratch: *u8 = mem.make[u8](?a, from.text.len + 1);
         var step:    u64 = (from.text.len / CUTS) | 1;
         if (step < STEP) { step = STEP; }
@@ -154,14 +160,15 @@ test front__layout {
     val begun: err[A.Error] = heap.init(?h, ?src, 0);
     val made:  err[A.Error] = heap.allocator(?a, ?h);
     var all:   List[View]   = list.init[View](?a);
-    build.under(?a, view.of("."), 0, ?all);
-    if (all.len == 0) { ret 98; }
+    if (!build.under(?a, view.of("."), 0, ?all) || all.len == 0) { ret 98; }
     var off: i32 = 0;
     var i:   u64 = 0;
     for (i < all.len) {
         var from: Source;
-        if (!build.read(?a, all.items[i], ?from)) { ret 97; }
-        if (!view.eq(format.format(?a, from.text), from.text)) {
+        var laid: View;
+        if (build.read(?a, all.items[i], ?from) != P.FOUND) { ret 97; }
+        if (!format.format(?a, from.text, ?laid))           { ret 96; }
+        if (!view.eq(laid, from.text)) {
             say(all.items[i]);
             say(view.of("\n"));
             off = 1;
@@ -169,4 +176,84 @@ test front__layout {
         i = i + 1;
     }
     ret off;
+}
+
+# write a line of text and a count to stderr
+#[testing]
+fun told(what: str, n: u64) {
+    var digits: [20]u8;
+    var at:     u64 = 20;
+    var rest:   u64 = n;
+    for {
+        at         = at - 1;
+        digits[at] = '0' + (rest % 10)::u8;
+        rest       = rest / 10;
+        if (rest == 0) { brk; }
+    }
+    say(view.of(what));
+    say(View{data: ?digits[at], len: 20 - at});
+    say(view.of("\n"));
+}
+
+#[testing]
+val WIDE: str = "test/host/wide/main.mevl";
+
+# compile the wide program, then lay its text out, with an allocator that
+# refuses its nth request and every later one, 0 for none. the compiler and the
+# formatter take every byte straight from it, so each of their allocations is
+# a request of its own. gives 0 when both did what they promise, else what went
+# wrong. through asked comes how many requests were made
+#[testing]
+fun starve_at(text: View, n: u64, asked: *u64) i32 {
+    var t:     testing.Testing;
+    val begun: err[A.Error] = testing.init(?t);
+    if (sel begun.err) { ret 1; }
+    testing.fail_from_ordinal(?t, n);
+    val a:        *A.Allocator = testing.allocator_of(?t);
+    var files:    build.Files  = build.Files{a: a};
+    var image:    View;
+    var problems: View;
+    val built:    u8           = build.file(?files, view.of(WIDE), passes.FULL, ?image, ?problems);
+    # a refusal anywhere fails the compile and says why, and nothing else does
+    val refused: bool = testing.refused_count(?t) != 0;
+    if (refused) {
+        if (built != build.REFUSED)                              { ret 2; }
+        if (!view.is(problems, "compiling ran out of memory\n")) { ret 3; }
+        if (image.len != 0)                                      { ret 4; }
+    }
+    or (built != build.BUILT || problems.len != 0 || image.len == 0) { ret 5; }
+    var laid:      View;
+    val formatted: bool = format.format(a, text, ?laid);
+    if (formatted == (testing.refused_count(?t) != 0)) { ret 6; }
+    if (formatted && !view.eq(laid, text))             { ret 7; }
+    @asked = testing.attempt_count(?t);
+    val reclaimed: usize = testing.dnit(?t);
+    ret 0;
+}
+
+# a compiler and a formatter whose allocator runs out at any of their
+# allocations say so, and nothing else goes wrong
+test front__starved {
+    var src:   heap.Source;
+    var h:     heap.Heap;
+    var a:     A.Allocator;
+    var from:  Source;
+    var asked: u64 = 0;
+    var tried: u64 = 0;
+    heap.native_source(?src);
+    val begun: err[A.Error] = heap.init(?h, ?src, 0);
+    val made:  err[A.Error] = heap.allocator(?a, ?h);
+    if (build.read(?a, view.of(WIDE), ?from) != P.FOUND) { ret 1; }
+    if (starve_at(from.text, 0, ?asked) != 0)            { ret 2; }
+    # the program asks often enough that the walk means something
+    if (asked < 500) { ret 3; }
+    var n: u64 = 1;
+    for (n <= asked) {
+        val wrong: i32 = starve_at(from.text, n, ?tried);
+        if (wrong != 0) {
+            told("refused at request ", n);
+            ret 100 + wrong;
+        }
+        n = n + 1;
+    }
 }

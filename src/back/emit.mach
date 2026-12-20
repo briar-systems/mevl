@@ -58,7 +58,7 @@ pub rec Function {
     count: u32;
 }
 
-pub def CodePass: fun(*Function);  # a pass over one function's code, which it rewrites in place
+pub def CodePass: fun(*Function) bool;  # a pass over one function's code, which it rewrites in place. 0 when the allocator refused it memory, and the code is no good
 
 # what the emitter holds while it turns a program into an image. the fields
 # from fn on are those of the function being emitted
@@ -90,6 +90,8 @@ pub def CodePass: fun(*Function);  # a pass over one function's code, which it r
 # line:       the line of the LineRec added last, so that a line is told once
 # inline:     the inlined call whose code is being emitted, counted from 1. else 0
 # full:       set once it has been told that it needs too many registers
+# failed:     set once the allocator refused memory, for good. what is written
+#             after it is no good, and no index it gives is used
 pub rec Emitter {
     p:          *Program;
     a:          *A.Allocator;
@@ -117,6 +119,12 @@ pub rec Emitter {
     line:       u32;
     inline:     u32;
     full:       bool;
+    failed:     bool;
+}
+
+# fail the emit when a push was refused
+fun kept(e: *Emitter, pushed: bool) {
+    if (!pushed) { e.failed = 1; }
 }
 
 # add a problem at a node, in the file of the function being emitted
@@ -132,13 +140,19 @@ fun mix(bits: u64) u64 {
     ret ((bits ^ (bits >> 32)) * 0x9E3779B97F4A7C15) >> 32;
 }
 
-# make room for one more entry. gives 1 when the table was emptied to do it
+# make room for one more entry. gives 1 when the table was emptied to do it.
+# a refusal fails the emit and leaves the table as it was
 fun widen(e: *Emitter, s: *Slots, count: u64) bool {
     if (count * 2 < s.cap) { ret 0; }
     var want: u64 = s.cap * 2;
     if (want < 64) { want = 64; }
+    val cells: *u32 = mem.make[u32](e.a, want);
+    if (cells == nil) {
+        e.failed = 1;
+        ret 0;
+    }
     mem.free[u32](e.a, s.cells, s.cap);
-    s.cells = mem.make[u32](e.a, want);
+    s.cells = cells;
     s.cap   = want;
     ret 1;
 }
@@ -160,14 +174,18 @@ fun number(e: *Emitter, n: f64) u32 {
             i = i + 1;
         }
     }
+    if (e.failed) { ret 0; }
     var at: u64 = mix(bits) & (e.num_slots.cap - 1);
     for (e.num_slots.cells[at] != 0) {
         val i: u32 = e.num_slots.cells[at] - 1;
         if (e.nums.items[i]:~u64 == bits) { ret i; }
         at = (at + 1) & (e.num_slots.cap - 1);
     }
-    e.num_slots.cells[at] = e.nums.len::u32 + 1;
-    list.push[f64](?e.nums, n);
+    if (!list.push[f64](?e.nums, n)) {
+        e.failed = 1;
+        ret 0;
+    }
+    e.num_slots.cells[at] = e.nums.len::u32;
     ret e.nums.len::u32 - 1;
 }
 
@@ -180,21 +198,32 @@ fun text(e: *Emitter, v: View) u32 {
             i = i + 1;
         }
     }
+    if (e.failed) { ret 0; }
     var at: u64 = view.hash(v)::u64 & (e.text_slots.cap - 1);
     for (e.text_slots.cells[at] != 0) {
         val i: u32 = e.text_slots.cells[at] - 1;
         if (view.eq(e.texts.items[i], v)) { ret i; }
         at = (at + 1) & (e.text_slots.cap - 1);
     }
-    e.text_slots.cells[at] = e.texts.len::u32 + 1;
-    list.push[View](?e.texts, v);
+    if (!list.push[View](?e.texts, v)) {
+        e.failed = 1;
+        ret 0;
+    }
+    e.text_slots.cells[at] = e.texts.len::u32;
     ret e.texts.len::u32 - 1;
 }
 
-# add a word to the code. gives its index
+# add a word to the code. gives its index, or NONE when the allocator refused
+# room, which fails the emit
 fun word(e: *Emitter, w: u32) u32 {
-    list.push[u32](?e.code, w);
-    list.push[u32](?e.chain, NONE);
+    if (e.failed || !list.reserve[u32](?e.code, 1) || !list.reserve[u32](?e.chain, 1)) {
+        e.failed = 1;
+        ret NONE;
+    }
+    e.code.items[e.code.len]   = w;
+    e.chain.items[e.chain.len] = NONE;
+    e.code.len                 = e.code.len + 1;
+    e.chain.len                = e.chain.len + 1;
     ret e.code.len::u32 - 1;
 }
 
@@ -220,12 +249,14 @@ fun jump(e: *Emitter, op: u8, a: u32, list: *u32) {
     var at: u32 = 0;
     if (op == C.JMP) { at = word(e, C.make_sax(op, 0)); }
     or               { at = word(e, C.make_sbx(op, a, 0)); }
+    if (at == NONE)  { ret; }
     e.chain.items[at] = @list;
     @list             = at;
 }
 
 # send one jump to a target
 fun aim(e: *Emitter, at: u32, target: u32) {
+    if (at == NONE) { ret; }
     val by: i32 = target::i32 - at::i32 - 1;
     if (C.INFO[C.op(e.code.items[at])].form != C.SAX && (by > C.MAX_SBX || by < 0 - C.MAX_SBX)) {
         error(e, e.fn, "this function is too long for one of its jumps. split it up");
@@ -260,7 +291,7 @@ fun jump_back(e: *Emitter, target: u32) {
 fun mark(e: *Emitter, n: *Node) {
     if (n.line == e.line) { ret; }
     e.line = n.line;
-    list.push[F.LineRec](?e.lines, F.LineRec{pc: e.code.len::u32, line: n.line, inline: e.inline});
+    kept(e, list.push[F.LineRec](?e.lines, F.LineRec{pc: e.code.len::u32, line: n.line, inline: e.inline}));
 }
 
 # the code from here on stands in for a call, or with 0 for no call any more
@@ -462,7 +493,7 @@ fun expr_to(e: *Emitter, n: *Node, to: u32) {
         }
         # the rest is the called function's: its defaults, then its value
         val outer: u32 = e.inline;
-        list.push[F.InlineRec](?e.inlines, F.InlineRec{fn: n.decl.slot, line: n.line, outer: outer});
+        kept(e, list.push[F.InlineRec](?e.inlines, F.InlineRec{fn: n.decl.slot, line: n.line, outer: outer}));
         within(e, e.inlines.len::u32, n.a);
         q = n.list;
         for (q != nil) {
@@ -1186,13 +1217,18 @@ fun function(e: *Emitter, n: *Node) {
     }
     or { block(e, n.b); }
     ins(e, C.RET0, 0, 0, 0);
+    if (e.failed) { ret; }
     var f: Function = Function{a: e.a, code: ?e.code.items[start], count: e.code.len::u32 - start};
     var i: u64      = 0;
     for (i < e.npasses) {
-        e.passes[i](?f);
+        if (!e.passes[i](?f)) {
+            e.failed = 1;
+            ret;
+        }
         i = i + 1;
     }
     squeeze(e, start, lines);
+    if (e.failed) { ret; }
     val r: *F.FunRec = ?e.funs[n.slot];
     r.code   = start;
     r.ncode  = e.code.len::u32 - start;
@@ -1209,7 +1245,7 @@ fun function(e: *Emitter, n: *Node) {
 
 # note that the program's code names a function. a native it names is one the host must supply
 fun named(e: *Emitter, d: *Node) {
-    if (N.has(d, N.NATIVE)) { e.natives.items[e.native_of[d.slot]].needed = 1; }
+    if (!e.failed && N.has(d, N.NATIVE)) { e.natives.items[e.native_of[d.slot]].needed = 1; }
 }
 
 # the name the host knows a native by: its file's path, a dot, and its own
@@ -1223,7 +1259,9 @@ fun qualified(e: *Emitter, n: *Node) View {
         buf.byte(?b, '.');
     }
     buf.add(?b, n.name);
-    ret buf.view_of(?b);
+    val name: View = buf.view_of(?b);
+    if (b.failed) { e.failed = 1; }
+    ret name;
 }
 
 # take the NOPs out of a function's code, moving its jumps and lines to match
@@ -1231,9 +1269,13 @@ fun squeeze(e: *Emitter, start: u32, lines: u32) {
     val count: u32  = e.code.len::u32 - start;
     val code:  *u32 = ?e.code.items[start];
     # where each word ends up, counted from the function's start
-    val to:   *u32 = mem.make[u32](e.a, count::u64 + 1);
-    var kept: u32  = 0;
-    var i:    u32  = 0;
+    val to: *u32 = mem.make[u32](e.a, count::u64 + 1);
+    if (to == nil) {
+        e.failed = 1;
+        ret;
+    }
+    var kept: u32 = 0;
+    var i:    u32 = 0;
     for (i < count) {
         to[i] = kept;
         if (C.op(code[i]) != C.NOP) { kept = kept + 1; }
@@ -1278,7 +1320,7 @@ fun squeeze(e: *Emitter, start: u32, lines: u32) {
 
 # add zero bytes up to the next 8-byte boundary
 fun align(b: *Buf) {
-    for (b.len % 8 != 0) { buf.byte(b, 0); }
+    for (b.len % 8 != 0 && !b.failed) { buf.byte(b, 0); }
 }
 
 # add the bytes of count values to the image, and say where they went
@@ -1307,7 +1349,7 @@ fun kind_of(t: *Type) u8 {
 
 # add a word to the lists that types and modules point into
 fun link(e: *Emitter, w: u32) {
-    list.push[u32](?e.links, w);
+    kept(e, list.push[u32](?e.links, w));
 }
 
 # move a list of words that was gathered apart onto the end of links
@@ -1333,10 +1375,10 @@ fun default_of(e: *Emitter, n: *Node) u32 {
     var item:  *Node     = n.list;
     for (item != nil) {
         if (n.kind == N.RECORD) {
-            list.push[u32](?words, text(e, item.name));
-            list.push[u32](?words, default_of(e, item.a));
+            kept(e, list.push[u32](?words, text(e, item.name)));
+            kept(e, list.push[u32](?words, default_of(e, item.a)));
         }
-        or { list.push[u32](?words, default_of(e, item)); }
+        or { kept(e, list.push[u32](?words, default_of(e, item))); }
         item = item.next;
     }
     val at: u32 = e.links.len::u32;
@@ -1350,8 +1392,12 @@ fun default_of(e: *Emitter, n: *Node) u32 {
 # the program's types, with the lists they point into
 fun types(e: *Emitter) *F.TypeRec {
     val out: *F.TypeRec = mem.make[F.TypeRec](e.a, e.p.types.len);
-    var i:   u64        = 0;
-    for (i < e.p.types.len) {
+    if (out == nil) {
+        e.failed = 1;
+        ret nil;
+    }
+    var i: u64 = 0;
+    for (i < e.p.types.len && !e.failed) {
         val t: *Type      = e.p.types.items[i];
         val r: *F.TypeRec = ?out[i];
         r.kind     = kind_of(t);
@@ -1393,8 +1439,9 @@ fun types(e: *Emitter) *F.TypeRec {
             var some:  u32       = F.D_NIL;
             f = t.def.list;
             for (f != nil) {
-                list.push[u32](?words, default_of(e, f.b));
-                some = some | words.items[words.len - 1];
+                val word: u32 = default_of(e, f.b);
+                kept(e, list.push[u32](?words, word));
+                some = some | word;
                 f    = f.next;
             }
             if (some != F.D_NIL) { r.defaults = e.links.len::u32; }
@@ -1409,8 +1456,12 @@ fun types(e: *Emitter) *F.TypeRec {
 # the program's files, each with the names the host can reach in it
 fun modules(e: *Emitter) *F.ModuleRec {
     val out: *F.ModuleRec = mem.make[F.ModuleRec](e.a, e.p.modules.len);
-    var i:   u64          = 0;
-    for (i < e.p.modules.len) {
+    if (out == nil) {
+        e.failed = 1;
+        ret nil;
+    }
+    var i: u64 = 0;
+    for (i < e.p.modules.len && !e.failed) {
         val m: *Module      = e.p.modules.items[i];
         val r: *F.ModuleRec = ?out[i];
         r.path    = text(e, m.path);
@@ -1440,21 +1491,28 @@ fun modules(e: *Emitter) *F.ModuleRec {
     ret out;
 }
 
-# lay the finished parts out as one image
+# lay the finished parts out as one image, or nothing when the allocator
+# refused memory, which fails the emit
 fun finish(e: *Emitter) View {
+    if (e.failed) { ret View{}; }
     val trecs: *F.TypeRec   = types(e);
     val mrecs: *F.ModuleRec = modules(e);
     var i:     u64          = 0;
-    for (i < e.natives.len) {
+    for (i < e.natives.len && !e.failed) {
         e.natives.items[i].name = text(e, qualified(e, e.p.funs.items[e.natives.items[i].fun]));
         i                       = i + 1;
     }
+    if (e.failed) { ret View{}; }
     var b: Buf      = buf.init(e.a);
     var h: F.Header = F.Header{magic: F.MAGIC, version: F.VERSION, globals: e.p.globals, err: e.p.t_err.id, num: e.p.t_num.id, str: e.p.t_str.id, any: e.p.t_any.id};
     buf.zeros(?b, $size_of(F.Header));
     h.nums = put[f64](?b, e.nums.items, e.nums.len);
     # every text is a finished object the vm uses where it lies
-    val offsets: *u32 = mem.make[u32](e.a, e.texts.len);
+    val offsets: *u32 = mem.make[u32](e.a, e.texts.len + 1);
+    if (offsets == nil) {
+        e.failed = 1;
+        ret View{};
+    }
     align(?b);
     h.text.at = b.len::u32;
     i         = 0;
@@ -1487,6 +1545,10 @@ fun finish(e: *Emitter) View {
         i = i + 1;
     }
     align(?b);
+    if (b.failed) {
+        e.failed = 1;
+        ret View{};
+    }
     h.size = b.len::u32;
     val bytes: *u8 = (?h)::*u8;
     i = 0;
@@ -1494,7 +1556,9 @@ fun finish(e: *Emitter) View {
         b.items[i] = bytes[i];
         i          = i + 1;
     }
-    ret buf.view_of(?b);
+    val image: View = buf.view_of(?b);
+    if (b.failed) { e.failed = 1; }
+    ret image;
 }
 
 # a checked program as an image. passes run over each function's code as it is made
@@ -1503,7 +1567,8 @@ fun finish(e: *Emitter) View {
 # passes:  the passes to run, in order. nil for none
 # npasses: how many passes there are
 # ret:     the image, allocated from the program's allocator. it is given back
-#          with or without problems, and one that has any is not to be run
+#          with or without problems, and one that has any is not to be run.
+#          nothing when the allocator refused memory, which fails the program
 pub fun emit(p: *Program, passes: *CodePass, npasses: u64) View {
     var e: Emitter = Emitter{p: p, a: p.a, diags: p.diags, passes: passes, npasses: npasses};
     e.code      = list.init[u32](p.a);
@@ -1515,7 +1580,11 @@ pub fun emit(p: *Program, passes: *CodePass, npasses: u64) View {
     e.links     = list.init[u32](p.a);
     e.natives   = list.init[F.NativeRec](p.a);
     e.funs      = mem.make[F.FunRec](p.a, p.funs.len);
-    e.native_of = mem.make[u32](p.a, p.funs.len);
+    e.native_of = mem.make[u32](p.a, p.funs.len + 1);
+    if (e.funs == nil || e.native_of == nil) {
+        p.failed = 1;
+        ret View{};
+    }
     var i: u64 = 0;
     for (i < p.funs.len) {
         val n: *Node = p.funs.items[i];
@@ -1525,15 +1594,20 @@ pub fun emit(p: *Program, passes: *CodePass, npasses: u64) View {
             # a member is reached by its name when the program runs, so it is always needed
             var needed: u32 = 0;
             if (N.has(n, N.METHOD)) { needed = 1; }
-            list.push[F.NativeRec](?e.natives, F.NativeRec{fun: i::u32, needed: needed});
+            kept(?e, list.push[F.NativeRec](?e.natives, F.NativeRec{fun: i::u32, needed: needed}));
         }
         i = i + 1;
     }
     # the first file is emitted first, so its numbers and names get the short indexes
     i = p.funs.len;
-    for (i > 0) {
+    for (i > 0 && !e.failed) {
         i = i - 1;
         function(?e, p.funs.items[i]);
     }
-    ret finish(?e);
+    val image: View = finish(?e);
+    if (e.failed) {
+        p.failed = 1;
+        ret View{};
+    }
+    ret image;
 }

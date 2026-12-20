@@ -1,0 +1,81 @@
+# a little of every construct, so that a compile which runs out of memory
+# can be made to run out at every step it takes
+use std.text
+use part
+
+fun hit(n: num) num
+
+def pair as any
+
+var LIMIT: num = 10
+var seen:  rec = { first: true, count: 0 }
+
+fun small(n: num) num do
+    ret n + 1
+end
+
+fun maker(base: num) fun(num) num do
+    ret fun(n: num) num do
+        ret base + n
+    end
+end
+
+fun walk(xs: []num) num do
+    var total: num = 0
+    for i, x in xs do
+        if x > LIMIT do
+            brk
+        end
+        or x == 3 do
+            cnt
+        end
+        or do
+            total = total + x * i
+        end
+    end
+    var k: num = 0
+    for k < 3 do
+        k = k + 1
+    end
+    for do
+        brk
+    end
+    ret total + k
+end
+
+fun send_all(out: @num, count: num) do
+    for i in 1..count do
+        out.send(i)
+    end
+    out.done()
+end
+
+fun main() num do
+    var s:     part.shape   = part.shape{ sides: 3 }
+    var add:   fun(num) num = maker(small(1))
+    var xs:    []num        = [1, 2, 3, 4, 5]
+    var cut:   []num        = xs[2..4]
+    var ch:    @num         = []
+    var t:     task         = run send_all(ch, 3)
+    var got:   num          = 0
+    var loose: any          = 5
+    for v in ch do
+        got = got + v
+    end
+    t.wait()
+    var e: err = try do
+        fail "no {got:>4} here"
+    end
+    lock seen do
+        seen.count = seen.count + 1
+    end
+    var n: num = loose as num
+    var m: num = loose
+    n = n + small(loose)
+    if loose is num and not (n == 0) do
+        n = n + part.twice(2)
+    end
+    var said:  str   = 'it''s ' + "joined" + " {n} {s.name:.3}"
+    var words: []str = text.split("a,b", ",")
+    ret walk(xs) + cut.len + add(2) + got + e.message.len + s.area(2) + said.len + words.len + hit(1) + m
+end

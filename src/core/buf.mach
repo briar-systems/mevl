@@ -1,4 +1,5 @@
-# a growing byte buffer for building text
+# a growing byte buffer for building text. a refused write leaves the buffer
+# failed, so its text is checked once, when it is taken
 use A: std.allocator;
 use mevl.core.list;
 use mevl.core.list.List;
@@ -19,23 +20,12 @@ pub fun init(a: *A.Allocator) Buf {
     ret list.init[u8](a);
 }
 
-# an empty soft buffer, which a refused allocation does not end the program
-# for: what does not fit is dropped, and failed is set
-# ---
-# a:   allocator the bytes come from, which must outlive the buffer
-# ret: the buffer, holding nothing
-pub fun init_soft(a: *A.Allocator) Buf {
-    ret list.init_soft[u8](a);
-}
-
-# an empty buffer that takes its bytes as another does, and is soft when it is
+# an empty buffer that takes its bytes as another does
 # ---
 # b:   the buffer to take after
 # ret: the new buffer, holding nothing
 pub fun like(b: *Buf) Buf {
-    var made: Buf = init(b.a);
-    made.soft = b.soft;
-    ret made;
+    ret init(b.a);
 }
 
 # give a buffer's memory back and leave it empty
@@ -145,7 +135,7 @@ pub fun number(b: *Buf, n: f64) {
 # ---
 # b:   buffer to read
 # ret: the buffer's own bytes, not a copy, so they last until it is next
-#      written to. nothing when a soft buffer failed
+#      written to. empty when the buffer failed
 pub fun view_of(b: *Buf) View {
     if (!list.reserve[u8](b, 1)) { ret view.of(""); }
     b.items[b.len] = 0;

@@ -41,9 +41,11 @@ pub fun init(a: *A.Allocator) Docs {
     ret Docs{a: a, items: list.init[Doc](a)};
 }
 
-# a copy of a view that the allocator holds, with a zero byte after it
+# a copy of a view that the allocator holds, with a zero byte after it. its
+# data is nil when the allocator refused it
 fun kept(a: *A.Allocator, v: View) View {
     val data: *u8 = mem.make[u8](a, v.len + 1);
+    if (data == nil) { ret View{}; }
     memory.raw_copy(data, v.data, v.len);
     ret View{data: data, len: v.len};
 }
@@ -86,18 +88,30 @@ pub fun by_file(d: *Docs, file: View) *Doc {
 # d:    the open files
 # uri:  the name the editor gives the file
 # text: the file's whole text now, which is copied
-# ret:  the file, which is opened when it was not
+# ret:  the file, which is opened when it was not. nil when the allocator
+#       refused memory, and the open files are as they were
 pub fun put(d: *Docs, uri: View, text: View) *Doc {
+    val now: View = kept(d.a, text);
+    if (now.data == nil) { ret nil; }
     var doc: *Doc = find(d, uri);
     if (doc != nil) { drop(d.a, doc.text); }
     or {
         var name: Buf = buf.init(d.a);
         file_of(?name, uri);
-        list.push[Doc](?d.items, Doc{uri: kept(d.a, uri), file: kept(d.a, buf.view_of(?name))});
+        val file:  View = buf.view_of(?name);
+        val named: bool = !name.failed;
+        var made:  Doc  = Doc{uri: kept(d.a, uri)};
+        if (named) { made.file = kept(d.a, file); }
         buf.dnit(?name);
+        if (!named || made.uri.data == nil || made.file.data == nil || !list.push[Doc](?d.items, made)) {
+            drop(d.a, made.uri);
+            drop(d.a, made.file);
+            drop(d.a, now);
+            ret nil;
+        }
         doc = ?d.items.items[d.items.len - 1];
     }
-    doc.text = kept(d.a, text);
+    doc.text = now;
     ret doc;
 }
 

@@ -67,7 +67,7 @@ fun grow(h: *Held) bool {
     val have: u64   = h.cap;
     var want: u64   = have * 2;
     if (have == 0) { want = 16; }
-    val more: *Cell = mem.try_make[Cell](h.a, want);
+    val more: *Cell = mem.make[Cell](h.a, want);
     if (more == nil) { ret 0; }
     h.cells = more;
     h.cap   = want;

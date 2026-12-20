@@ -246,7 +246,7 @@ pub fun init(h: *Heap, a: *A.Allocator, refused: *i64, floor: u64, ctx: ptr, fin
     h.next     = h.floor;
     h.born     = F.YOUNG;
     h.budget   = BUDGET;
-    h.marks    = list.init_soft[*F.Head](a);
+    h.marks    = list.init[*F.Head](a);
     h.ctx      = ctx;
     h.finalize = finalize;
 }
@@ -313,7 +313,7 @@ fun refill(l: *Local, class: u64) *Free {
             atomic.store(?h.nsurplus, h.nsurplus - 1);
         }
         or {
-            c = mem.try_raw[Chunk](h.a, CHUNK / $size_of(Chunk));
+            c = mem.raw[Chunk](h.a, CHUNK / $size_of(Chunk));
             if (c == nil) {
                 mutex.unlock(?h.lock);
                 ret nil;
@@ -360,7 +360,7 @@ fun refill(l: *Local, class: u64) *Free {
 
 # a new object too big for a cell, every byte zero but its kind. nil when refused
 fun big(h: *Heap, kind: u8, size: u64) *F.Head {
-    val b: *Big = mem.try_make[u64](h.a, words(size))::*Big;
+    val b: *Big = mem.make[u64](h.a, words(size))::*Big;
     if (b == nil) { ret nil; }
     b.size = size;
     mutex.lock(?h.lock);
@@ -417,8 +417,8 @@ pub fun alloc(l: *Local, kind: u8, size: u64) *F.Head {
 # h: the heap
 pub fun join(l: *Local, h: *Heap) {
     l.heap       = h;
-    l.remembered = list.init_soft[*F.Head](h.a);
-    l.dropped    = list.init_soft[*F.Head](h.a);
+    l.remembered = list.init[*F.Head](h.a);
+    l.dropped    = list.init[*F.Head](h.a);
 }
 
 # let go of what a thread's own part of a heap holds

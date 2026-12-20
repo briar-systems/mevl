@@ -64,8 +64,14 @@ fun truth(f: *Folder, n: *Node, value: bool) {
     n.type = f.p.t_bool;
 }
 
-# turn a node into a text literal
-fun string(f: *Folder, n: *Node, value: View) {
+# turn a node into the text a buffer holds, or leave it as it is and fail the
+# program when the allocator refused the buffer
+fun string(f: *Folder, n: *Node, b: *Buf) {
+    val value: View = buf.view_of(b);
+    if (b.failed) {
+        f.p.failed = 1;
+        ret;
+    }
     clear(n, N.STR);
     n.name = value;
     n.type = f.p.t_str;
@@ -119,7 +125,7 @@ fun binary(f: *Folder, n: *Node) {
             var b: Buf = buf.init(f.p.a);
             buf.add(?b, n.a.name);
             buf.add(?b, n.b.name);
-            string(f, n, buf.view_of(?b));
+            string(f, n, ?b);
         }
         or (op == T.EQ) { truth(f, n, view.eq(n.a.name, n.b.name)); }
         or (op == T.NE) { truth(f, n, !view.eq(n.a.name, n.b.name)); }
@@ -143,7 +149,7 @@ fun text(f: *Folder, n: *Node) {
         or                      { buf.text(?b, "false"); }
         part = part.next;
     }
-    string(f, n, buf.view_of(?b));
+    string(f, n, ?b);
 }
 
 # a read of a known constant is its value, with the type the name had
@@ -227,16 +233,17 @@ fun file(f: *Folder, n: *Node) {
 # fold every file and function of a program. files go first and in the order
 # they run, so that a constant is known before the functions that read it are folded
 # ---
-# p: the checked program, changed in place
+# p: the checked program, changed in place. failed when the allocator refused
+#    a folded text, which then stays as it was
 pub fun fold(p: *Program) {
     var f: Folder = Folder{p: p};
     var i: u64    = 0;
-    for (i < p.modules.len) {
+    for (i < p.modules.len && !p.failed) {
         file(?f, p.modules.items[i].tree);
         i = i + 1;
     }
     i = 0;
-    for (i < p.funs.len) {
+    for (i < p.funs.len && !p.failed) {
         if (p.funs.items[i].kind == N.FUN) {
             f.root = p.funs.items[i];
             node(?f, f.root);

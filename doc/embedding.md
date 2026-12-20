@@ -136,6 +136,8 @@ A task that sleeps holds up whoever waits for it. `call` on a function that call
 
 Each gives 1 when `result.image` holds the program, and 0 when `result.problems` says why not: the program's mistakes, a file that cannot be read, or compiled bytes where source belongs. A `Result` stays where it is in memory until `dnit`. The allocator is the compile's own, and may be the vm's or another.
 
+When that allocator refuses the compile anything, the compile gives 0 and sets `result.out_of_memory`, and `result.problems` says only that compiling ran out of memory. The host goes on, and `dnit` gives back what the compile took, as it does after any other compile.
+
 | Field of `Options` | Means |
 |---|---|
 | `level` | how much the optimizer does: `compile.NONE`, `compile.FULL`, or a level between |

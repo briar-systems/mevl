@@ -14,6 +14,7 @@ use mevl.image.Image;
 use mevl.opt.passes;
 use std.allocator.arena;
 use std.types.bool.bool;
+use std.types.error.err;
 use std.types.string.str;
 use std.types.view.View;
 
@@ -40,21 +41,24 @@ pub rec Options {
 # what one compile gave, and the memory it lives in. it stays where it is in
 # memory from the compile until dnit
 # ---
-# image:    the program, empty when it has problems. a copy outlives dnit only
-#           where the host made one, as vm.load does
-# problems: the program's problems as text, one after another, empty when it
-#           has none
-# find:     the find of the options, which the compile asks through this result
-# ctx:      the ctx of the options
-# arena:    everything the compile took, image and problems included
-# inner:    the allocator of arena
+# image:         the program, empty when it has problems. a copy outlives dnit
+#                only where the host made one, as vm.load does
+# problems:      the program's problems as text, one after another, empty when
+#                it has none
+# out_of_memory: 1 when the compile failed because the allocator refused it
+#                memory. problems then says only that
+# find:          the find of the options, which the compile asks through this result
+# ctx:           the ctx of the options
+# arena:         everything the compile took, image and problems included
+# inner:         the allocator of arena
 pub rec Result {
-    image:    Image;
-    problems: View;
-    find:     Finder;
-    ctx:      ptr;
-    arena:    arena.Arena;
-    inner:    A.Allocator;
+    image:         Image;
+    problems:      View;
+    out_of_memory: bool;
+    find:          Finder;
+    ctx:           ptr;
+    arena:         arena.Arena;
+    inner:         A.Allocator;
 }
 
 # compile the program that starts at a source file on disk. a file it uses
@@ -65,13 +69,11 @@ pub rec Result {
 # o:    how to compile
 # name: the path of the first source file
 # ret:  1 when r holds the image. 0 when the file could not be read, is a
-#       compiled image, or has problems, and r's problems say why
+#       compiled image, or has problems, or the allocator ran out, and r says why
 pub fun source(r: *Result, a: *A.Allocator, o: Options, name: str) bool {
     var files: build.Files = begin(r, a, o);
     var image: View;
-    val ok:    bool        = build.file(?files, view.of(name), o.level, ?image, ?r.problems);
-    if (ok) { r.image = Image{data: image.data, len: image.len}; }
-    ret ok;
+    ret done(r, build.file(?files, view.of(name), o.level, ?image, ?r.problems), image);
 }
 
 # compile a program whose first file is text the host holds. the disk is never
@@ -84,13 +86,19 @@ pub fun source(r: *Result, a: *A.Allocator, o: Options, name: str) bool {
 #       finds the program's top-level names under it, and problems show it as a file
 # text: the source, which need last only until this gives back
 # ret:  1 when r holds the image. 0 when the text is a compiled image or has
-#       problems, and r's problems say why
+#       problems, or the allocator ran out, and r says why
 pub fun text(r: *Result, a: *A.Allocator, o: Options, name: str, text: View) bool {
     var files: build.Files = begin(r, a, o);
     var image: View;
-    val ok:    bool        = build.text(?files, view.of(name), text, o.level, ?image, ?r.problems);
-    if (ok) { r.image = Image{data: image.data, len: image.len}; }
-    ret ok;
+    ret done(r, build.text(?files, view.of(name), text, o.level, ?image, ?r.problems), image);
+}
+
+# put what a build gave into the result, and say whether it made the image
+fun done(r: *Result, built: u8, image: View) bool {
+    r.out_of_memory = built == build.REFUSED;
+    if (built != build.BUILT) { ret 0; }
+    r.image = Image{data: image.data, len: image.len};
+    ret 1;
 }
 
 # give back all a compile took. the image and problems are gone after it
@@ -104,15 +112,17 @@ pub fun dnit(r: *Result) {
 # set a result up for a compile, and give the files it reads through
 fun begin(r: *Result, a: *A.Allocator, o: Options) build.Files {
     @r = Result{find: o.find, ctx: o.ctx};
-    arena.init(?r.arena, a, 1048576);
-    arena.allocator(?r.inner, ?r.arena);
-    var files: build.Files = build.Files{a: ?r.inner};
+    # nothing is taken until the compile asks, so a refusal comes back through it
+    val ready: err[A.Error] = arena.init(?r.arena, a, 0);
+    val bound: err[A.Error] = arena.allocator(?r.inner, ?r.arena);
+    var files: build.Files  = build.Files{a: ?r.inner};
     if (o.find != nil) { files.host = P.Resolver{ctx: r::ptr, find: served}; }
     ret files;
 }
 
 # the find of a compiler's resolver, which asks the host's. ctx is the result
-fun served(ctx: ptr, path: View, out: *P.Source) bool {
+fun served(ctx: ptr, path: View, out: *P.Source) u8 {
     val r: *Result = ctx::*Result;
-    ret r.find(r.ctx, path, ?out.text);
+    if (r.find(r.ctx, path, ?out.text)) { ret P.FOUND; }
+    ret P.MISSING;
 }
