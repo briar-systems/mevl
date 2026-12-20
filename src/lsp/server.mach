@@ -54,16 +54,19 @@ pub fun handle(s: *Server, message: View, out: *Buf) {
     var name:   Buf  = buf.init(s.scratch);
     var result: Buf  = buf.init(s.scratch);
     json.text(?name, json.get(message, "method"));
-    var call:  Call = Call{s: s, params: json.get(message, "params"), result: ?result};
-    var known: bool = 0;
-    var i:     u64  = 0;
-    for (i < $length_of(METHODS)) {
-        if (view.is(buf.view_of(?name), METHODS[i].name)) {
+    val method: View = buf.view_of(?name);
+    var call:   Call = Call{s: s, params: json.get(message, "params"), result: ?result};
+    var known:  bool = name.failed;
+    if (name.failed) { call.refused = session.OUT_OF_MEMORY; }
+    var i: u64 = 0;
+    for (i < $length_of(METHODS) && !name.failed) {
+        if (view.is(method, METHODS[i].name)) {
             METHODS[i].run(?call);
             known = 1;
         }
         i = i + 1;
     }
+    if (result.failed && call.refused == nil) { call.refused = session.OUT_OF_MEMORY; }
     # a notice is never answered, and neither is an answer to something of ours
     if (id.len == 0 || name.len == 0) { ret; }
     var b: Buf = buf.init(s.scratch);
@@ -81,7 +84,8 @@ pub fun handle(s: *Server, message: View, out: *Buf) {
         buf.add(?b, buf.view_of(?result));
         buf.byte(?b, '}');
     }
-    session.send(s, buf.view_of(?b));
+    val answer: View = buf.view_of(?b);
+    if (!b.failed) { session.send(s, answer); }
 }
 
 # note the folder the editor has open, and say what the server can answer
@@ -90,6 +94,11 @@ fun initialize(c: *Call) {
     docs.file_of(?root, session.text(c, "rootUri"));
     if (root.len == 0) { docs.file_of(?root, session.text(c, "rootPath")); }
     c.s.root = buf.view_of(?root);
+    if (root.failed) {
+        c.s.root  = View{};
+        c.refused = session.OUT_OF_MEMORY;
+        ret;
+    }
     buf.text(c.result, "{\"capabilities\":{\"textDocumentSync\":1,\"documentFormattingProvider\":true,\"hoverProvider\":true,");
     buf.text(c.result, "\"definitionProvider\":true,\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true},");
     buf.text(c.result, "\"documentSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},");
@@ -109,8 +118,8 @@ fun exit(c: *Call) {
 # take a file's text as the editor has it, and say what is wrong now
 fun take(c: *Call, now: View) {
     val uri: View = session.text(c, "textDocument.uri");
-    if (uri.len == 0) { ret; }
-    docs.put(?c.s.docs, uri, now);
+    if (uri.len == 0)                         { ret; }
+    if (docs.put(?c.s.docs, uri, now) == nil) { ret; }
     session.refresh(c.s);
 }
 
@@ -129,7 +138,8 @@ fun changed(c: *Call) {
     }
     var now: Buf = buf.init(c.s.scratch);
     json.text(?now, json.get(last, "text"));
-    take(c, buf.view_of(?now));
+    val text: View = buf.view_of(?now);
+    if (!now.failed) { take(c, text); }
 }
 
 # forget a file the editor closed, and clear the problems it showed for it
@@ -140,7 +150,8 @@ fun closed(c: *Call) {
     buf.text(?b, "{\"uri\":");
     json.quote(?b, uri);
     buf.text(?b, ",\"diagnostics\":[]}");
-    session.notify(c.s, "textDocument/publishDiagnostics", buf.view_of(?b));
+    val params: View = buf.view_of(?b);
+    if (!b.failed) { session.notify(c.s, "textDocument/publishDiagnostics", params); }
     docs.close(?c.s.docs, uri);
     session.refresh(c.s);
 }

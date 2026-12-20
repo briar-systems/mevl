@@ -37,7 +37,7 @@ fun read(c: *Call) Value {
     val path: View = native.arg_text(c, 0);
     if (c.failed) { ret handle.NIL; }
     # a path the vm had no room for names no file to read
-    var name: Buf = buf.init_soft(c.vm.a);
+    var name: Buf = buf.init(c.vm.a);
     named(c, path, ?name);
     if (name.failed) {
         buf.dnit(?name);
@@ -56,7 +56,7 @@ fun write(c: *Call) Value {
     val text: View = native.arg_text(c, 1);
     if (c.failed) { ret handle.NIL; }
     # a path the vm had no room for names no file to write
-    var name: Buf = buf.init_soft(c.vm.a);
+    var name: Buf = buf.init(c.vm.a);
     named(c, path, ?name);
     if (name.failed) {
         buf.dnit(?name);

@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- A compile whose allocator refuses it memory fails, and the host goes on. `compile.source` and `compile.text` give 0, set the new `Result.out_of_memory`, and say in `problems` that compiling ran out of memory. `dnit` gives everything back. Before, the process ended (#80).
+
+### Changed
+
+- Nothing in mevl assumes an allocation succeeds. The CLI says it ran out of memory and exits with 70, and the language server refuses a request it has no memory to answer with an error, and sends each message whole or not at all. Before, each of them ended the process (#80).
+
 ## [0.7.0] - 2026-12-17
 
 ### Added

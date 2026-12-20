@@ -67,7 +67,7 @@ fun line(vm: *Vm, into: *Buf) bool {
 
 fun read(c: *Call) Value {
     # the wait for input is spent outside the vm, so other tasks go on
-    var into: Buf = buf.init_soft(c.vm.a);
+    var into: Buf = buf.init(c.vm.a);
     sched.leave(c.worker);
     mutex.lock(?c.vm.input_lock);
     val got: bool = line(c.vm, ?into);

@@ -24,8 +24,9 @@ fun lands(f: *Function, at: u32) u32 {
 
 # send every jump that lands on another jump straight to where that one leads
 # ---
-# f: the function's code, rewritten in place
-pub fun thread(f: *Function) {
+# f:   the function's code, rewritten in place
+# ret: 1, as it takes no memory
+pub fun thread(f: *Function) bool {
     var i: u32 = 0;
     for (i < f.count) {
         val w: u32 = f.code[i];
@@ -35,6 +36,7 @@ pub fun thread(f: *Function) {
         }
         i = i + 1;
     }
+    ret 1;
 }
 
 # whether an instruction never goes on to the one after it
@@ -44,12 +46,19 @@ fun leaves(op: u8) bool {
 
 # mark what can be reached from the first instruction, and blank the rest
 # ---
-# f: the function's code. an instruction no path reaches becomes a NOP
-pub fun sweep(f: *Function) {
-    if (f.count == 0) { ret; }
+# f:   the function's code. an instruction no path reaches becomes a NOP
+# ret: 1 when it was swept. 0 when the allocator refused room to, and the code
+#      is as it was
+pub fun sweep(f: *Function) bool {
+    if (f.count == 0) { ret 1; }
     val seen: *u8  = mem.make[u8](f.a, f.count::u64);
     val todo: *u32 = mem.make[u32](f.a, f.count::u64);
-    var n:    u32  = 1;
+    if (seen == nil || todo == nil) {
+        mem.free[u8](f.a, seen, f.count::u64);
+        mem.free[u32](f.a, todo, f.count::u64);
+        ret 0;
+    }
+    var n: u32 = 1;
     todo[0] = 0;
     seen[0] = 1;
     for (n > 0) {
@@ -78,4 +87,5 @@ pub fun sweep(f: *Function) {
     }
     mem.free[u8](f.a, seen, f.count::u64);
     mem.free[u32](f.a, todo, f.count::u64);
+    ret 1;
 }

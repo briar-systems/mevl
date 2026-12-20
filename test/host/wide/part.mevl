@@ -1,0 +1,17 @@
+# a file the wide program uses, so that compiling it loads a second one
+
+var SIDES: num = 4
+
+def shape as {
+    sides: num   = SIDES
+    name:  str   = "square"
+    tags:  []str = ["a", "b"]
+}
+
+fun shape.area(size: num) num do
+    ret size * size * this.sides / 4
+end
+
+fun twice(n: num) num do
+    ret n * 2
+end

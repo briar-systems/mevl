@@ -26,14 +26,18 @@ pub rec Source {
     text: View;
 }
 
+pub val FOUND:   u8 = 0;  # a lookup found the file, and its source is set
+pub val MISSING: u8 = 1;  # a lookup found no such file
+pub val REFUSED: u8 = 2;  # a lookup could not tell, as the allocator refused it memory
+
 # how a use path becomes text
 # ---
 # ctx:  the host's own state, passed back to find as its first argument
-# find: given ctx and a dotted path, fills the Source and gives 1, or gives 0
-#       for no such file
+# find: given ctx and a dotted path, fills the Source and gives FOUND, or gives
+#       MISSING or REFUSED
 pub rec Resolver {
     ctx:  ptr;
-    find: fun(ptr, View, *Source) bool;
+    find: fun(ptr, View, *Source) u8;
 }
 
 # one file of a program
@@ -65,6 +69,9 @@ pub rec Module {
 # types:    every type, each at the index its id says
 # funs:     every function, a file's own top-level code included
 # globals:  how many global variables have been given a slot
+# failed:   1 once the allocator refused memory for the program, for good. what
+#           could not be made reads as t_error, so the checker carries on as it
+#           does past any problem, and the program is no good
 # t_error:  the type of what did not check
 # t_nil:    the type of nil
 # t_num:    the num type
@@ -85,6 +92,7 @@ pub rec Program {
     types:    List[*Type];
     funs:     List[*Node];
     globals:  u32;
+    failed:   bool;
     t_error:  *Type;
     t_nil:    *Type;
     t_num:    *Type;
@@ -105,9 +113,11 @@ val PRELUDE: [_]u8 = "def err as {\n    message: str\n    file: str\n    line: n
 # a:        allocator everything in the program is made from
 # diags:    where problems are recorded
 # resolver: how a use path becomes a file
-# ret:      the program, ready for load
+# ret:      the program, ready for load, and failed when the allocator refused
+#           part of it. nil when it refused the program itself
 pub fun init(a: *A.Allocator, diags: *Diags, resolver: Resolver) *Program {
     val p: *Program = mem.make[Program](a, 1);
+    if (p == nil) { ret nil; }
     p.a        = a;
     p.diags    = diags;
     p.resolver = resolver;
@@ -125,21 +135,32 @@ pub fun init(a: *A.Allocator, diags: *Diags, resolver: Resolver) *Program {
     p.t_task   = type(p, N.T_TASK);
     p.t_none   = type(p, N.T_NONE);
     p.t_module = type(p, N.T_MODULE);
+    if (p.failed) { ret p; }
     val prelude: *Module = add(p, view.of(""), Source{file: view.of("<mevl>"), text: View{data: ?PRELUDE[0], len: $length_of(PRELUDE)}});
-    list.push[*Module](?p.modules, prelude);
+    if (prelude != nil) { kept(p, list.push[*Module](?p.modules, prelude)); }
     ret p;
+}
+
+# fail the program when a push was refused
+fun kept(p: *Program, pushed: bool) {
+    if (!pushed) { p.failed = 1; }
 }
 
 # a new type in the table
 # ---
 # p:    the program whose table it joins
 # kind: what sort of type it is: T_*
-# ret:  the type, with the next id and nothing else set
+# ret:  the type, with the next id and nothing else set. t_error when the
+#       allocator refused it, which fails the program
 pub fun type(p: *Program, kind: u8) *Type {
     val t: *Type = mem.make[Type](p.a, 1);
+    if (t == nil) {
+        p.failed = 1;
+        ret p.t_error;
+    }
     t.kind = kind;
     t.id   = p.types.len::u32;
-    list.push[*Type](?p.types, t);
+    kept(p, list.push[*Type](?p.types, t));
     ret t;
 }
 
@@ -150,8 +171,10 @@ pub fun type(p: *Program, kind: u8) *Type {
 # ret:  the array type
 pub fun array_of(p: *Program, item: *Type) *Type {
     if (item.array_of == nil) {
-        item.array_of      = type(p, N.T_ARRAY);
-        item.array_of.elem = item;
+        val t: *Type = type(p, N.T_ARRAY);
+        if (t == p.t_error) { ret t; }
+        t.elem        = item;
+        item.array_of = t;
     }
     ret item.array_of;
 }
@@ -163,8 +186,10 @@ pub fun array_of(p: *Program, item: *Type) *Type {
 # ret:  the channel type
 pub fun chan_of(p: *Program, item: *Type) *Type {
     if (item.chan_of == nil) {
-        item.chan_of      = type(p, N.T_CHAN);
-        item.chan_of.elem = item;
+        val t: *Type = type(p, N.T_CHAN);
+        if (t == p.t_error) { ret t; }
+        t.elem       = item;
+        item.chan_of = t;
     }
     ret item.chan_of;
 }
@@ -192,7 +217,16 @@ pub fun fun_of(p: *Program, params: **Type, count: u32, result: *Type) *Type {
         i = i + 1;
     }
     val t: *Type = type(p, N.T_FUN);
-    t.params  = mem.make[*Type](p.a, count::u64);
+    if (t == p.t_error) { ret t; }
+    if (count > 0) {
+        t.params = mem.make[*Type](p.a, count::u64);
+        if (t.params == nil) {
+            # the type is in the table already, and stands for no function
+            t.kind   = N.T_ERROR;
+            p.failed = 1;
+            ret p.t_error;
+        }
+    }
     t.nparams = count;
     t.elem    = result;
     var j: u32 = 0;
@@ -203,17 +237,25 @@ pub fun fun_of(p: *Program, params: **Type, count: u32, result: *Type) *Type {
     ret t;
 }
 
-# lex and parse one file into a module
+# lex and parse one file into a module, or give nil and fail the program when
+# the allocator refused memory for it
 fun add(p: *Program, path: View, source: Source) *Module {
     val m: *Module = mem.make[Module](p.a, 1);
+    if (m == nil) {
+        p.failed = 1;
+        ret nil;
+    }
     m.path       = path;
     m.file       = source.file;
     m.text       = source.text;
     m.names      = list.init[*Node](p.a);
     p.diags.file = m.file;
     p.diags.text = m.text;
-    m.lexed      = lexer.lex(p.a, m.text, p.diags);
-    m.tree       = parser.parse(p.a, ?m.lexed, p.diags);
+    if (lexer.lex(p.a, m.text, p.diags, ?m.lexed)) { m.tree = parser.parse(p.a, ?m.lexed, p.diags); }
+    if (m.tree == nil) {
+        p.failed = 1;
+        ret nil;
+    }
     ret m;
 }
 
@@ -236,18 +278,23 @@ pub fun find(p: *Program, path: View) *Module {
 # p:      the program the files join
 # path:   the dotted path the file is used by
 # source: the file's name and text
-# ret:    the file's module, now the last in Program.modules
+# ret:    the file's module, now the last in Program.modules. nil when the
+#         allocator refused memory, which fails the program
 pub fun load(p: *Program, path: View, source: Source) *Module {
     val m: *Module = add(p, path, source);
-    list.push[*Module](?p.loading, m);
+    if (m == nil) { ret nil; }
+    if (!list.push[*Module](?p.loading, m)) {
+        p.failed = 1;
+        ret nil;
+    }
     var u: *Node = m.tree.list;
-    for (u != nil) {
+    for (u != nil && !p.failed) {
         if (u.kind == N.USE) { require(p, m, u); }
         u = u.next;
     }
     list.pop[*Module](?p.loading);
     m.index = p.modules.len::u32;
-    list.push[*Module](?p.modules, m);
+    kept(p, list.push[*Module](?p.modules, m));
     ret m;
 }
 
@@ -265,11 +312,16 @@ fun require(p: *Program, from: *Module, u: *Node) {
         i = i + 1;
     }
     var source: Source;
-    if (!p.resolver.find(p.resolver.ctx, u.name, ?source)) {
+    val looked: u8 = p.resolver.find(p.resolver.ctx, u.name, ?source);
+    if (looked == REFUSED) {
+        p.failed = 1;
+        ret;
+    }
+    if (looked == MISSING) {
         diag.add(p.diags, u.start, u.end, "there is no file for '", u.name, "'");
         ret;
     }
-    load(p, u.name, source);
+    val used: *Module = load(p, u.name, source);
     p.diags.file = from.file;
     p.diags.text = from.text;
 }
@@ -318,9 +370,11 @@ pub fun show(b: *Buf, t: *Type) {
 # ---
 # p:   the program whose allocator the text is made from
 # t:   the type. nil reads as nothing
-# ret: the text
+# ret: the text, empty when the allocator refused it, which fails the program
 pub fun shown(p: *Program, t: *Type) View {
     var b: Buf = buf.init(p.a);
     show(?b, t);
-    ret buf.view_of(?b);
+    val text: View = buf.view_of(?b);
+    if (b.failed) { p.failed = 1; }
+    ret text;
 }

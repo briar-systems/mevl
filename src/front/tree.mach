@@ -233,9 +233,10 @@ pub val T_MODULE: u8 = 13;  # what a name that refers to a module has
 # start: byte offset where it starts
 # end:   byte offset just past where it ends
 # line:  the line it is on, counted from 1
-# ret:   the node
+# ret:   the node, or nil when a refused it
 pub fun node(a: *A.Allocator, kind: u8, start: u32, end: u32, line: u32) *Node {
     val n: *Node = mem.make[Node](a, 1);
+    if (n == nil) { ret nil; }
     n.kind  = kind;
     n.start = start;
     n.end   = end;

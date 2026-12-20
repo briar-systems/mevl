@@ -39,25 +39,26 @@ rec Lexer {
 # a:     allocator the token and line lists are made from
 # text:  the whole text of the file, which the result keeps a view of
 # diags: where problems are recorded
-# ret:   the tokens and the line starts
-pub fun lex(a: *A.Allocator, text: View, diags: *Diags) Lexed {
-    var out: Lexed;
+# out:   set to the tokens and the line starts
+# ret:   1 when out holds them all. 0 when the allocator refused room, and out
+#        is no good
+pub fun lex(a: *A.Allocator, text: View, diags: *Diags, out: *Lexed) bool {
     out.text   = text;
     out.tokens = list.init[Token](a);
     out.lines  = list.init[u32](a);
-    list.push[u32](?out.lines, 0);
+    if (!list.push[u32](?out.lines, 0)) { ret 0; }
     var i: u32 = 0;
     for (i::u64 < text.len) {
-        if (text.data[i] == '\n') { list.push[u32](?out.lines, i + 1); }
+        if (text.data[i] == '\n' && !list.push[u32](?out.lines, i + 1)) { ret 0; }
         i = i + 1;
     }
     var l: Lexer = Lexer{text: text, at: 0, line: 1, diags: diags};
     for {
         val t: Token = next(?l);
-        list.push[Token](?out.tokens, t);
-        if (t.kind == T.EOF) { brk; }
+        if (!list.push[Token](?out.tokens, t)) { ret 0; }
+        if (t.kind == T.EOF)                   { brk; }
     }
-    ret out;
+    ret 1;
 }
 
 # the line and column of a byte offset, both counted from 1
@@ -298,7 +299,8 @@ fun punctuation(l: *Lexer, c: u8) u8 {
 # start: byte offset just past the {
 # line:  the line the text is on, counted from 1
 # diags: where problems are recorded
-# ret:   the tokens, the last an EOF at the closing } or at the end of the line
+# ret:   the tokens, the last an EOF at the closing } or at the end of the
+#        line. failed when the allocator refused room, and then no good
 pub fun lex_inner(a: *A.Allocator, text: View, start: u32, line: u32, diags: *Diags) List[Token] {
     var out:   List[Token] = list.init[Token](a);
     var l:     Lexer       = Lexer{text: text, at: start, line: line, diags: diags};
@@ -310,7 +312,7 @@ pub fun lex_inner(a: *A.Allocator, text: View, start: u32, line: u32, diags: *Di
         if ((t.kind == T.RPAREN || t.kind == T.RBRACK) && nest > 0) { nest = nest - 1; }
         # a format after a : at the top is no code: it runs to the brace, which ends the run
         if (t.kind == T.COLON && depth == 0 && nest == 0) {
-            list.push[Token](?out, t);
+            if (!list.push[Token](?out, t)) { ret out; }
             val closed: bool = spec(?l);
             var close:  u32  = l.at;
             if (closed) { close = l.at - 1; }
@@ -322,9 +324,9 @@ pub fun lex_inner(a: *A.Allocator, text: View, start: u32, line: u32, diags: *Di
             if (depth == 0) { t.kind = T.EOF; }
             or              { depth = depth - 1; }
         }
-        if (t.kind == T.NEWLINE) { t.kind = T.EOF; }
-        list.push[Token](?out, t);
-        if (t.kind == T.EOF) { brk; }
+        if (t.kind == T.NEWLINE)        { t.kind = T.EOF; }
+        if (!list.push[Token](?out, t)) { brk; }
+        if (t.kind == T.EOF)            { brk; }
     }
     ret out;
 }

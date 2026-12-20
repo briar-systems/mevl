@@ -59,12 +59,17 @@ fun small(n: *Node, left: *i32) bool {
     ret 1;
 }
 
-# a fresh copy of a declaration, paired with it from here on
+# a fresh copy of a declaration, paired with it from here on. nil when the
+# allocator refused it, which fails the program
 fun fresh(in: *Inliner, old: *Node) *Node {
     val made: *Node = mem.make[Node](in.p.a, 1);
+    if (made == nil) {
+        in.p.failed = 1;
+        ret nil;
+    }
     @made     = @old;
     made.next = nil;
-    list.push[Pair](?in.pairs, Pair{old: old, fresh: made});
+    if (!list.push[Pair](?in.pairs, Pair{old: old, fresh: made})) { in.p.failed = 1; }
     ret made;
 }
 
@@ -79,10 +84,16 @@ fun fixed(v: *Node) bool {
     ret literal(v.b) && v.c == nil;
 }
 
-# a copy of a value in which every read of a paired declaration reads its fresh one
+# a copy of a value in which every read of a paired declaration reads its fresh
+# one. when the allocator refuses part of it the program fails, and the copy is
+# no good
 fun copy(in: *Inliner, n: *Node) *Node {
     if (n == nil) { ret nil; }
     val made: *Node = mem.make[Node](in.p.a, 1);
+    if (made == nil) {
+        in.p.failed = 1;
+        ret nil;
+    }
     @made     = @n;
     made.next = nil;
     var i: u64 = 0;
@@ -143,6 +154,7 @@ fun call(in: *Inliner, n: *Node) {
     var q:     *Node = d.list;
     for (q != nil) {
         val v: *Node = fresh(in, q);
+        if (v == nil) { ret; }
         v.kind  = N.VAR;
         v.flags = 0;
         v.home  = N.HOME_LOCAL;
@@ -155,7 +167,13 @@ fun call(in: *Inliner, n: *Node) {
             given    = given.next;
             v.b.next = nil;
         }
-        or                { v.b = N.node(in.p.a, N.NIL, n.start, n.end, n.line); }
+        or {
+            v.b = N.node(in.p.a, N.NIL, n.start, n.end, n.line);
+            if (v.b == nil) {
+                in.p.failed = 1;
+                ret;
+            }
+        }
         if (first == nil) { first = v; }
         or                { tail.next = v; }
         tail = v;
@@ -175,9 +193,11 @@ fun call(in: *Inliner, n: *Node) {
         v.c = copy(in, v.c);
         v   = v.next;
     }
+    val body: *Node = copy(in, gives);
+    if (in.p.failed) { ret; }
     n.kind = N.INLINE;
     n.op   = 0;
-    n.a    = copy(in, gives);
+    n.a    = body;
     n.b    = nil;
     n.c    = nil;
     # what is fixed is read as its literal, and needs no variable
@@ -194,7 +214,7 @@ fun call(in: *Inliner, n: *Node) {
 
 # see to every call under a node of the function root, the inner ones first
 fun node(in: *Inliner, root: *Node, n: *Node) {
-    if (n == nil || (n.kind == N.FUN && n != root)) { ret; }
+    if (n == nil || in.p.failed || (n.kind == N.FUN && n != root)) { ret; }
     # a task is started by a call, which stays one
     if (n.kind == N.RUN) {
         node(in, root, n.a.a);
@@ -227,11 +247,16 @@ fun function(in: *Inliner, f: *Node) {
 
 # put the code of every small function in place of the calls to it
 # ---
-# p: the checked program, changed in place
+# p: the checked program, changed in place. failed when the allocator refused
+#    memory, and every call it had not yet changed stays a call
 pub fun inline(p: *Program) {
     var in: Inliner = Inliner{p: p, state: mem.make[u8](p.a, p.funs.len + 1), pairs: list.init[Pair](p.a)};
-    var i:  u64     = 0;
-    for (i < p.funs.len) {
+    if (in.state == nil) {
+        p.failed = 1;
+        ret;
+    }
+    var i: u64 = 0;
+    for (i < p.funs.len && !p.failed) {
         function(?in, p.funs.items[i]);
         i = i + 1;
     }

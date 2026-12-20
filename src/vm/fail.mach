@@ -261,7 +261,7 @@ pub fun describe(vm: *Vm, b: *Buf, e: Value) {
 pub fun report(vm: *Vm, e: Value) {
     # a vm out of memory writes nothing, and its err may never have been made
     if (shared.refused(?vm.shared)) { ret; }
-    var b: Buf = buf.init_soft(vm.a);
+    var b: Buf = buf.init(vm.a);
     buf.text(?b, "a task failed: ");
     describe(vm, ?b, e);
     write(vm, vm.err, buf.view_of(?b));

@@ -6,6 +6,7 @@ use mevl.core.buf;
 use mevl.core.buf.Buf;
 use mevl.core.list;
 use mevl.core.view;
+use P: mevl.front.program;
 use mevl.front.program.Source;
 use mevl.lsp.docs;
 use mevl.lsp.json;
@@ -90,7 +91,7 @@ fun ask(x: *Session, method: str, params: View) {
 #[testing]
 fun read(x: *Session, file: str) View {
     var from: Source;
-    if (!build.read(?x.a, view.of(file), ?from)) { ret View{}; }
+    if (build.read(?x.a, view.of(file), ?from) != P.FOUND) { ret View{}; }
     ret from.text;
 }
 

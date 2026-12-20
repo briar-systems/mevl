@@ -10,6 +10,7 @@ use checker: mevl.front.check;
 use D:       mevl.front.diag;
 use mevl.front.diag.Diags;
 use P: mevl.front.program;
+use mevl.front.program.Module;
 use mevl.front.program.Program;
 use mevl.front.program.Resolver;
 use mevl.front.program.Source;
@@ -61,26 +62,38 @@ pub fun name_of(b: *Buf, root: View, path: View) {
     buf.text(b, ".mevl");
 }
 
+pub val BUILT:   u8 = 0;  # a compile made the image
+pub val FAULTY:  u8 = 1;  # a compile found problems, or a first file that is not one to compile, and its problems say why
+pub val REFUSED: u8 = 2;  # a compile ran out of memory, as the allocator refused it, and its problems say so
+
 # the name a file that is not on disk goes by in messages: its use path as a
 # file's would be written, like mods/intro.mevl
-fun shown(a: *A.Allocator, path: View) View {
+# ---
+# a:    what the name is allocated from
+# path: the use path
+# out:  set to the name
+# ret:  1 when out holds it, 0 when the allocator refused room for it
+fun shown(a: *A.Allocator, path: View, out: *View) bool {
     var name: Buf = buf.init(a);
     name_of(?name, View{}, path);
     val whole: View = buf.view_of(?name);
+    if (name.failed) { ret 0; }
     # without the slash that follows the root
-    ret View{data: ?whole.data[1], len: whole.len - 1};
+    @out = View{data: ?whole.data[1], len: whole.len - 1};
+    ret 1;
 }
 
 # find the source a use path means: std first, then the host's own, then a file
 # under each shared folder, then one under root. ctx is a Files
-fun find(ctx: ptr, path: View, out: *Source) bool {
+fun find(ctx: ptr, path: View, out: *Source) u8 {
     val f: *Files = ctx::*Files;
-    if (sources.find(path, out)) { ret 1; }
-    if (f.host.find != nil && f.host.find(f.host.ctx, path, out)) {
-        out.file = shown(f.a, path);
-        ret 1;
+    if (sources.find(path, out)) { ret P.FOUND; }
+    if (f.host.find != nil) {
+        val hosted: u8 = f.host.find(f.host.ctx, path, out);
+        if (hosted == P.FOUND && !shown(f.a, path, ?out.file)) { ret P.REFUSED; }
+        if (hosted != P.MISSING)                               { ret hosted; }
     }
-    if (f.sealed) { ret 0; }
+    if (f.sealed) { ret P.MISSING; }
     var i: u64 = 0;
     for (i <= f.shared.len) {
         # root comes after every shared folder
@@ -88,28 +101,40 @@ fun find(ctx: ptr, path: View, out: *Source) bool {
         if (i < f.shared.len) { dir = f.shared.items[i]; }
         var name: Buf = buf.init(f.a);
         name_of(?name, dir, path);
-        if (f.open.find != nil && f.open.find(f.open.ctx, buf.view_of(?name), out)) { ret 1; }
-        if (read(f.a, buf.view_of(?name), out))                                     { ret 1; }
+        val file: View = buf.view_of(?name);
+        if (name.failed) { ret P.REFUSED; }
+        var got: u8 = P.MISSING;
+        if (f.open.find != nil) { got = f.open.find(f.open.ctx, file, out); }
+        if (got == P.MISSING)   { got = read(f.a, file, out); }
+        if (got != P.MISSING)   { ret got; }
         i = i + 1;
     }
-    ret 0;
+    ret P.MISSING;
 }
 
 # read a file from disk into a source
 # ---
 # a:    what the file's text is allocated from
 # file: the file's name, which the source keeps as it is given
-# out:  the source to fill. left as it was when the file cannot be read
-# ret:  1 when the file was read, 0 when it could not be
-pub fun read(a: *A.Allocator, file: View, out: *Source) bool {
+# out:  the source to fill. left as it was unless the file was read
+# ret:  FOUND when the file was read, MISSING when it could not be, and REFUSED
+#       when the allocator refused memory for it
+pub fun read(a: *A.Allocator, file: View, out: *Source) u8 {
     var name: Buf = buf.init(a);
     buf.add(?name, file);
     buf.byte(?name, 0);
+    if (name.failed) { ret P.REFUSED; }
     val got: res[Vector[u8], fs.FsError] = fs.read_bytes(a, name.items);
-    if (sel got.err) { ret 0; }
+    if (sel got.err) {
+        if (sel got.err.alloc) { ret P.REFUSED; }
+        if (sel got.err.read) {
+            if (sel got.err.read.alloc) { ret P.REFUSED; }
+        }
+        ret P.MISSING;
+    }
     out.file = file;
     out.text = View{data: got.ok.data, len: got.ok.len};
-    ret 1;
+    ret P.FOUND;
 }
 
 # whether a name on disk is a folder
@@ -129,12 +154,18 @@ val DEEPEST: u32 = 16;  # how far down a folder is looked into for files
 # depth: how many levels down dir already is: 0 for the folder to start from.
 #        folders more than DEEPEST levels down are not looked into
 # out:   the list the file names are added to, each with dir in front
-pub fun under(a: *A.Allocator, dir: View, depth: u32, out: *List[View]) {
+# ret:   1 when out holds them all, and 0 when the allocator refused memory and
+#        some may be missing. a folder that cannot be read adds nothing
+pub fun under(a: *A.Allocator, dir: View, depth: u32, out: *List[View]) bool {
     var name: Buf = buf.init(a);
     buf.add(?name, dir);
     buf.byte(?name, 0);
+    if (name.failed) { ret 0; }
     val listed: res[Vector[fs.Listed], fs.FsError] = fs.read_dir(a, name.items);
-    if (sel listed.err) { ret; }
+    if (sel listed.err) {
+        if (sel listed.err.alloc) { ret 0; }
+        ret 1;
+    }
     var i: u64 = 0;
     for (i < listed.ok.len) {
         var entry: View;
@@ -145,12 +176,16 @@ pub fun under(a: *A.Allocator, dir: View, depth: u32, out: *List[View]) {
             buf.byte(?path, '/');
             buf.add(?path, entry);
             buf.byte(?path, 0);
+            if (path.failed) { ret 0; }
             val file: View = View{data: path.items, len: path.len - 1};
-            if (view.ends(entry, view.of(".mevl")))    { list.push[View](out, file); }
-            or (depth < DEEPEST && folder(path.items)) { under(a, file, depth + 1, out); }
+            if (view.ends(entry, view.of(".mevl"))) {
+                if (!list.push[View](out, file)) { ret 0; }
+            }
+            or (depth < DEEPEST && folder(path.items) && !under(a, file, depth + 1, out)) { ret 0; }
         }
         i = i + 1;
     }
+    ret 1;
 }
 
 # the directory part of a file name, and the name without directory or ending
@@ -183,55 +218,85 @@ pub fun split(file: View, root: *View, stem: *View) {
 # path:   the dotted path the first file is used by
 # source: the first file's name and text
 # diags:  where problems are added
-# ret:    the program, given back with or without problems. diags alone tells which
+# ret:    the program, given back with or without problems: diags tells which.
+#         failed when the allocator refused memory, and nil when it refused
+#         the program itself
 pub fun check(files: *Files, path: View, source: Source, diags: *Diags) *Program {
     val p: *Program = P.init(files.a, diags, Resolver{ctx: files::ptr, find: find});
-    P.load(p, path, source);
-    checker.check(p);
+    if (p == nil || p.failed) { ret p; }
+    val first: *Module = P.load(p, path, source);
+    if (!p.failed) { checker.check(p); }
     ret p;
 }
 
-# a program as an image, or nothing when it has problems
+# whether a program ran out of memory, as the allocator refused it or a problem
+fun refused(p: *Program, diags: *Diags) bool {
+    ret p == nil || p.failed || diags.failed;
+}
+
+# a program as an image
 # ---
 # files:  where the files it uses are found
 # path:   the dotted path the first file is used by
 # source: the first file's name and text
 # level:  how much the optimizer does: 0 for nothing, passes.FULL for everything
 # diags:  where problems are added
-# ret:    the image, or an empty View when diags holds any problem
-pub fun compile(files: *Files, path: View, source: Source, level: u8, diags: *Diags) View {
+# image:  set to the image, or to an empty View when it is not BUILT
+# ret:    BUILT, FAULTY when diags holds a problem, or REFUSED
+pub fun compile(files: *Files, path: View, source: Source, level: u8, diags: *Diags, image: *View) u8 {
+    @image = View{};
     val p: *Program = check(files, path, source, diags);
-    if (diags.items.len > 0) { ret View{}; }
+    if (refused(p, diags))   { ret REFUSED; }
+    if (diags.items.len > 0) { ret FAULTY; }
     var code: [$length_of(passes.PASSES)]emit.CodePass;
     passes.tree(p, level);
-    val image: View = emit.emit(p, ?code[0], passes.code(level, ?code[0]));
-    if (diags.items.len > 0) { ret View{}; }
-    ret image;
+    if (p.failed) { ret REFUSED; }
+    val made: View = emit.emit(p, ?code[0], passes.code(level, ?code[0]));
+    if (refused(p, diags))   { ret REFUSED; }
+    if (diags.items.len > 0) { ret FAULTY; }
+    @image = made;
+    ret BUILT;
 }
 
-# say why a program's first file is not one to compile, as its problems. gives 0
-fun unfit(a: *A.Allocator, why: str, name: View, problems: *View) bool {
+# say that a compile ran out of memory, as its problems, in text that takes
+# none. gives REFUSED
+fun starved(problems: *View) u8 {
+    @problems = view.of("compiling ran out of memory\n");
+    ret REFUSED;
+}
+
+# say why a program's first file is not one to compile, as its problems. gives
+# FAULTY, or REFUSED when the allocator refused room to say it
+fun unfit(a: *A.Allocator, why: str, name: View, problems: *View) u8 {
     var said: Buf = buf.init(a);
     buf.text(?said, why);
     buf.add(?said, name);
     buf.byte(?said, '\n');
-    @problems = buf.view_of(?said);
-    ret 0;
+    val text: View = buf.view_of(?said);
+    if (said.failed) { ret starved(problems); }
+    @problems = text;
+    ret FAULTY;
 }
 
 # compile a program whose first file is in hand, and write its problems out
-fun whole(files: *Files, path: View, source: Source, level: u8, image: *View, problems: *View) bool {
+fun whole(files: *Files, path: View, source: Source, level: u8, image: *View, problems: *View) u8 {
     if (F.marked(source.text.data, source.text.len)) { ret unfit(files.a, "this is a compiled program, not source: ", source.file, problems); }
     var diags: Diags = D.init(files.a);
-    var said:  Buf   = buf.init(files.a);
-    @image = compile(files, path, source, level, ?diags);
-    var i: u64 = 0;
+    val built: u8    = compile(files, path, source, level, ?diags, image);
+    if (built == REFUSED) { ret starved(problems); }
+    var said: Buf = buf.init(files.a);
+    var i:    u64 = 0;
     for (i < diags.items.len) {
         report.render(?said, ?diags.items.items[i]);
         i = i + 1;
     }
-    @problems = buf.view_of(?said);
-    ret diags.items.len == 0;
+    val text: View = buf.view_of(?said);
+    if (said.failed) {
+        @image = View{};
+        ret starved(problems);
+    }
+    @problems = text;
+    ret built;
 }
 
 # compile the program that starts at a file on disk. everything is allocated
@@ -241,13 +306,15 @@ fun whole(files: *Files, path: View, source: Source, level: u8, image: *View, pr
 #           root is set here, to the folder the first file is in
 # name:     the first file's name on disk
 # level:    how much the optimizer does: 0 for nothing, passes.FULL for everything
-# image:    set to the image, or to an empty View when the program has problems.
-#           not written when the file cannot be read or is a compiled image
+# image:    set to the image, or to an empty View when it is not BUILT. not
+#           written when the file cannot be read or is a compiled image
 # problems: set to the problems as text, empty when there are none
-# ret:      1 when image holds the program, 0 when problems says why not
-pub fun file(files: *Files, name: View, level: u8, image: *View, problems: *View) bool {
+# ret:      BUILT, or FAULTY or REFUSED when problems says why not
+pub fun file(files: *Files, name: View, level: u8, image: *View, problems: *View) u8 {
     var first: Source;
-    if (!read(files.a, name, ?first)) { ret unfit(files.a, "cannot read ", name, problems); }
+    val got:   u8 = read(files.a, name, ?first);
+    if (got == P.REFUSED) { ret starved(problems); }
+    if (got == P.MISSING) { ret unfit(files.a, "cannot read ", name, problems); }
     ret source(files, first, level, image, problems);
 }
 
@@ -259,11 +326,11 @@ pub fun file(files: *Files, name: View, level: u8, image: *View, problems: *View
 # first:    the first file's name and text. a name with no folder is of the
 #           folder the process runs in
 # level:    how much the optimizer does: 0 for nothing, passes.FULL for everything
-# image:    set to the image, or to an empty View when the program has problems.
-#           not written when the text is a compiled image
+# image:    set to the image, or to an empty View when it is not BUILT. not
+#           written when the text is a compiled image
 # problems: set to the problems as text, empty when there are none
-# ret:      1 when image holds the program, 0 when problems says why not
-pub fun source(files: *Files, first: Source, level: u8, image: *View, problems: *View) bool {
+# ret:      BUILT, or FAULTY or REFUSED when problems says why not
+pub fun source(files: *Files, first: Source, level: u8, image: *View, problems: *View) u8 {
     var stem: View;
     split(first.file, ?files.root, ?stem);
     ret whole(files, stem, first, level, image, problems);
@@ -278,11 +345,13 @@ pub fun source(files: *Files, first: Source, level: u8, image: *View, problems: 
 # path:     the use path the first file goes by, such as "game" or "mods.intro"
 # source:   the first file's text
 # level:    how much the optimizer does: 0 for nothing, passes.FULL for everything
-# image:    set to the image, or to an empty View when the program has problems.
-#           not written when the text is a compiled image
+# image:    set to the image, or to an empty View when it is not BUILT. not
+#           written when the text is a compiled image
 # problems: set to the problems as text, empty when there are none
-# ret:      1 when image holds the program, 0 when problems says why not
-pub fun text(files: *Files, path: View, source: View, level: u8, image: *View, problems: *View) bool {
+# ret:      BUILT, or FAULTY or REFUSED when problems says why not
+pub fun text(files: *Files, path: View, source: View, level: u8, image: *View, problems: *View) u8 {
     files.sealed = 1;
-    ret whole(files, path, Source{file: shown(files.a, path), text: source}, level, image, problems);
+    var file: View;
+    if (!shown(files.a, path, ?file)) { ret starved(problems); }
+    ret whole(files, path, Source{file: file, text: source}, level, image, problems);
 }

@@ -8,7 +8,7 @@ use mevl.opt.inline;
 use mevl.opt.jumps;
 use std.types.string.str;
 
-pub def TreePass: fun(*Program);  # a pass over a whole checked program, which it changes in place
+pub def TreePass: fun(*Program);  # a pass over a whole checked program, which it changes in place, or fails when the allocator refuses it memory
 
 # one row of the table: a pass and the level it comes in at. one of tree and
 # code is set
@@ -38,11 +38,12 @@ pub val PASSES: [5]Pass = [5]Pass{
 
 # run the tree passes of a level over a checked program
 # ---
-# p:     the checked program, changed in place
+# p:     the checked program, changed in place. failed when the allocator
+#        refused a pass memory, and then the passes after it do not run
 # level: how much the optimizer does: 0 for nothing, FULL for everything
 pub fun tree(p: *Program, level: u8) {
     var i: u64 = 0;
-    for (i < $length_of(PASSES)) {
+    for (i < $length_of(PASSES) && !p.failed) {
         if (PASSES[i].tree != nil && PASSES[i].level <= level) { PASSES[i].tree(p); }
         i = i + 1;
     }

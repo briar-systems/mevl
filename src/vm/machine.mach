@@ -51,11 +51,11 @@ pub fun init(vm: *Vm, a: *A.Allocator, threads: u32, out: S.Output, err: S.Outpu
     shared.init(?vm.shared, a);
     vm.a = ?vm.shared.a;
     heap.init(?vm.heap, vm.a, ?vm.shared.refused, floor, vm::ptr, gc.finalize);
-    vm.natives = list.init_soft[S.Named](vm.a);
-    vm.locks   = list.init_soft[S.Lock](vm.a);
+    vm.natives = list.init[S.Named](vm.a);
+    vm.locks   = list.init[S.Lock](vm.a);
     held.init(?vm.held, vm.a);
     vm.lock       = mutex.make();
-    vm.input      = buf.init_soft(vm.a);
+    vm.input      = buf.init(vm.a);
     vm.input_lock = mutex.make();
     vm.work       = condition.make();
     vm.home       = condition.make();
@@ -67,7 +67,7 @@ pub fun init(vm: *Vm, a: *A.Allocator, threads: u32, out: S.Output, err: S.Outpu
     vm.failure    = V.NIL;
     vm.nworkers   = threads;
     if (threads == 0) { vm.nworkers = os.cpu_count()::u32; }
-    vm.workers = mem.try_make[Worker](vm.a, vm.nworkers::u64);
+    vm.workers = mem.make[Worker](vm.a, vm.nworkers::u64);
     # a vm whose allocator refused it its workers has run out of memory before
     # it began, and takes no calls
     if (vm.workers == nil) {
@@ -82,7 +82,7 @@ pub fun init(vm: *Vm, a: *A.Allocator, threads: u32, out: S.Output, err: S.Outpu
         heap.join(?w.local, ?vm.heap);
         w.call.vm     = vm;
         w.call.worker = w;
-        w.scratch     = buf.init_soft(vm.a);
+        w.scratch     = buf.init(vm.a);
         w.random      = monotonic.now()::u64 + i::u64 * 0x9E3779B97F4A7C15;
         if (i > 0) { thread.spawn_with(sched.entry(), w::*u8, ?w.thread); }
         i = i + 1;
@@ -141,7 +141,7 @@ pub fun dnit(vm: *Vm) {
 pub fun bind(vm: *Vm, name: str, call: S.Native) {
     val wanted: View = view.of(name);
     # the vm keeps its own copy of the name
-    val kept: *u8 = mem.try_make[u8](vm.a, wanted.len + 1);
+    val kept: *u8 = mem.make[u8](vm.a, wanted.len + 1);
     if (kept == nil) { ret; }
     memory.raw_copy(kept, wanted.data, wanted.len);
     list.push[S.Named](?vm.natives, S.Named{name: View{data: kept, len: wanted.len}, call: call});
@@ -252,7 +252,7 @@ pub fun starved(vm: *Vm) bool {
 fun join(vm: *Vm) bool {
     val img:   *F.Opened = ?vm.image;
     val count: u64       = img.head.natives.count::u64;
-    vm.bound = mem.try_make[S.Bound](vm.a, count + 1);
+    vm.bound = mem.make[S.Bound](vm.a, count + 1);
     if (vm.bound == nil) { ret refuse(vm, S.STARVED); }
     var i: u64 = 0;
     for (i < count) {
@@ -342,7 +342,7 @@ pub fun link(vm: *Vm, bytes: *u8, len: u64) bool {
 
     # the copy sits on the 8-byte boundary the layout needs
     vm.words = (len + 7) / 8;
-    vm.owned = mem.try_make[u64](vm.a, vm.words);
+    vm.owned = mem.make[u64](vm.a, vm.words);
     if (vm.owned == nil) { ret refuse(vm, S.STARVED); }
     memory.raw_copy(vm.owned::*u8, bytes, len);
 
@@ -385,9 +385,9 @@ pub fun unlink(vm: *Vm) {
 pub fun load(vm: *Vm, bytes: *u8, len: u64) bool {
     if (!link(vm, bytes, len)) { ret 0; }
     # globals is made last, as dnit takes it to mean the other two are there
-    vm.protos = mem.try_make[S.Proto](vm.a, vm.image.head.funs.count::u64 + 1);
-    vm.texts  = mem.try_make[Value](vm.a, vm.image.head.strs.count::u64 + 1);
-    if (vm.protos != nil && vm.texts != nil) { vm.globals = mem.try_make[Value](vm.a, vm.image.head.globals::u64 + 1); }
+    vm.protos = mem.make[S.Proto](vm.a, vm.image.head.funs.count::u64 + 1);
+    vm.texts  = mem.make[Value](vm.a, vm.image.head.strs.count::u64 + 1);
+    if (vm.protos != nil && vm.texts != nil) { vm.globals = mem.make[Value](vm.a, vm.image.head.globals::u64 + 1); }
     if (vm.globals == nil) {
         mem.free[S.Proto](vm.a, vm.protos, vm.image.head.funs.count::u64 + 1);
         mem.free[Value](vm.a, vm.texts, vm.image.head.strs.count::u64 + 1);

@@ -484,7 +484,7 @@ pub fun grow(vm: *Vm, t: *Task, need: u32) bool {
         if (need > MAX_STACK) { ret 0; }
         var want: u32 = t.nstack * 2;
         if (want < need) { want = need; }
-        val more: *Value = mem.try_grow[Value](vm.a, t.stack, t.nstack::u64, want::u64);
+        val more: *Value = mem.grow[Value](vm.a, t.stack, t.nstack::u64, want::u64);
         if (more == nil) { ret 0; }
         t.stack  = more;
         t.nstack = want;
@@ -492,7 +492,7 @@ pub fun grow(vm: *Vm, t: *Task, need: u32) bool {
     if (need > t.touched) { t.touched = need; }
     if (t.depth + 2 > t.nframes) {
         if (t.nframes >= MAX_FRAMES) { ret 0; }
-        val more: *Frame = mem.try_grow[Frame](vm.a, t.frames, t.nframes::u64, t.nframes::u64 * 2);
+        val more: *Frame = mem.grow[Frame](vm.a, t.frames, t.nframes::u64, t.nframes::u64 * 2);
         if (more == nil) { ret 0; }
         t.frames  = more;
         t.nframes = t.nframes * 2;
@@ -508,7 +508,7 @@ pub fun grow(vm: *Vm, t: *Task, need: u32) bool {
 #     allocator refused the room, and the vm has run out of memory
 pub fun open(vm: *Vm, t: *Task, h: S.Handler) {
     if (t.open == t.room) {
-        val more: *S.Handler = mem.try_grow[S.Handler](vm.a, t.handlers, t.room::u64, t.room::u64 * 2 + 4);
+        val more: *S.Handler = mem.grow[S.Handler](vm.a, t.handlers, t.room::u64, t.room::u64 * 2 + 4);
         if (more == nil) { ret; }
         t.handlers = more;
         t.room     = t.room * 2 + 4;
@@ -566,8 +566,8 @@ fun start(w: *Worker, t: *Task, made: *F.Fn, args: *Value, count: u32) bool {
         t.frames  = w.rooms[w.kept].frames;
     }
     or {
-        t.stack  = mem.try_make[Value](vm.a, t.nstack::u64);
-        t.frames = mem.try_make[Frame](vm.a, t.nframes::u64);
+        t.stack  = mem.make[Value](vm.a, t.nstack::u64);
+        t.frames = mem.make[Frame](vm.a, t.nframes::u64);
         if (t.stack == nil || t.frames == nil) {
             retire(vm, nil, t);
             ret 0;

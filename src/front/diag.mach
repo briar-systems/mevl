@@ -4,6 +4,7 @@ use mevl.core.buf;
 use mevl.core.buf.Buf;
 use mevl.core.list;
 use mevl.core.list.List;
+use std.types.bool.bool;
 use std.types.string.str;
 use std.types.view.View;
 
@@ -24,15 +25,17 @@ pub rec Diag {
 
 # the problems found so far, and the file new ones belong to
 # ---
-# a:     allocator the messages and the list are made from
-# file:  the name to show for the file new problems belong to
-# text:  the whole text of that file
-# items: the problems, in the order they were found
+# a:      allocator the messages and the list are made from
+# file:   the name to show for the file new problems belong to
+# text:   the whole text of that file
+# items:  the problems, in the order they were found
+# failed: 1 once the allocator refused room for a problem, which is then lost
 pub rec Diags {
-    a:     *A.Allocator;
-    file:  View;
-    text:  View;
-    items: List[Diag];
+    a:      *A.Allocator;
+    file:   View;
+    text:   View;
+    items:  List[Diag];
+    failed: bool;
 }
 
 # an empty list of problems
@@ -60,5 +63,6 @@ pub fun add(d: *Diags, start: u32, end: u32, va: ...) {
         $or ($type_of(part) == u64)  { buf.uint(?b, part); }
         $or                          { $error("diag.add takes text, views and u64 counts"); }
     }
-    list.push[Diag](?d.items, Diag{file: d.file, text: d.text, start: start, end: end, message: buf.view_of(?b)});
+    val message: View = buf.view_of(?b);
+    if (b.failed || !list.push[Diag](?d.items, Diag{file: d.file, text: d.text, start: start, end: end, message: message})) { d.failed = 1; }
 }

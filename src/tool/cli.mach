@@ -9,6 +9,8 @@ use mevl.core.mem;
 use mevl.core.view;
 use mevl.front.diag;
 use mevl.front.diag.Diags;
+use P: mevl.front.program;
+use mevl.front.program.Program;
 use mevl.front.program.Source;
 use mevl.image.Image;
 use F: mevl.image.format;
@@ -97,6 +99,12 @@ fun complain(va: ...) i64 {
     ret 1;
 }
 
+# say that the process ran out of memory, and give its exit code
+fun starved() i64 {
+    complain("out of memory");
+    ret 70;
+}
+
 # print every command and what it takes on stderr. gives 64, the exit code of a misuse
 fun usage() i64 {
     put(fs.STDERR, view.of("usage: mevl <command> ...\n\n"));
@@ -168,6 +176,7 @@ fun source(asked: *Asked, out: *Source) bool {
         usage();
         ret 0;
     }
+    var got: u8 = P.MISSING;
     if (piped(asked)) {
         var all: Buf = buf.init(asked.a);
         for {
@@ -177,11 +186,18 @@ fun source(asked: *Asked, out: *Source) bool {
             if (got.ok == 0) { brk; }
             buf.add(?all, View{data: ?chunk[0], len: got.ok});
         }
-        @out = Source{file: view.of(STDIN), text: buf.view_of(?all)};
+        val text: View = buf.view_of(?all);
+        if (all.failed) {
+            starved();
+            ret 0;
+        }
+        @out = Source{file: view.of(STDIN), text: text};
         ret 1;
     }
-    if (build.read(asked.a, view.of(asked.file), out)) { ret 1; }
-    complain("cannot read ", asked.file);
+    got = build.read(asked.a, view.of(asked.file), out);
+    if (got == P.FOUND)   { ret 1; }
+    if (got == P.REFUSED) { starved(); }
+    or                    { complain("cannot read ", asked.file); }
     ret 0;
 }
 
@@ -198,13 +214,17 @@ fun image(asked: *Asked, out: *View) bool {
     if (!source(asked, ?from)) { ret 0; }
     if (F.marked(from.text.data, from.text.len)) {
         # an image sits on an 8-byte boundary
-        val words: *u64 = mem.make[u64](asked.a, (from.text.len + 7) / 8);
+        val words: *u64 = mem.make[u64](asked.a, (from.text.len + 7) / 8 + 1);
+        if (words == nil) {
+            starved();
+            ret 0;
+        }
         memory.raw_copy(words::*u8, from.text.data, from.text.len);
         @out = View{data: words::*u8, len: from.text.len};
         ret 1;
     }
     var files: build.Files = build.Files{a: asked.a, shared: asked.shared};
-    if (build.source(?files, from, asked.level, out, ?said)) { ret 1; }
+    if (build.source(?files, from, asked.level, out, ?said) == build.BUILT) { ret 1; }
     put(fs.STDERR, said);
     ret 0;
 }
@@ -243,6 +263,7 @@ fun compile(asked: *Asked) i64 {
         buf.text(?name, COMPILED);
     }
     buf.byte(?name, 0);
+    if (name.failed) { ret starved(); }
     val wrote: err[fs.FsError] = fs.write_bytes(name.items, bytes.data, bytes.len, 0o644);
     if (sel wrote.err) { ret complain("cannot write ", name.items); }
     ret 0;
@@ -257,13 +278,16 @@ fun check(asked: *Asked) i64 {
     var stem:  View;
     var out:   Buf         = buf.init(asked.a);
     build.split(from.file, ?files.root, ?stem);
-    build.check(?files, stem, from, ?diags);
+    val p: *Program = build.check(?files, stem, from, ?diags);
+    if (p == nil || p.failed || diags.failed) { ret starved(); }
     var i: u64 = 0;
     for (i < diags.items.len) {
         report.render(?out, ?diags.items.items[i]);
         i = i + 1;
     }
-    put(fs.STDERR, buf.view_of(?out));
+    val said: View = buf.view_of(?out);
+    if (out.failed) { ret starved(); }
+    put(fs.STDERR, said);
     if (diags.items.len > 0) { ret 1; }
     ret 0;
 }
@@ -273,7 +297,8 @@ fun fmt(asked: *Asked) i64 {
     var from: Source;
     if (piped(asked) && asked.write) { ret complain("a program on stdin has no file to rewrite"); }
     if (!source(asked, ?from))       { ret 1; }
-    val laid: View = format.format(asked.a, from.text);
+    var laid: View;
+    if (!format.format(asked.a, from.text, ?laid)) { ret starved(); }
     if (asked.check) {
         if (view.eq(laid, from.text)) { ret 0; }
         ret complain(from.file, " is not in the one layout");
@@ -295,7 +320,9 @@ fun show(asked: *Asked) i64 {
     if (F.open(bytes.data, bytes.len, ?img) != F.OK) { ret complain(asked.file, " is not a program this mevl can read"); }
     var b: Buf = buf.init(asked.a);
     dump.dump(?b, ?img);
-    put(fs.STDOUT, buf.view_of(?b));
+    val shown: View = buf.view_of(?b);
+    if (b.failed) { ret starved(); }
+    put(fs.STDOUT, shown);
     ret 0;
 }
 
@@ -316,7 +343,7 @@ fun version(asked: *Asked) i64 {
 # argc: how many arguments there are, the name of the program among them
 # argv: the arguments, the name of the program first
 # ret:  the exit code: what the command gives, 64 for a command line that
-#       makes no sense, 70 when the heap could not be made
+#       makes no sense, 70 when the heap could not be made or memory ran out
 pub fun main(argc: i64, argv: **u8) i64 {
     var src: heap.Source;
     var h:   heap.Heap;
@@ -332,6 +359,7 @@ pub fun main(argc: i64, argv: **u8) i64 {
     for (i < $length_of(COMMANDS)) {
         if (str_equals(argv[1], COMMANDS[i].name)) {
             if (!parse(argc, argv, ?asked)) { ret usage(); }
+            if (asked.shared.failed)        { ret starved(); }
             ret COMMANDS[i].run(?asked);
         }
         i = i + 1;

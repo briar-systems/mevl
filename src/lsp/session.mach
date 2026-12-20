@@ -12,6 +12,7 @@ use mevl.front.diag.Diag;
 use mevl.front.diag.Diags;
 use mevl.front.lexer;
 use mevl.front.lexer.Lexed;
+use P: mevl.front.program;
 use mevl.front.program.Module;
 use mevl.front.program.Program;
 use mevl.front.program.Resolver;
@@ -55,6 +56,8 @@ pub rec Server {
     done:    bool;
 }
 
+pub val OUT_OF_MEMORY: str = "the language server ran out of memory";  # why a request is refused when the allocator refused memory to answer it
+
 # one request or notice from the editor
 # ---
 # s:       the server it came to
@@ -83,18 +86,21 @@ pub fun init(s: *Server, a: *A.Allocator, scratch: *A.Allocator) {
 # s:   the server
 # dir: the folder as it was written. it is kept in the one spelling a file's
 #      name has, so what is found in it is the file the editor has open
-pub fun share(s: *Server, dir: View) {
+pub fun share(s: *Server, dir: View) bool {
     var name: Buf = buf.init(s.a);
     docs.whole(?name, dir);
-    list.push[View](?s.shared, buf.view_of(?name));
+    val whole: View = buf.view_of(?name);
+    ret !name.failed && list.push[View](?s.shared, whole);
 }
 
 # add a message to what goes to the editor, under the header that gives its
-# length
+# length. it goes whole or not at all, when the allocator refused room for it
 # ---
 # s:    the server, whose out takes the message
 # body: the message's json
 pub fun send(s: *Server, body: View) {
+    # the header is at most 16 bytes, 20 digits and a blank line
+    if (!list.reserve[u8](s.out, 40 + body.len)) { ret; }
     buf.text(s.out, "Content-Length: ");
     buf.uint(s.out, body.len);
     buf.text(s.out, "\r\n\r\n");
@@ -113,7 +119,8 @@ pub fun notify(s: *Server, method: str, params: View) {
     buf.text(?b, "\",\"params\":");
     buf.add(?b, params);
     buf.byte(?b, '}');
-    send(s, buf.view_of(?b));
+    val message: View = buf.view_of(?b);
+    if (!b.failed) { send(s, message); }
 }
 
 # a string of the message, as its text
@@ -153,12 +160,12 @@ pub fun on_disk(file: View) bool {
 # ctx:  the Server
 # file: the file's name
 # out:  takes the file's name and text when it is open
-# ret:  1 when the file is open, and 0 with out left alone when it is not
-pub fun unsaved(ctx: ptr, file: View, out: *Source) bool {
+# ret:  FOUND when the file is open, and MISSING with out left alone when it is not
+pub fun unsaved(ctx: ptr, file: View, out: *Source) u8 {
     val doc: *Doc = docs.by_file(?(ctx::*Server).docs, file);
-    if (doc == nil) { ret 0; }
+    if (doc == nil) { ret P.MISSING; }
     @out = Source{file: doc.file, text: doc.text};
-    ret 1;
+    ret P.FOUND;
 }
 
 # whether a use path names a file: one of std, or one open in the editor or on
@@ -167,23 +174,26 @@ pub fun unsaved(ctx: ptr, file: View, out: *Source) bool {
 # s:    the server
 # dir:  the folder the path starts from
 # path: the use path, as names joined by dots
-# ret:  1 when there is such a file
-pub fun exists(s: *Server, dir: View, path: View) bool {
+# ret:  FOUND when there is such a file, else MISSING, or REFUSED when the
+#       allocator refused memory to look
+pub fun exists(s: *Server, dir: View, path: View) u8 {
     var out: Source;
-    if (sources.find(path, ?out)) { ret 1; }
+    if (sources.find(path, ?out)) { ret P.FOUND; }
     var i: u64 = 0;
     for (i <= s.shared.len) {
         var under: View = dir;
         if (i < s.shared.len) { under = s.shared.items[i]; }
         var name: Buf = buf.init(s.scratch);
         build.name_of(?name, under, path);
-        if (docs.by_file(?s.docs, buf.view_of(?name)) != nil) { ret 1; }
+        val file: View = buf.view_of(?name);
         buf.byte(?name, 0);
+        if (name.failed)                        { ret P.REFUSED; }
+        if (docs.by_file(?s.docs, file) != nil) { ret P.FOUND; }
         val found: res[bool, Error] = fs.is_file(name.items);
-        if (sel found.ok && found.ok) { ret 1; }
+        if (sel found.ok && found.ok) { ret P.FOUND; }
         i = i + 1;
     }
-    ret 0;
+    ret P.MISSING;
 }
 
 # the folder a file's use paths start from. a program's paths start from the
@@ -194,16 +204,18 @@ pub fun exists(s: *Server, dir: View, path: View) bool {
 # s:    the server
 # file: the file's name
 # text: the file's text
-# ret:  the folder, as a view of the start of file. the file's own folder
-#       when none is found DEEPEST folders up, or by the editor's folder
-pub fun home(s: *Server, file: View, text: View) View {
+# out:  set to the folder, as a view of the start of file. the file's own
+#       folder when none is found DEEPEST folders up, or by the editor's folder
+# ret:  1 when out holds it, 0 when the allocator refused memory to look
+pub fun home(s: *Server, file: View, text: View, out: *View) bool {
     var first: View;
     var stem:  View;
     build.split(file, ?first, ?stem);
     var scratch: Diags = diag.init(s.scratch);
-    val x:       Lexed = lexer.lex(s.scratch, text, ?scratch);
-    var dir:     View  = first;
-    var level:   u32   = 0;
+    var x:       Lexed;
+    if (!lexer.lex(s.scratch, text, ?scratch, ?x)) { ret 0; }
+    var dir:   View = first;
+    var level: u32  = 0;
     for (level < DEEPEST) {
         var all: bool = 1;
         var i:   u64  = 0;
@@ -212,11 +224,16 @@ pub fun home(s: *Server, file: View, text: View) View {
             if (t.kind == T.USE && (i == 0 || t[-1].kind == T.NEWLINE) && t[1].kind == T.NAME) {
                 var last: u64 = i + 1;
                 for (last + 2 < x.tokens.len && t[last - i + 1].kind == T.DOT && t[last - i + 2].kind == T.NAME) { last = last + 2; }
-                if (!exists(s, dir, view.cut(text, t[1].start, x.tokens.items[last].end))) { all = 0; }
+                val there: u8 = exists(s, dir, view.cut(text, t[1].start, x.tokens.items[last].end));
+                if (there == P.REFUSED) { ret 0; }
+                if (there == P.MISSING) { all = 0; }
             }
             i = i + 1;
         }
-        if (all)                  { ret dir; }
+        if (all) {
+            @out = dir;
+            ret 1;
+        }
         if (view.eq(dir, s.root)) { brk; }
         var cut: u64 = dir.len;
         for (cut > 0 && dir.data[cut - 1] != '/') { cut = cut - 1; }
@@ -224,7 +241,8 @@ pub fun home(s: *Server, file: View, text: View) View {
         dir   = View{data: dir.data, len: cut - 1};
         level = level + 1;
     }
-    ret first;
+    @out = first;
+    ret 1;
 }
 
 # check the program a file is the first of. a file it uses is read as the
@@ -234,15 +252,21 @@ pub fun home(s: *Server, file: View, text: View) View {
 # file: the file's name
 # text: the file's text
 # out:  takes the program, the file in it and the problems, all held in scratch
-pub fun analyze(s: *Server, file: View, text: View, out: *Analysis) {
+# ret:  1 when out holds them, 0 when the allocator refused memory for them
+pub fun analyze(s: *Server, file: View, text: View, out: *Analysis) bool {
     val files: *build.Files = mem.make[build.Files](s.scratch, 1);
-    var dir:   View;
-    var stem:  View;
+    if (files == nil) { ret 0; }
+    var dir:  View;
+    var stem: View;
+    var root: View;
     build.split(file, ?dir, ?stem);
-    @files    = build.Files{a: s.scratch, root: home(s, file, text), open: Resolver{ctx: s::ptr, find: unsaved}, shared: s.shared};
+    if (!home(s, file, text, ?root)) { ret 0; }
+    @files    = build.Files{a: s.scratch, root: root, open: Resolver{ctx: s::ptr, find: unsaved}, shared: s.shared};
     out.diags = diag.init(s.scratch);
     out.p     = build.check(files, stem, Source{file: file, text: text}, ?out.diags);
-    out.m     = out.p.modules.items[out.p.modules.len - 1];
+    if (out.p == nil || out.p.failed || out.diags.failed) { ret 0; }
+    out.m = out.p.modules.items[out.p.modules.len - 1];
+    ret 1;
 }
 
 # write a place in a file as its uri and the range of the place
@@ -267,7 +291,7 @@ pub fun location(b: *Buf, file: View, text: View, start: u32, end: u32) {
 # doc: the open file, which is checked anew
 pub fun publish(s: *Server, doc: *Doc) {
     var an: Analysis;
-    analyze(s, doc.file, doc.text, ?an);
+    if (!analyze(s, doc.file, doc.text, ?an)) { ret; }
     var b: Buf = buf.init(s.scratch);
     buf.text(?b, "{\"uri\":");
     json.quote(?b, doc.uri);
@@ -288,7 +312,8 @@ pub fun publish(s: *Server, doc: *Doc) {
         i = i + 1;
     }
     buf.text(?b, "]}");
-    notify(s, "textDocument/publishDiagnostics", buf.view_of(?b));
+    val params: View = buf.view_of(?b);
+    if (!b.failed) { notify(s, "textDocument/publishDiagnostics", params); }
 }
 
 # tell the editor the problems of every open file anew. a change to one file

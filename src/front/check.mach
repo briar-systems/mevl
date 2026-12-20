@@ -60,12 +60,13 @@ rec Checker {
 
 # check every file of a program, in the order they run
 # ---
-# p: the program, whose trees are written onto and whose diags take the problems
+# p: the program, whose trees are written onto and whose diags take the
+#    problems. failed when the allocator refused memory on the way
 pub fun check(p: *Program) {
     var c: Checker = Checker{p: p, diags: p.diags};
     c.locals = list.init[Local](p.a);
     var i: u64 = 0;
-    for (i < p.modules.len) {
+    for (i < p.modules.len && !p.failed) {
         c.m          = p.modules.items[i];
         p.diags.file = c.m.file;
         p.diags.text = c.m.text;
@@ -78,6 +79,17 @@ pub fun check(p: *Program) {
 
 fun error(c: *Checker, n: *Node, va: ...) {
     diag.add(c.diags, n.start, n.end, va...);
+}
+
+# fail the program when a push was refused
+fun kept(c: *Checker, pushed: bool) {
+    if (!pushed) { c.p.failed = 1; }
+}
+
+# whether a node was made, failing the program when the allocator refused it
+fun made(c: *Checker, n: *Node) bool {
+    if (n == nil) { c.p.failed = 1; }
+    ret n != nil;
 }
 
 # the first pass over a file: name every top-level declaration and give it its slot
@@ -94,15 +106,17 @@ fun declare_all(c: *Checker) {
         }
         or (n.kind == N.DEF) {
             if (N.has(n, N.STRICT)) {
-                n.type      = P.type(c.p, N.T_STRICT);
-                n.type.def  = n;
-                n.type.name = n.name;
+                n.type = P.type(c.p, N.T_STRICT);
+                if (n.type != c.p.t_error) {
+                    n.type.def  = n;
+                    n.type.name = n.name;
+                }
             }
             name(c, n, n.name);
         }
         or (n.kind == N.FUN) {
             n.slot = c.p.funs.len::u32;
-            list.push[*Node](?c.p.funs, n);
+            kept(c, list.push[*Node](?c.p.funs, n));
             if (!N.has(n, N.METHOD)) { name(c, n, n.name); }
         }
         or (n.kind == N.VAR) {
@@ -117,8 +131,13 @@ fun declare_all(c: *Checker) {
     c.m.tree.slot  = c.p.funs.len::u32;
     c.m.tree.owner = c.m.index;
     c.m.tree.name  = c.m.path;
-    list.push[*Node](?c.p.funs, c.m.tree);
-    if (c.m.index == 0) { c.p.t_err = find_in(c.m, view.of("err")).type; }
+    kept(c, list.push[*Node](?c.p.funs, c.m.tree));
+    if (c.m.index == 0) {
+        # the prelude declares err, so it is missing only when its name was refused
+        val e: *Node = find_in(c.m, view.of("err"));
+        c.p.t_err = c.p.t_error;
+        if (e != nil) { c.p.t_err = e.type; }
+    }
 }
 
 # add a top-level name to the file
@@ -127,7 +146,7 @@ fun name(c: *Checker, n: *Node, text: View) {
         error(c, n, "'", text, "' already names something else here");
         ret;
     }
-    list.push[*Node](?c.m.names, n);
+    kept(c, list.push[*Node](?c.m.names, n));
 }
 
 # the name a top-level declaration goes by, which for a USE is its alias
@@ -245,6 +264,7 @@ fun sign(c: *Checker, n: *Node) {
     if (N.has(n, N.METHOD)) {
         val owner: *Node = find_in(c.m, n.name2);
         val this:  *Node = N.node(c.p.a, N.PARAM, n.start, n.end, n.line);
+        if (!made(c, this)) { ret; }
         this.name = view.of("this");
         this.type = c.p.t_error;
         this.next = n.list;
@@ -373,6 +393,7 @@ fun zero(c: *Checker, at: *Node, t: *Type) *Node {
     or (t.kind == N.T_ARRAY) { kind = N.ARRAY; }
     or (t.kind == N.T_REC)   { kind = N.RECORD; }
     val n: *Node = N.node(c.p.a, kind, at.end, at.end, at.line);
+    if (!made(c, n)) { ret nil; }
     n.type = t;
     ret n;
 }
@@ -478,7 +499,7 @@ fun declare(c: *Checker, n: *Node) {
         ret;
     }
     if (is_constant(n.name)) { n.flags = n.flags | N.CONSTANT; }
-    list.push[Local](?c.locals, Local{decl: n, fn: c.fn});
+    kept(c, list.push[Local](?c.locals, Local{decl: n, fn: c.fn}));
 }
 
 # what a name means where it is used, or nil
@@ -518,7 +539,8 @@ fun capture(c: *Checker, f: *Node, decl: *Node) {
         last = k;
         k    = k.peer;
     }
-    k      = N.node(c.p.a, N.NAME, decl.start, decl.end, decl.line);
+    k = N.node(c.p.a, N.NAME, decl.start, decl.end, decl.line);
+    if (!made(c, k)) { ret; }
     k.name = decl.name;
     k.decl = decl;
     if (last == nil) { f.c = k; }
@@ -702,6 +724,7 @@ fun coerce(c: *Checker, at: **Node, want: *Type) {
     }
     or (how == CHECK) {
         val k: *Node = N.node(c.p.a, N.CHECK, n.start, n.end, n.line);
+        if (!made(c, k)) { ret; }
         k.a    = n;
         k.type = want;
         k.next = n.next;
@@ -789,7 +812,7 @@ fun expr(c: *Checker, n: *Node, want: *Type) *Type {
     or (k == N.FUN) {
         n.owner = c.m.index;
         n.slot  = c.p.funs.len::u32;
-        list.push[*Node](?c.p.funs, n);
+        kept(c, list.push[*Node](?c.p.funs, n));
         sign(c, n);
         function(c, n);
     }
@@ -978,6 +1001,7 @@ fun coerce_done(c: *Checker, at: **Node, want: *Type) {
     if (how == NO) { error(c, n, "a ", P.shown(c.p, want), " belongs here, and this is a ", P.shown(c.p, n.type)); }
     or (how == CHECK) {
         val k: *Node = N.node(c.p.a, N.CHECK, n.start, n.end, n.line);
+        if (!made(c, k)) { ret; }
         k.a    = n;
         k.type = want;
         k.next = n.next;

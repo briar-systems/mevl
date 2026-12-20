@@ -55,7 +55,8 @@ fun length(header: View) u64 {
 # shared: folders a use path is looked up in before a file's own, as they
 #         were written
 # ret:    the exit code: 0 after a shutdown and then an exit, 1 when the editor
-#         left any other way, 70 when the arena could not be made
+#         left any other way, 70 when the arena could not be made or memory
+#         ran out
 pub fun serve(a: *A.Allocator, shared: List[View]) i64 {
     var ar:      arena.Arena;
     var scratch: A.Allocator;
@@ -67,7 +68,7 @@ pub fun serve(a: *A.Allocator, shared: List[View]) i64 {
     server.init(?s, a, ?scratch);
     var i: u64 = 0;
     for (i < shared.len) {
-        server.share(?s, shared.items[i]);
+        if (!server.share(?s, shared.items[i])) { ret 70; }
         i = i + 1;
     }
     for (!s.done) {
@@ -81,6 +82,7 @@ pub fun serve(a: *A.Allocator, shared: List[View]) i64 {
             if (sel got.err) { brk; }
             if (got.ok == 0) { brk; }
             buf.add(?inbox, View{data: ?chunk[0], len: got.ok});
+            if (inbox.failed) { ret 70; }
             cnt;
         }
         var out: Buf = buf.init(?scratch);

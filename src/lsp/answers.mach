@@ -66,7 +66,11 @@ val ITEM_STRUCT: u64 = 22;
 pub fun formatting(c: *Call) {
     val doc: *Doc = docs.find(?c.s.docs, session.text(c, "textDocument.uri"));
     if (doc == nil) { ret; }
-    val laid: View = format.format(c.s.scratch, doc.text);
+    var laid: View;
+    if (!format.format(c.s.scratch, doc.text, ?laid)) {
+        c.refused = session.OUT_OF_MEMORY;
+        ret;
+    }
     buf.byte(c.result, '[');
     if (!view.eq(laid, doc.text)) {
         buf.text(c.result, "{\"range\":");
@@ -95,13 +99,15 @@ rec Spot {
     home:   *Module;
 }
 
-# fill a Spot from a request. gives 0 when the file it names is not open
+# fill a Spot from a request. gives 0 when the file it names is not open, or
+# when the allocator refused memory and the request is refused for it
 fun spot(c: *Call, at: *Spot) bool {
     at.doc = docs.find(?c.s.docs, session.text(c, "textDocument.uri"));
     if (at.doc == nil) { ret 0; }
-    session.analyze(c.s, at.doc.file, at.doc.text, ?at.an);
     at.all = list.init[Mention](c.s.scratch);
+    if (!session.analyze(c.s, at.doc.file, at.doc.text, ?at.an)) { ret starved(c); }
     query.mentions(at.an.m, ?at.all);
+    if (at.all.failed) { ret starved(c); }
     at.offset = docs.offset(at.doc.text, json.whole(json.get(c.params, "position.line")), json.whole(json.get(c.params, "position.character")));
     at.hit    = query.at(at.an.m, ?at.all, at.offset);
     at.home   = nil;
@@ -225,14 +231,22 @@ rec Place {
     end:   u32;
 }
 
+# refuse a request for want of memory. gives 0
+fun starved(c: *Call) bool {
+    c.refused = session.OUT_OF_MEMORY;
+    ret 0;
+}
+
 # add each place a program writes a name that means the declaration written
-# at one place, unless it is there already
-fun gather(s: *Server, p: *Program, file: View, start: u32, out: *List[Place]) {
+# at one place, unless it is there already. gives 0 when the allocator refused
+# memory, and out may then be missing some
+fun gather(s: *Server, p: *Program, file: View, start: u32, out: *List[Place]) bool {
     var i: u64 = 0;
     for (i < p.modules.len) {
         val m:   *Module       = p.modules.items[i];
         var all: List[Mention] = list.init[Mention](s.scratch);
         if (session.on_disk(m.file)) { query.mentions(m, ?all); }
+        if (all.failed)              { ret 0; }
         var k: u64 = 0;
         for (k < all.len) {
             val name: View    = all.items[k].name;
@@ -246,12 +260,13 @@ fun gather(s: *Server, p: *Program, file: View, start: u32, out: *List[Place]) {
             }
             if (is) {
                 val from: u32 = query.start(m.text, name);
-                list.push[Place](out, Place{file: m.file, text: m.text, start: from, end: from + name.len::u32});
+                if (!list.push[Place](out, Place{file: m.file, text: m.text, start: from, end: from + name.len::u32})) { ret 0; }
             }
             k = k + 1;
         }
         i = i + 1;
     }
+    ret 1;
 }
 
 # whether other files can name a declaration
@@ -260,25 +275,31 @@ fun shared(d: *Node) bool {
 }
 
 # every place the name at a spot is written: in its own program, and when
-# other files can name it, in the program of each file under the editor's folder
-fun everywhere(c: *Call, at: *Spot, out: *List[Place]) {
+# other files can name it, in the program of each file under the editor's
+# folder. gives 0, and refuses the request, when the allocator refused memory
+fun everywhere(c: *Call, at: *Spot, out: *List[Place]) bool {
     val s:     *Server = c.s;
     val start: u32     = query.start(at.home.text, query.name_of(at.hit.decl));
     val file:  View    = at.home.file;
-    gather(s, at.an.p, file, start, out);
-    if (!shared(at.hit.decl) || s.root.len == 0) { ret; }
+    if (!gather(s, at.an.p, file, start, out))   { ret starved(c); }
+    if (!shared(at.hit.decl) || s.root.len == 0) { ret 1; }
     var all: List[View] = list.init[View](s.scratch);
-    build.under(s.scratch, s.root, 0, ?all);
+    if (!build.under(s.scratch, s.root, 0, ?all)) { ret starved(c); }
     var i: u64 = 0;
     for (i < all.len) {
         var from: Source;
-        if (!view.eq(all.items[i], at.doc.file) && (session.unsaved(s::ptr, all.items[i], ?from) || build.read(s.scratch, all.items[i], ?from))) {
-            var an: Analysis;
-            session.analyze(s, from.file, from.text, ?an);
-            gather(s, an.p, file, start, out);
+        if (!view.eq(all.items[i], at.doc.file)) {
+            var got: u8 = session.unsaved(s::ptr, all.items[i], ?from);
+            if (got == P.MISSING) { got = build.read(s.scratch, all.items[i], ?from); }
+            if (got == P.REFUSED) { ret starved(c); }
+            if (got == P.FOUND) {
+                var an: Analysis;
+                if (!session.analyze(s, from.file, from.text, ?an) || !gather(s, an.p, file, start, out)) { ret starved(c); }
+            }
         }
         i = i + 1;
     }
+    ret 1;
 }
 
 # every place the name at a place is written, for textDocument/references.
@@ -289,7 +310,7 @@ pub fun references(c: *Call) {
     var at: Spot;
     if (!spot(c, ?at) || at.home == nil) { ret; }
     var places: List[Place] = list.init[Place](c.s.scratch);
-    everywhere(c, ?at, ?places);
+    if (!everywhere(c, ?at, ?places)) { ret; }
     buf.byte(c.result, '[');
     var i: u64 = 0;
     for (i < places.len) {
@@ -356,7 +377,7 @@ pub fun rename(c: *Call) {
         ret;
     }
     var places: List[Place] = list.init[Place](c.s.scratch);
-    everywhere(c, ?at, ?places);
+    if (!everywhere(c, ?at, ?places)) { ret; }
     buf.text(c.result, "{\"changes\":{");
     var files: u64 = 0;
     i = 0;
@@ -422,7 +443,10 @@ pub fun symbols(c: *Call) {
     val doc: *Doc = docs.find(?c.s.docs, session.text(c, "textDocument.uri"));
     if (doc == nil) { ret; }
     var an: Analysis;
-    session.analyze(c.s, doc.file, doc.text, ?an);
+    if (!session.analyze(c.s, doc.file, doc.text, ?an)) {
+        c.refused = session.OUT_OF_MEMORY;
+        ret;
+    }
     buf.byte(c.result, '[');
     var count: u64   = 0;
     var d:     *Node = an.m.tree.list;
@@ -553,6 +577,10 @@ pub fun completion(c: *Call) {
     or {
         var seen: List[*Node] = list.init[*Node](c.s.scratch);
         query.visible(at.an.p, at.an.m, at.offset, ?seen);
+        if (seen.failed) {
+            c.refused = session.OUT_OF_MEMORY;
+            ret;
+        }
         var i: u64 = 0;
         for (i < seen.len) {
             if (!N.has(seen.items[i], N.METHOD)) { offer_decl(c, seen.items[i]); }
