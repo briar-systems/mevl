@@ -895,8 +895,8 @@ fun narrow(c: *Checker, cond: *Node, within: *Node) {
     if (cond.kind != N.IS || cond.a.kind != N.NAME) { ret; }
     val d: *Node = cond.a.decl;
     if (d == nil || (d.kind != N.VAR && d.kind != N.PARAM && d.kind != N.LOOPVAR)) { ret; }
-    if (fits(cond.a.type, cond.b.type) != CHECK)                                    { ret; }
-    if (within != nil && assigns(within.list, d.name))                              { ret; }
+    if (fits(cond.a.type, cond.b.type) != CHECK)                                   { ret; }
+    if (within != nil && assigns(within.list, d.name))                             { ret; }
     kept(c, list.push[Narrow](?c.narrow, Narrow{decl: d, type: cond.b.type}));
 }
 
@@ -904,7 +904,7 @@ fun narrow(c: *Checker, cond: *Node, within: *Node) {
 fun assigns(n: *Node, text: View) bool {
     var x: *Node = n;
     for (x != nil) {
-        if (x.kind == N.ASSIGN && x.a.kind == N.NAME && view.eq(x.a.name, text)) { ret 1; }
+        if (x.kind == N.ASSIGN && x.a.kind == N.NAME && view.eq(x.a.name, text))                     { ret 1; }
         if (assigns(x.a, text) || assigns(x.b, text) || assigns(x.c, text) || assigns(x.list, text)) { ret 1; }
         x = x.next;
     }
@@ -1024,7 +1024,7 @@ fun binary(c: *Checker, n: *Node, want: *Type) {
         if (op == T.AND) { narrow(c, n.a, nil); }
         val b: *Type = value(c, n.b, want);
         c.narrow.len = base;
-        n.type = c.p.t_any;
+        n.type       = c.p.t_any;
         if (a == b || b.kind == N.T_NIL) { n.type = a; }
         or (a.kind == N.T_NIL)           { n.type = b; }
         ret;

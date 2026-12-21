@@ -363,7 +363,7 @@ fun expr(e: *Emitter, n: *Node) u32 {
 fun direct(n: *Node) bool {
     val k: u8 = n.kind;
     if (k == N.BINARY) { ret n.op != T.AND && n.op != T.OR; }
-    if (k == N.NAME) { ret !rechecked(n); }
+    if (k == N.NAME)   { ret !rechecked(n); }
     ret k == N.NUM || k == N.STR || k == N.BOOL || k == N.NIL || k == N.THIS || k == N.UNARY || k == N.MEMBER || k == N.INDEX || k == N.CALL || k == N.IS;
 }
 
@@ -399,14 +399,14 @@ fun expr_to(e: *Emitter, n: *Node, to: u32) {
         }
         or { ins_bx(e, n, C.LOADK, to, number(e, n.num)); }
     }
-    or (k == N.STR)                 { ins_bx(e, n, C.LOADS, to, text(e, n.name)); }
-    or (k == N.BOOL)                { ins(e, C.LOADBOOL, to, n.num::u32, 0); }
-    or (k == N.NIL)                 { ins(e, C.LOADNIL, to, 0, 0); }
+    or (k == N.STR)  { ins_bx(e, n, C.LOADS, to, text(e, n.name)); }
+    or (k == N.BOOL) { ins(e, C.LOADBOOL, to, n.num::u32, 0); }
+    or (k == N.NIL)  { ins(e, C.LOADNIL, to, 0, 0); }
     or (k == N.NAME || k == N.THIS) {
         name(e, n, n.decl, to);
         if (k == N.NAME && rechecked(n)) { ins_bx(e, n, C.CHECK, to, n.type.id); }
     }
-    or (k == N.MEMBER)              { member(e, n, to); }
+    or (k == N.MEMBER) { member(e, n, to); }
     or (k == N.INDEX) {
         val o:  u32 = expr(e, n.a);
         val i:  u32 = expr(e, n.b);
