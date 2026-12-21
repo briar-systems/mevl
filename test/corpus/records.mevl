@@ -101,7 +101,6 @@ console.print(a is rec)    #> false
 var loose: any = a
 console.print(loose is point)      #> true
 console.print((loose as point).x)  #> 4
-console.print(loose as line)       #> nil
 console.print(loose.x)             #> 4
 console.print(loose.length2())     #> 52
 loose.x = 1

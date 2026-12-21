@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `if v is T do` treats `v` as a `T` inside its branch, and `v is T and ...` does on the right of the `and`, so the test needs no `as` after it. A local of the function is read with no further check. A global, or a variable an inner function can change, is checked again where it is read. A variable the branch assigns to is not narrowed (#87).
+
+### Changed
+
+- `v as T` claims that `v` is a `T` and fails when it is not, as moving an `any` into a typed place does. Before, it gave `nil`. A test that may fail is written with `is`. `as` between types no value can share, such as `5 as str`, is refused before the program runs (#87).
+- An image is version 5. An image built by an earlier mevl is refused, and must be built again (#87).
+
 ## [0.8.0] - 2026-12-20
 
 ### Added

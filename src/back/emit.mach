@@ -363,7 +363,14 @@ fun expr(e: *Emitter, n: *Node) u32 {
 fun direct(n: *Node) bool {
     val k: u8 = n.kind;
     if (k == N.BINARY) { ret n.op != T.AND && n.op != T.OR; }
-    ret k == N.NUM || k == N.STR || k == N.BOOL || k == N.NIL || k == N.NAME || k == N.THIS || k == N.UNARY || k == N.MEMBER || k == N.INDEX || k == N.CALL || k == N.IS || k == N.AS;
+    if (k == N.NAME) { ret !rechecked(n); }
+    ret k == N.NUM || k == N.STR || k == N.BOOL || k == N.NIL || k == N.THIS || k == N.UNARY || k == N.MEMBER || k == N.INDEX || k == N.CALL || k == N.IS;
+}
+
+# whether reading a name an is test narrowed checks it again: anything but a
+# local of this function no inner function reaches may have changed it since
+fun rechecked(n: *Node) bool {
+    ret n.decl.kind != N.FUN && n.type != n.decl.type && home(n) == NONE;
 }
 
 # copy a register into another, unless they are the same one
@@ -395,7 +402,10 @@ fun expr_to(e: *Emitter, n: *Node, to: u32) {
     or (k == N.STR)                 { ins_bx(e, n, C.LOADS, to, text(e, n.name)); }
     or (k == N.BOOL)                { ins(e, C.LOADBOOL, to, n.num::u32, 0); }
     or (k == N.NIL)                 { ins(e, C.LOADNIL, to, 0, 0); }
-    or (k == N.NAME || k == N.THIS) { name(e, n, n.decl, to); }
+    or (k == N.NAME || k == N.THIS) {
+        name(e, n, n.decl, to);
+        if (k == N.NAME && rechecked(n)) { ins_bx(e, n, C.CHECK, to, n.type.id); }
+    }
     or (k == N.MEMBER)              { member(e, n, to); }
     or (k == N.INDEX) {
         val o:  u32 = expr(e, n.a);
@@ -430,12 +440,8 @@ fun expr_to(e: *Emitter, n: *Node, to: u32) {
         val hi: u32 = expr(e, n.b);
         ins(e, C.RANGE, to, lo, hi);
     }
-    or (k == N.IS || k == N.AS) {
-        val o:  u32 = expr(e, n.a);
-        var op: u8  = C.IS;
-        if (k == N.AS) { op = C.AS; }
-        ins_arg(e, op, to, o, n.b.type.id);
-    }
+    or (k == N.IS) { ins_arg(e, C.IS, to, expr(e, n.a), n.b.type.id); }
+    or (k == N.AS) { expr_to(e, n.a, to); }
     or (k == N.CHECK) {
         expr_to(e, n.a, to);
         ins_bx(e, n, C.CHECK, to, n.type.id);

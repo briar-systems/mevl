@@ -65,7 +65,8 @@ var dup: num = 1
 var dup: num = 2
 fun area() do
 end
-var HELD: []num = []
+var never: str   = 5 as str
+var HELD:  []num = []
 def crate as {
     size:  num   = total + 1
     label: str   = "{total}!"
@@ -116,10 +117,11 @@ if total do
     #! :63:6: fail takes a message or an err, not a num
     #! :65:5: 'dup' already names something else here
     #! :66:5: 'area' already names something else here
-    #! :70:20: a field's default is written out: a number, a text, true, false, a num, str or bool name in capitals, or an array or record of those
+    #! :68:20: a num is never a str
     #! :71:20: a field's default is written out: a number, a text, true, false, a num, str or bool name in capitals, or an array or record of those
     #! :72:20: a field's default is written out: a number, a text, true, false, a num, str or bool name in capitals, or an array or record of those
-    #! :74:20: a value belongs here
-    #! :75:17: this text is never closed
-    #! :76:19: this line should have ended here
-    #! :78:5: or carries on an if after its end, or joins two values on one line
+    #! :73:20: a field's default is written out: a number, a text, true, false, a num, str or bool name in capitals, or an array or record of those
+    #! :75:20: a value belongs here
+    #! :76:17: this text is never closed
+    #! :77:19: this line should have ended here
+    #! :79:5: or carries on an if after its end, or joins two values on one line

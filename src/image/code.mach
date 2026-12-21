@@ -82,39 +82,38 @@ pub val LES:      u8 = 70;   # R[a] = R[b] <= R[c], on texts
 pub val LTX:      u8 = 71;   # R[a] = R[b] < R[c], on two anys
 pub val LEX:      u8 = 72;   # R[a] = R[b] <= R[c], on two anys
 pub val IS:       u8 = 73;   # R[a] = whether R[b] is of the type in the next word, an ARG
-pub val AS:       u8 = 74;   # R[a] = R[b] when it is of the type in the next word, an ARG, else nil
-pub val NEWREC:   u8 = 75;   # R[a] = a new plain record
-pub val GETK:     u8 = 76;   # R[a] = R[b][text c of the image], on a plain record
-pub val SETK:     u8 = 77;   # R[a][text b of the image] = R[c], on a plain record
-pub val GETV:     u8 = 78;   # R[a] = R[b][R[c]], on a plain record
-pub val SETV:     u8 = 79;   # R[a][R[b]] = R[c], on a plain record
-pub val NEWS:     u8 = 80;   # R[a] = a new strict record of type bx, each field at its default
-pub val GETX:     u8 = 81;   # R[a] = R[b] at the key R[c], worked out from what R[b] is
-pub val SETX:     u8 = 82;   # R[a] at the key R[b] = R[c], worked out from what R[a] is
-pub val NEWARR:   u8 = 83;   # R[a] = a new empty array of item type bx
-pub val SETIC:    u8 = 84;   # SETI through an []any, where the array's own item type is checked
-pub val PUSHC:    u8 = 85;   # PUSH through an []any, where the array's own item type is checked
-pub val GETS:     u8 = 86;   # R[a] = the one-byte text at position R[c] of text R[b]
-pub val SLICE:    u8 = 87;   # R[a] = a copy of R[b] from position R[c] to R[c + 1]. a nil end is left open
-pub val RANGE:    u8 = 88;   # R[a] = the array of numbers from R[b] to R[c]
-pub val ITER:     u8 = 89;   # step a walk over R[a] with its place kept in R[a + 1]: R[a + 2] = the next key and R[a + 3] its value, or go sbx on when there are no more
-pub val CALLX:    u8 = 90;   # CALL on an any: the value and what it is given are checked first
-pub val CALLN:    u8 = 91;   # R[a] = native function bx called the same way
-pub val INVOKE:   u8 = 92;   # R[a] = the member of R[a + 1] named by the text in the next word, an ARG, called with R[a + 2] up to R[a + 1 + b]
-pub val RUN:      u8 = 93;   # R[a] = a task running the function in R[a] with R[a + 1] up to R[a + b]
-pub val RUNX:     u8 = 94;   # RUN on an any: the value and what it is given are checked first
-pub val WAIT:     u8 = 95;   # R[a] = what task R[b] gave back, once it has ended
-pub val STOP:     u8 = 96;   # ask task R[a] to stop
-pub val NEWCHAN:  u8 = 97;   # R[a] = a new channel of item type bx
-pub val SEND:     u8 = 98;   # put R[b] into channel R[a]
-pub val SENDC:    u8 = 99;   # SEND through an @any, where the channel's own item type is checked
-pub val TAKE:     u8 = 100;  # R[a] = the oldest item of channel R[b], waiting for one. nil once it is done and empty
-pub val DONE:     u8 = 101;  # no more will be sent on channel R[a]
-pub val FAIL:     u8 = 102;  # fail with R[a], a message or an err
-pub val LOCK:     u8 = 103;  # take the lock of R[a], or the program's one lock when b is 1
-pub val FORM:     u8 = 104;  # R[a] = R[b] as text laid out by the F.Spec in links at the next word, an ARG
+pub val NEWREC:   u8 = 74;   # R[a] = a new plain record
+pub val GETK:     u8 = 75;   # R[a] = R[b][text c of the image], on a plain record
+pub val SETK:     u8 = 76;   # R[a][text b of the image] = R[c], on a plain record
+pub val GETV:     u8 = 77;   # R[a] = R[b][R[c]], on a plain record
+pub val SETV:     u8 = 78;   # R[a][R[b]] = R[c], on a plain record
+pub val NEWS:     u8 = 79;   # R[a] = a new strict record of type bx, each field at its default
+pub val GETX:     u8 = 80;   # R[a] = R[b] at the key R[c], worked out from what R[b] is
+pub val SETX:     u8 = 81;   # R[a] at the key R[b] = R[c], worked out from what R[a] is
+pub val NEWARR:   u8 = 82;   # R[a] = a new empty array of item type bx
+pub val SETIC:    u8 = 83;   # SETI through an []any, where the array's own item type is checked
+pub val PUSHC:    u8 = 84;   # PUSH through an []any, where the array's own item type is checked
+pub val GETS:     u8 = 85;   # R[a] = the one-byte text at position R[c] of text R[b]
+pub val SLICE:    u8 = 86;   # R[a] = a copy of R[b] from position R[c] to R[c + 1]. a nil end is left open
+pub val RANGE:    u8 = 87;   # R[a] = the array of numbers from R[b] to R[c]
+pub val ITER:     u8 = 88;   # step a walk over R[a] with its place kept in R[a + 1]: R[a + 2] = the next key and R[a + 3] its value, or go sbx on when there are no more
+pub val CALLX:    u8 = 89;   # CALL on an any: the value and what it is given are checked first
+pub val CALLN:    u8 = 90;   # R[a] = native function bx called the same way
+pub val INVOKE:   u8 = 91;   # R[a] = the member of R[a + 1] named by the text in the next word, an ARG, called with R[a + 2] up to R[a + 1 + b]
+pub val RUN:      u8 = 92;   # R[a] = a task running the function in R[a] with R[a + 1] up to R[a + b]
+pub val RUNX:     u8 = 93;   # RUN on an any: the value and what it is given are checked first
+pub val WAIT:     u8 = 94;   # R[a] = what task R[b] gave back, once it has ended
+pub val STOP:     u8 = 95;   # ask task R[a] to stop
+pub val NEWCHAN:  u8 = 96;   # R[a] = a new channel of item type bx
+pub val SEND:     u8 = 97;   # put R[b] into channel R[a]
+pub val SENDC:    u8 = 98;   # SEND through an @any, where the channel's own item type is checked
+pub val TAKE:     u8 = 99;   # R[a] = the oldest item of channel R[b], waiting for one. nil once it is done and empty
+pub val DONE:     u8 = 100;  # no more will be sent on channel R[a]
+pub val FAIL:     u8 = 101;  # fail with R[a], a message or an err
+pub val LOCK:     u8 = 102;  # take the lock of R[a], or the program's one lock when b is 1
+pub val FORM:     u8 = 103;  # R[a] = R[b] as text laid out by the F.Spec in links at the next word, an ARG
 
-pub val COUNT: u64 = 105;  # how many instructions there are
+pub val COUNT: u64 = 104;  # how many instructions there are
 
 # how an instruction's operands are read
 pub val ABC:  u8 = 0;
@@ -137,7 +136,7 @@ pub rec Info {
 }
 
 # one row for each instruction, in the order of the numbers
-pub val INFO: [105]Info = [105]Info{
+pub val INFO: [104]Info = [104]Info{
     Info{name: "nop", form: ABC, jump: 0, skip: 0},
     Info{name: "move", form: ABC, jump: 0, skip: 0},
     Info{name: "loadk", form: ABX, jump: 0, skip: 0},
@@ -212,7 +211,6 @@ pub val INFO: [105]Info = [105]Info{
     Info{name: "ltx", form: ABC, jump: 0, skip: 0},
     Info{name: "lex", form: ABC, jump: 0, skip: 0},
     Info{name: "is", form: ABC, jump: 0, skip: 0},
-    Info{name: "as", form: ABC, jump: 0, skip: 0},
     Info{name: "newrec", form: ABC, jump: 0, skip: 0},
     Info{name: "getk", form: ABC, jump: 0, skip: 0},
     Info{name: "setk", form: ABC, jump: 0, skip: 0},

@@ -41,6 +41,15 @@ rec Local {
     fn:   *Fn;
 }
 
+# a name an is test proved: inside the branch the test guards, it reads as type
+# ---
+# decl: the name's declaration
+# type: the type it reads as there
+rec Narrow {
+    decl: *Node;
+    type: *Type;
+}
+
 # the state of a check, which goes one file at a time
 # ---
 # p:      the program being checked
@@ -49,6 +58,7 @@ rec Local {
 # locals: the names in scope, innermost last, those of enclosing functions included
 # fn:     the function being checked
 # block:  where the innermost block's own locals start
+# narrow: the names the is tests around the expression being checked proved
 rec Checker {
     p:      *Program;
     m:      *Module;
@@ -56,6 +66,7 @@ rec Checker {
     locals: List[Local];
     fn:     *Fn;
     block:  u64;
+    narrow: List[Narrow];
 }
 
 # check every file of a program, in the order they run
@@ -65,6 +76,7 @@ rec Checker {
 pub fun check(p: *Program) {
     var c: Checker = Checker{p: p, diags: p.diags};
     c.locals = list.init[Local](p.a);
+    c.narrow = list.init[Narrow](p.a);
     var i: u64 = 0;
     for (i < p.modules.len && !p.failed) {
         c.m          = p.modules.items[i];
@@ -574,7 +586,10 @@ fun statement(c: *Checker, n: *Node) {
     or (k == N.EXPR)   { expr(c, n.a, nil); }
     or (k == N.IF) {
         value(c, n.a, nil);
+        val base: u64 = c.narrow.len;
+        narrow(c, n.a, n.b);
         statements(c, n.b);
+        c.narrow.len = base;
         if (n.c != nil && n.c.kind == N.IF) { statement(c, n.c); }
         or (n.c != nil)                     { statements(c, n.c); }
     }
@@ -801,11 +816,17 @@ fun expr(c: *Checker, n: *Node, want: *Type) *Type {
         or              { coerce(c, ?n.b, c.p.t_num); }
         n.type = P.array_of(c.p, c.p.t_num);
     }
-    or (k == N.IS || k == N.AS) {
+    or (k == N.IS) {
         value(c, n.a, nil);
-        val t: *Type = resolve(c, n.b);
+        resolve(c, n.b);
         n.type = c.p.t_bool;
-        if (k == N.AS) { n.type = t; }
+    }
+    or (k == N.AS) {
+        val from: *Type = value(c, n.a, nil);
+        val t:    *Type = resolve(c, n.b);
+        n.type = t;
+        if (fits(from, t) == NO) { error(c, n, "a ", P.shown(c.p, from), " is never a ", P.shown(c.p, t)); }
+        or                       { coerce_done(c, ?n.a, t); }
     }
     or (k == N.ARRAY)  { array(c, n, want); }
     or (k == N.RECORD) { record(c, n); }
@@ -826,7 +847,7 @@ fun expr(c: *Checker, n: *Node, want: *Type) *Type {
         if (n.a.kind != N.CALL) {}
         or (n.a.op != N.B_NONE) { error(c, n, "run takes a call of a function"); }
         or (n.a.a.kind == N.MEMBER && n.a.decl == nil && n.a.a.a.type.kind == N.T_ANY) {
-            error(c, n, "run cannot start a member of an any. narrow it with as first");
+            error(c, n, "run cannot start a member of an any. narrow it with is or as first");
         }
         n.type = c.p.t_task;
     }
@@ -853,6 +874,41 @@ fun named_value(c: *Checker, n: *Node) {
     }
     n.type = d.type;
     if (n.type == nil) { n.type = c.p.t_error; }
+    var i: u64 = c.narrow.len;
+    for (i > 0) {
+        i = i - 1;
+        if (c.narrow.items[i].decl == d) {
+            n.type = c.narrow.items[i].type;
+            ret;
+        }
+    }
+}
+
+# narrow the names that the is tests of a condition prove, those joined by and
+# included. within is the block the condition guards, or nil for the rest of an and
+fun narrow(c: *Checker, cond: *Node, within: *Node) {
+    if (cond.kind == N.BINARY && cond.op == T.AND) {
+        narrow(c, cond.a, within);
+        narrow(c, cond.b, within);
+        ret;
+    }
+    if (cond.kind != N.IS || cond.a.kind != N.NAME) { ret; }
+    val d: *Node = cond.a.decl;
+    if (d == nil || (d.kind != N.VAR && d.kind != N.PARAM && d.kind != N.LOOPVAR)) { ret; }
+    if (fits(cond.a.type, cond.b.type) != CHECK)                                    { ret; }
+    if (within != nil && assigns(within.list, d.name))                              { ret; }
+    kept(c, list.push[Narrow](?c.narrow, Narrow{decl: d, type: cond.b.type}));
+}
+
+# whether a run of nodes, or anything within them, assigns to a name
+fun assigns(n: *Node, text: View) bool {
+    var x: *Node = n;
+    for (x != nil) {
+        if (x.kind == N.ASSIGN && x.a.kind == N.NAME && view.eq(x.a.name, text)) { ret 1; }
+        if (assigns(x.a, text) || assigns(x.b, text) || assigns(x.c, text) || assigns(x.list, text)) { ret 1; }
+        x = x.next;
+    }
+    ret 0;
 }
 
 fun member_value(c: *Checker, n: *Node) {
@@ -963,8 +1019,11 @@ fun record(c: *Checker, n: *Node) {
 fun binary(c: *Checker, n: *Node, want: *Type) {
     val op: u8 = n.op;
     if (op == T.AND || op == T.OR) {
-        val a: *Type = value(c, n.a, want);
+        val a:    *Type = value(c, n.a, want);
+        val base: u64   = c.narrow.len;
+        if (op == T.AND) { narrow(c, n.a, nil); }
         val b: *Type = value(c, n.b, want);
+        c.narrow.len = base;
         n.type = c.p.t_any;
         if (a == b || b.kind == N.T_NIL) { n.type = a; }
         or (a.kind == N.T_NIL)           { n.type = b; }
