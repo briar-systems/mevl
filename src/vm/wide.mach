@@ -699,11 +699,7 @@ pub fun step(w: *Worker, t: *Task) u8 {
         }
         r[a] = O.boxed(O.str_of(l, buf.view_of(m))::ptr);
     }
-    or (op == C.IS) { r[a] = V.truth(ops.conforms(vm, r[b], C.ax(@fr.pc))); }
-    or (op == C.AS) {
-        if (ops.conforms(vm, r[b], C.ax(@fr.pc))) { r[a] = r[b]; }
-        or                                        { r[a] = V.NIL; }
-    }
+    or (op == C.IS)      { r[a] = V.truth(ops.conforms(vm, r[b], C.ax(@fr.pc))); }
     or (op == C.NEWREC)  { r[a] = O.boxed(O.rec_new(l, b)::ptr); }
     or (op == C.NEWS)    { r[a] = O.boxed(ops.strict(vm, l, C.bx(i))::ptr); }
     or (op == C.NEWARR)  { r[a] = O.boxed(O.array_new(l, C.bx(i), 0)::ptr); }

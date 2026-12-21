@@ -48,7 +48,6 @@ var mixed: any   = typed
 console.print(mixed is []num)        #> true
 console.print(mixed is []str)        #> false
 console.print(mixed is []any)        #> true
-console.print(mixed as num)          #> nil
 console.print((mixed as []num).len)  #> 1
 
 fun describe(x: any) str do
@@ -109,3 +108,42 @@ e = try do
     x(1, 2)
 end
 console.print(e.message)  #> this function takes 1 values, and it was given 2
+
+# as claims a type, and fails when the claim is wrong
+e = try do
+    console.print(mixed as num)
+end
+console.print(e.message)   #> a num is needed here, and this is a []num
+console.print(nil as num)  #> nil
+
+# is narrows a name inside the branch it guards
+var some: any = "word"
+if some is str and some.len > 2 do
+    console.print(some + "s")  #> words
+end
+var three: []num = [1, 2, 3]
+some = three
+if some is []num do
+    some.push(4)
+    console.print(some.len)  #> 4
+end
+
+# a name an inner function can change is checked again where it is read
+e = try do
+    var held: any = 1
+    var change: fun() = fun() do
+        held = "a"
+    end
+    if held is num do
+        change()
+        console.print(held + 1)
+    end
+end
+console.print(e.message)  #> a num is needed here, and this is a str
+
+# a name the branch assigns is not narrowed
+var later: any = 1
+if later is num do
+    later = "one"
+    console.print(later + "!")  #> one!
+end

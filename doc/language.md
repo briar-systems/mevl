@@ -124,7 +124,17 @@ A variable or a record field that is given no value starts at the default of its
 A value moves into a place when the types are the same, when the place is `any`, or when the value is `nil`. An `any` moves into a typed place through a check that fails if it is the wrong type. `[]T` and `@T` move into `[]any` and `@any`.
 
 - `v is T` is `true` when `v` is a `T`. It goes by name: a plain record is only a `rec`, and a strict record is only its own type. A function is a `fun(...)` type only when the whole signature matches.
-- `v as T` gives `v` back when `v is T`, and `nil` when not.
+- `v as T` claims that `v` is a `T`, and fails when it is not. `nil` passes, as it fits every type. Between types no value can share, such as `5 as str`, it is refused before the program runs.
+- Inside `if v is T do ... end`, and on the right of `v is T and ...`, the variable `v` is a `T`. A variable the branch assigns to stays as it was declared.
+
+```
+fun size(v: any) num do
+    if v is str do
+        ret v.len
+    end
+    ret (v as []num).len
+end
+```
 - Nothing turns a value into text but braces inside text.
 
 ### Numbers
