@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `int` arithmetic and tests against a constant take it as an operand, as those on `num` do, instead of loading it first. Typed `int` code runs no more bytecode than the same code on `num`. A loop of int arithmetic runs about 30% fewer cycles than before, and fewer than the same loop on `num` (#96).
+- mevl needs mach 8.20.4 or later to build. Its vm loop gets a dispatch jump at the end of each instruction, so the processor predicts what follows each instruction separately. With no change to mevl's source, recursive calls run about 30% fewer cycles and loops 10 to 40% fewer (#98).
 - An image is version 7. An image built by an earlier mevl is refused, and must be built again (#96).
 
 ## [0.9.0] - 2026-12-21
