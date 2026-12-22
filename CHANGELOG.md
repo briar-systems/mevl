@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `int` is a keyword (#48).
 - `.len`, positions and ranges are `int`s. `a..b` is a `[]int`, so `var r: []num = 1..10` is refused, and a `num` used as a position is written `n as int` (#48).
 - `std.bits` works on the 64 bits of an `int` in two's complement, so `bits.bnot(0)` is `-1`. A shift of 64 or more gives 0 (#48).
-- `text.find` and `list.find` give `0` instead of `nil` when nothing is found, and `text.find`, `text.byte`, `text.char`, `text.repeat`, `list.insert` and `list.remove` take and give `int`s (#48).
+- `text.find` and `list.find` give `0` instead of `nil` when nothing is found. A test of their result against `nil` still compiles when the result is kept in a `num` or an `any`, and is never true, so it must become a test against `0`. `text.find`, `text.byte`, `text.char`, `text.repeat`, `list.insert` and `list.remove` take and give `int`s (#48).
 - An integer field of a host's mach record is an `int` in the program, and `vm.into` takes an `int` or a whole `num` for one (#48).
 - `vm.item` takes the vm first, for an item of a `[]int` too wide to sit in a value (#48).
 

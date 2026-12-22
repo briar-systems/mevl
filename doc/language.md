@@ -344,7 +344,7 @@ The rules above leave some corners open. This is how each one is settled.
 - `math.round` rounds a half away from zero.
 - `math.pow` is exact for whole powers up to 1024, and within about 1e-13 of the true value otherwise. `sin`, `cos` and `tan` are within about 1e-13.
 - `text.upper` and `text.lower` change ASCII letters only.
-- `text.find` gives `0` when the text is not found or its starting place is outside the text. `list.find` gives `0` when no item is equal. A position is never `0`, and an `int` is never `nil`.
+- `text.find` gives `0` when the text is not found or its starting place is outside the text. `list.find` gives `0` when no item is equal. A position is never `0`, and an `int` is never `nil`. Kept in a `num`, the result is still never `nil`, so code from before 0.9.0 that tests `at == nil` must test `at == 0`.
 - `text.split` with an empty separator gives each byte. `text.replace` with an empty text to look for changes nothing.
 - `text.byte` outside the text fails. `text.char` takes a whole number from 0 to 255.
 - `std.bits` works on the 64 bits of an `int` in two's complement. `shr` fills from the left with 0. A shift of 64 or more gives 0, and one below 0 fails.
