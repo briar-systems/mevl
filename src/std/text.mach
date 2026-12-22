@@ -34,11 +34,11 @@ fun rest(text: View, from: u64) View {
 fun find(c: *Call) Value {
     val text: View = native.arg_text(c, 0);
     val part: View = native.arg_text(c, 1);
-    val from: u64  = native.arg_whole(c, 2, 9007199254740992.0);
-    if (c.failed || from == 0 || from > text.len + 1) { ret handle.NIL; }
-    val at: u64 = seek(text, part, from - 1);
-    if (at == text.len && part.len != 0) { ret handle.NIL; }
-    ret handle.num((at + 1)::f64);
+    val from: i64  = native.arg_int(c, 2);
+    if (c.failed || from < 1 || from::u64 > text.len + 1) { ret handle.int(c.vm, 0); }
+    val at: u64 = seek(text, part, from::u64 - 1);
+    if (at == text.len && part.len != 0) { ret handle.int(c.vm, 0); }
+    ret handle.int(c.vm, (at + 1)::i64);
 }
 
 # the call's text with each byte from low to high moved by a distance, as a new str
@@ -79,7 +79,7 @@ fun split(c: *Call) Value {
     var text: View = native.arg_text(c, 0);
     val by:   View = native.arg_text(c, 1);
     if (c.failed) { ret handle.NIL; }
-    val made: *O.Array = O.array_new(?c.worker.local, c.vm.image.head.str, 0);
+    val made: *O.Array = O.array_new(?c.worker.local, c.vm.image.head.str, 0, 0);
     if (made == nil) { ret handle.NIL; }
     for {
         # with nothing to split by, each byte is a piece
@@ -103,7 +103,7 @@ fun join(c: *Call) Value {
     var i:     u64      = 0;
     for (i < parts.len) {
         if (i > 0) { buf.add(b, by); }
-        ops.show(c.vm, b, O.array_at(parts, i), 0);
+        ops.show(c.vm, b, O.array_at(?c.worker.local, parts, i), 0);
         i = i + 1;
     }
     ret handle.str(c.vm, buf.view_of(b));
@@ -128,17 +128,17 @@ fun replace(c: *Call) Value {
 
 fun byte(c: *Call) Value {
     val text: View = native.arg_text(c, 0);
-    val at:   u64  = native.arg_whole(c, 1, 9007199254740992.0);
+    val at:   i64  = native.arg_int(c, 1);
     if (c.failed) { ret handle.NIL; }
-    if (at == 0 || at > text.len) {
+    if (at < 1 || at::u64 > text.len) {
         val b: *Buf = ops.scratch(c.worker);
         buf.text(b, "there is no byte ");
-        buf.uint(b, at);
+        buf.int(b, at);
         buf.text(b, " in a text of ");
         buf.uint(b, text.len);
         ret native.fail_built(c);
     }
-    ret handle.num(text.data[at - 1]::f64);
+    ret handle.int(c.vm, text.data[at - 1]::i64);
 }
 
 fun char(c: *Call) Value {

@@ -54,6 +54,19 @@ pub fun num(n: f64) Value {
     ret V.handle(V.clean(n));
 }
 
+# an int as a value
+# ---
+# vm:  the vm the value is made in, for an int too wide to sit in a value
+# n:   the int
+# ret: the value. nil when the vm ran out of memory making it
+pub fun int(vm: *Vm, n: i64) Value {
+    if (V.fits(n))           { ret V.handle(V.small(n)); }
+    if (machine.starved(vm)) { ret NIL; }
+    val v: V.Value = O.int(local(vm), n);
+    if (v == V.NIL) { refuse(vm, S.STARVED); }
+    ret V.handle(v);
+}
+
 # a bool as a value
 # ---
 # b:   the bool
@@ -88,7 +101,7 @@ pub fun record(vm: *Vm) Value {
 pub fun array(vm: *Vm) Value {
     if (vm.globals == nil)   { ret NIL; }
     if (machine.starved(vm)) { ret NIL; }
-    ret made(vm, O.array_new(local(vm), vm.image.head.any, 0)::ptr);
+    ret made(vm, O.array_new(local(vm), vm.image.head.any, 0, 0)::ptr);
 }
 
 # a type of the program, as the host names it to make an array of it. good for
@@ -147,6 +160,7 @@ pub fun type(vm: *Vm, file: string.str, name: string.str) Type {
     val head: *F.Header = vm.image.head;
     var t:    Type      = NO_TYPE;
     if (view.is(n, "num"))  { t = head.num; }
+    or (view.is(n, "int"))  { t = head.int; }
     or (view.is(n, "str"))  { t = head.str; }
     or (view.is(n, "any"))  { t = head.any; }
     or (view.is(n, "err"))  { t = head.err; }
@@ -178,7 +192,7 @@ pub fun array_of(vm: *Vm, item: Type) Value {
         ret NIL;
     }
     if (machine.starved(vm)) { ret NIL; }
-    ret made(vm, O.array_new(local(vm), item, 0)::ptr);
+    ret made(vm, O.array_new(local(vm), item, 0, ops.is_int(vm, item))::ptr);
 }
 
 # a record of a type a file of the program defines, exactly as name{} makes it
@@ -211,6 +225,14 @@ pub fun is_nil(v: Value) u1 {
 # ret: 1 when it is
 pub fun is_num(v: Value) u1 {
     ret V.is_num(v.bits);
+}
+
+# whether a value is an int
+# ---
+# v:   the value
+# ret: 1 when it is
+pub fun is_int(v: Value) u1 {
+    ret V.is_int(v.bits);
 }
 
 # whether a value is true or false
@@ -262,13 +284,32 @@ pub fun equal(a: Value, b: Value) u1 {
     ret O.same(a.bits, b.bits);
 }
 
-# a value as a number, 0 when it is not one
+# a value as a number, 0 when it is not one. an int is the number it equals
 # ---
 # v:   the value
-# ret: the number, 0 when the value is not a number
+# ret: the number, 0 when the value is neither a number nor an int
 pub fun as_num(v: Value) f64 {
     if (V.is_num(v.bits)) { ret V.as_num(v.bits); }
+    if (V.is_int(v.bits)) { ret V.as_int(v.bits)::f64; }
     ret 0.0;
+}
+
+# a value as an int, 0 when it is not one. a number that is whole is the int it equals
+# ---
+# v:   the value
+# ret: the int, 0 when the value is neither an int nor a whole number
+pub fun as_int(v: Value) i64 {
+    var n: i64 = 0;
+    if (V.is_int(v.bits))                                  { ret V.as_int(v.bits); }
+    if (V.is_num(v.bits) && V.whole(V.as_num(v.bits), ?n)) { ret n; }
+    ret 0;
+}
+
+# a field of a strict record as a value. an int field's int is made one
+fun field_value(vm: *Vm, o: V.Value, field: u32) Value {
+    val f: *V.Value = O.fields(V.head(o)::*O.Strict);
+    if (field < V.head(o).spare::u32) { ret V.handle(f[field]); }
+    ret int(vm, f[field]::i64);
 }
 
 # whether a value counts as yes: anything but nil and false
@@ -306,8 +347,8 @@ pub fun at(vm: *Vm, of: Value, key: string.str) Value {
     }
     if (!V.is(o, F.K_STRICT)) { ret NIL; }
     val field: u32 = ops.field_of(vm, V.head(o).aux, k);
-    if (field == V.head(o).spare::u32) { ret NIL; }
-    ret V.handle(O.fields(V.head(o)::*O.Strict)[field]);
+    if (field == vm.image.types[V.head(o).aux].count) { ret NIL; }
+    ret field_value(vm, o, field);
 }
 
 # set a key of a record, or a field to a value of its type
@@ -341,9 +382,12 @@ pub fun put(vm: *Vm, of: Value, key: string.str, v: Value) u1 {
     if (!V.is(o, F.K_STRICT)) { ret refuse(vm, "only a record has keys to set"); }
     val type:  *F.TypeRec = ?vm.image.types[V.head(o).aux];
     val field: u32        = ops.field_of(vm, V.head(o).aux, k);
-    if (field == type.count)                                                                           { ret refuse(vm, "there is no field of that name"); }
-    if (v.bits != V.NIL && !ops.conforms(vm, v.bits, vm.image.links[type.links + type.count + field])) { ret refuse(vm, "the value is not of the field's type"); }
-    heap.store(local(vm), V.head(o), ?O.fields(V.head(o)::*O.Strict)[field], v.bits);
+    var into:  V.Value    = v.bits;
+    val f:     *V.Value   = O.fields(V.head(o)::*O.Strict);
+    if (field == type.count)                                                            { ret refuse(vm, "there is no field of that name"); }
+    if (!ops.admit(vm, v.bits, vm.image.links[type.links + type.count + field], ?into)) { ret refuse(vm, "the value is not of the field's type"); }
+    if (field >= V.head(o).spare::u32)                                                  { f[field] = V.as_int(into)::u64; }
+    or                                                                                  { heap.store(local(vm), V.head(o), ?f[field], into); }
     ret 1;
 }
 
@@ -369,8 +413,9 @@ pub fun next(vm: *Vm, of: Value, place: *u64, key: *Value, value: *Value) u1 {
     if (!V.is(o, F.K_STRICT)) { ret 0; }
     val type: *F.TypeRec = ?vm.image.types[V.head(o).aux];
     if (@place >= type.count::u64) { ret 0; }
-    @key   = V.handle(V.obj(F.text(?vm.image, vm.image.links[type.links + (@place)::u32])::ptr));
-    @value = V.handle(O.fields(V.head(o)::*O.Strict)[@place]);
+    val at: u32 = ops.declared(vm, type, (@place)::u32);
+    @key   = V.handle(V.obj(F.text(?vm.image, vm.image.links[type.links + at])::ptr));
+    @value = field_value(vm, o, at);
     @place = @place + 1;
     ret 1;
 }
@@ -387,12 +432,17 @@ pub fun len(v: Value) u64 {
 
 # an item of an array, counted from 0 as the host counts. nil when there is none
 # ---
+# vm:  the vm the array is of, for an int too wide to sit in a value
 # v:   the array
 # i:   which item, counted from 0. a program counts the same array from 1
-# ret: the item. nil when the array holds no such item, or v is not an array
-pub fun item(v: Value, i: u64) Value {
+# ret: the item. nil when the array holds no such item, v is not an array, or
+#      the vm ran out of memory making an int one
+pub fun item(vm: *Vm, v: Value, i: u64) Value {
     if (!V.is(v.bits, F.K_ARRAY) || i >= (V.head(v.bits)::*O.Array).len) { ret NIL; }
-    ret V.handle(O.array_at(V.head(v.bits)::*O.Array, i));
+    if (machine.starved(vm))                                             { ret NIL; }
+    val got: V.Value = O.array_at(local(vm), V.head(v.bits)::*O.Array, i);
+    if (heap.refused(local(vm))) { refuse(vm, S.STARVED); }
+    ret V.handle(got);
 }
 
 # add an item of the array's item type at its end
@@ -403,15 +453,17 @@ pub fun item(v: Value, i: u64) Value {
 # ret: 1 when it was added. 0 when to is not an array, when the item is not of
 #      its item type, or when the vm ran out of memory, and failure says which
 pub fun push(vm: *Vm, to: Value, v: Value) u1 {
-    if (machine.starved(vm))                                               { ret 0; }
-    if (!V.is(to.bits, F.K_ARRAY))                                         { ret refuse(vm, "only an array can be pushed to"); }
-    if (v.bits != V.NIL && !ops.conforms(vm, v.bits, V.head(to.bits).aux)) { ret refuse(vm, "the value is not of the array's item type"); }
-    if (!O.array_push(local(vm), V.head(to.bits)::*O.Array, v.bits))       { ret refuse(vm, S.STARVED); }
+    var into: V.Value = v.bits;
+    if (machine.starved(vm))                                       { ret 0; }
+    if (!V.is(to.bits, F.K_ARRAY))                                 { ret refuse(vm, "only an array can be pushed to"); }
+    if (!ops.admit(vm, v.bits, V.head(to.bits).aux, ?into))        { ret refuse(vm, "the value is not of the array's item type"); }
+    if (!O.array_push(local(vm), V.head(to.bits)::*O.Array, into)) { ret refuse(vm, S.STARVED); }
     ret 1;
 }
 
 # a host record as a mevl record: one key for each field. a field is a number
-# of any kind, a u1, a str, a View, a Value or another record
+# of any kind, a u1, a str, a View, a Value or another record. an integer field
+# is an int, and a float field a num
 # ---
 # [T]: the host's record type. a field of any other type does not compile
 # vm:  the vm the record is made in
@@ -422,13 +474,14 @@ pub fun from[T](vm: *Vm, x: *T) Value {
     val made: Value = record(vm);
     $each f in $fields(T) {
         var v: Value = NIL;
-        $if (f.type == Value)                          { v = x.[f]; }
-        $or (f.type == View)                           { v = str(vm, x.[f]); }
-        $or ($is_record(f.type))                       { v = from[f.type](vm, ?x.[f]); }
-        $or (f.type == u1)                             { v = bool(x.[f]); }
-        $or ($is_integer(f.type) || $is_float(f.type)) { v = num(x.[f]::f64); }
-        $or (f.type == string.str)                     { v = str(vm, view.of(x.[f])); }
-        $or                                            { $error("vm.from: a field must be a number, a u1, a str, a View, a vm.Value or a record"); }
+        $if (f.type == Value)      { v = x.[f]; }
+        $or (f.type == View)       { v = str(vm, x.[f]); }
+        $or ($is_record(f.type))   { v = from[f.type](vm, ?x.[f]); }
+        $or (f.type == u1)         { v = bool(x.[f]); }
+        $or ($is_integer(f.type))  { v = int(vm, x.[f]::i64); }
+        $or ($is_float(f.type))    { v = num(x.[f]::f64); }
+        $or (f.type == string.str) { v = str(vm, view.of(x.[f])); }
+        $or                        { $error("vm.from: a field must be a number, a u1, a str, a View, a vm.Value or a record"); }
         put(vm, made, f.name, v);
     }
     if (machine.starved(vm)) { ret NIL; }
@@ -461,9 +514,15 @@ pub fun into[T](vm: *Vm, of: Value, x: *T) u1 {
             if (is_bool(v)) { x.[f] = v.bits == V.TRUE; }
             or              { whole = 0; }
         }
-        $or ($is_integer(f.type) || $is_float(f.type)) {
-            if (is_num(v)) { x.[f] = V.as_num(v.bits)::f.type; }
-            or             { whole = 0; }
+        $or ($is_integer(f.type)) {
+            var n: i64 = 0;
+            if (V.is_int(v.bits))                           { x.[f] = V.as_int(v.bits)::f.type; }
+            or (is_num(v) && V.whole(V.as_num(v.bits), ?n)) { x.[f] = n::f.type; }
+            or                                              { whole = 0; }
+        }
+        $or ($is_float(f.type)) {
+            if (is_num(v) || is_int(v)) { x.[f] = as_num(v)::f.type; }
+            or                          { whole = 0; }
         }
         $or { $error("vm.into: a field must be a number, a u1, a View, a vm.Value or a record"); }
     }

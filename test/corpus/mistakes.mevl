@@ -118,9 +118,9 @@ if total do
     #! :65:5: 'dup' already names something else here
     #! :66:5: 'area' already names something else here
     #! :68:20: a num is never a str
-    #! :71:20: a field's default is written out: a number, a text, true, false, a num, str or bool name in capitals, or an array or record of those
-    #! :72:20: a field's default is written out: a number, a text, true, false, a num, str or bool name in capitals, or an array or record of those
-    #! :73:20: a field's default is written out: a number, a text, true, false, a num, str or bool name in capitals, or an array or record of those
+    #! :71:20: a field's default is written out: a number, a text, true, false, a num, int, str or bool name in capitals, or an array or record of those
+    #! :72:20: a field's default is written out: a number, a text, true, false, a num, int, str or bool name in capitals, or an array or record of those
+    #! :73:20: a field's default is written out: a number, a text, true, false, a num, int, str or bool name in capitals, or an array or record of those
     #! :75:20: a value belongs here
     #! :76:17: this text is never closed
     #! :77:19: this line should have ended here

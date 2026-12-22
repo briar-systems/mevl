@@ -755,9 +755,9 @@ test host__values {
 
     # arrays
     val xs: vm.Value = vm.array(?script);
-    if (!vm.is_array(xs) || vm.len(xs) != 0 || !vm.is_nil(vm.item(xs, 0)))                                               { ret 40; }
-    if (!vm.push(?script, xs, vm.num(1.0)) || !vm.push(?script, xs, text) || !vm.push(?script, xs, vm.NIL))              { ret 41; }
-    if (vm.len(xs) != 3 || vm.as_num(vm.item(xs, 0)) != 1.0 || !vm.is_str(vm.item(xs, 1)) || !vm.is_nil(vm.item(xs, 3))) { ret 42; }
+    if (!vm.is_array(xs) || vm.len(xs) != 0 || !vm.is_nil(vm.item(?script, xs, 0)))                                                                 { ret 40; }
+    if (!vm.push(?script, xs, vm.num(1.0)) || !vm.push(?script, xs, text) || !vm.push(?script, xs, vm.NIL))                                         { ret 41; }
+    if (vm.len(xs) != 3 || vm.as_num(vm.item(?script, xs, 0)) != 1.0 || !vm.is_str(vm.item(?script, xs, 1)) || !vm.is_nil(vm.item(?script, xs, 3))) { ret 42; }
     val names: vm.Value = vm.get(?script, "main", "names");
     if (!vm.push(?script, names, text) || vm.push(?script, names, vm.num(1.0)))   { ret 43; }
     if (!holds(vm.failure(?script), "the value is not of the array's item type")) { ret 44; }
@@ -851,8 +851,9 @@ test host__records {
         extra:   vm.str(?script, view.of("more"))
     };
     val made: vm.Value = vm.from[Shape](?script, ?shape);
-    if (!vm.is_record(made))                                                                                                 { ret 2; }
-    if (!vm.is_num(vm.at(?script, made, "id")) || vm.as_num(vm.at(?script, made, "id")) != 18445899648779423744.0)           { ret 3; }
+    if (!vm.is_record(made)) { ret 2; }
+    # an integer field is an int, of every bit
+    if (!vm.is_int(vm.at(?script, made, "id")) || vm.as_int(vm.at(?script, made, "id")) != shape.id::i64)                    { ret 3; }
     if (!vm.is_record(vm.at(?script, made, "size")) || vm.as_num(vm.at(?script, vm.at(?script, made, "size"), "h")) != -4.0) { ret 4; }
     var labelled: Labelled = Labelled{label: "a label"};
     if (!view.eq(vm.as_str(vm.at(?script, vm.from[Labelled](?script, ?labelled), "label")), view.of("a label"))) { ret 5; }

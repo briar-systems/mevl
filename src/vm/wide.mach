@@ -24,8 +24,8 @@ use std.memory;
 use std.types.bool.bool;
 use std.types.string.str;
 
-pub val MORE:    u8  = 11;           # what next gives when a walk has another item
-val     LONGEST: f64 = 100000000.0;  # the longest array a range may make
+pub val MORE:    u8  = 11;         # what next gives when a walk has another item
+val     LONGEST: u64 = 100000000;  # the longest array a range may make
 
 # fail because an index picks no item of an array or text
 # ---
@@ -35,17 +35,31 @@ val     LONGEST: f64 = 100000000.0;  # the longest array a range may make
 # len:   how many items there are
 # ret:   FAILED
 pub fun no_item(w: *Worker, t: *Task, index: Value, len: u64) u8 {
+    if (V.is_int(index))  { ret no_place(w, t, V.as_int(index), len); }
     if (!V.is_num(index)) { ret fail.raise_type(w, t, "an item is picked by a number", index); }
     val x: f64 = V.as_num(index);
     if (x != x::i64::f64) { ret fail.raise_text(w, t, "an item is picked by a whole number, and this is ", x); }
     ret fail.raise_text(w, t, "there is no item ", x, " in an array of ", len);
 }
 
-# fail with a message of four parts: before, the name of a type, after, and what v is
-fun wrong(w: *Worker, t: *Task, before: str, type: u32, after: str, v: Value) u8 {
+# fail because a position picks no item of an array or text
+# ---
+# w:   the worker whose scratch space the message is built in
+# t:   the task that fails
+# at:  the position, counted from 1
+# len: how many items there are
+# ret: FAILED
+pub fun no_place(w: *Worker, t: *Task, at: i64, len: u64) u8 {
+    ret fail.raise_text(w, t, "there is no item ", at, " in an array of ", len);
+}
+
+# fail with a message of four parts: before, the name of a type, with a or an
+# before it when article is set, after, and what v is
+fun wrong(w: *Worker, t: *Task, before: str, type: u32, article: bool, after: str, v: Value) u8 {
     val b: *Buf = ops.scratch(w);
     buf.text(b, before);
-    ops.type_name(w.vm, b, type);
+    if (article) { ops.a_type(w.vm, b, type); }
+    or           { ops.type_name(w.vm, b, type); }
     buf.text(b, after);
     ops.what(w.vm, b, v);
     ret fail.raise_built(w, t);
@@ -59,7 +73,7 @@ fun wrong(w: *Worker, t: *Task, before: str, type: u32, after: str, v: Value) u8
 # v:    the value given instead
 # ret:  FAILED
 pub fun wrong_type(w: *Worker, t: *Task, type: u32, v: Value) u8 {
-    ret wrong(w, t, "a ", type, " is needed here, and this is ", v);
+    ret wrong(w, t, "", type, 1, " is needed here, and this is ", v);
 }
 
 # fail because a value is not of the item type of the array or channel it was given to
@@ -70,7 +84,7 @@ pub fun wrong_type(w: *Worker, t: *Task, type: u32, v: Value) u8 {
 # v:    the value given
 # ret:  FAILED
 pub fun wrong_item(w: *Worker, t: *Task, type: u32, v: Value) u8 {
-    ret wrong(w, t, "this holds ", type, ", and it was given ", v);
+    ret wrong(w, t, "this holds ", type, 0, ", and it was given ", v);
 }
 
 # fail because a native function gave back a value that is not of its declared type
@@ -81,7 +95,7 @@ pub fun wrong_item(w: *Worker, t: *Task, type: u32, v: Value) u8 {
 # v:    the value the native gave back
 # ret:  FAILED
 pub fun wrong_result(w: *Worker, t: *Task, type: u32, v: Value) u8 {
-    ret wrong(w, t, "a native function declared to give back a ", type, " gave back ", v);
+    ret wrong(w, t, "a native function declared to give back ", type, 1, " gave back ", v);
 }
 
 # a one-byte text. nil when the heap refused it
@@ -106,7 +120,7 @@ pub fun next(w: *Worker, t: *Task, r: *Value) u8 {
     if (k == F.K_ARRAY) {
         val a: *O.Array = V.head(r[0])::*O.Array;
         if (at >= a.len) { ret 0; }
-        r[3] = O.array_at(a, at);
+        r[3] = O.array_at(?w.local, a, at);
     }
     or (k == F.K_STR) {
         val s: *F.Str = V.head(r[0])::*F.Str;
@@ -124,39 +138,31 @@ pub fun next(w: *Worker, t: *Task, r: *Value) u8 {
     }
     or { ret fail.raise_what(w, t, r[0], " is not an array, a record or text to walk"); }
     r[1] = V.num((at + 1)::f64);
-    r[2] = r[1];
+    r[2] = V.small((at + 1)::i64);
     ret MORE;
 }
 
-# pull the ends of a slice in to what exists: from and count of what is left.
-# gives 0 when an end is not a number, and then the task has failed
-fun ends(w: *Worker, t: *Task, lo: Value, hi: Value, len: u64, from: *u64, count: *u64) bool {
-    var first: f64 = 1.0;
-    var last:  f64 = len::f64;
-    if (lo != V.NIL) { first = V.as_num(lo); }
-    if (hi != V.NIL) { last = V.as_num(hi); }
-    if ((lo != V.NIL && !V.is_num(lo)) || (hi != V.NIL && !V.is_num(hi)) || first != first || last != last) {
-        fail.raise(t, "the ends of a slice are numbers");
-        ret 0;
-    }
-    if (first < 1.0)     { first = 1.0; }
-    if (last > len::f64) { last = len::f64; }
+# pull the ends of a slice in to what exists: from and count of what is left
+fun ends(lo: i64, hi: i64, len: u64, from: *u64, count: *u64) {
+    var first: i64 = lo;
+    var last:  i64 = hi;
+    if (first < 1)       { first = 1; }
+    if (last > len::i64) { last = len::i64; }
     @from  = 0;
     @count = 0;
     if (first <= last) {
         @from  = first::u64 - 1;
-        @count = last::u64 - first::u64 + 1;
+        @count = (last - first + 1)::u64;
     }
-    ret 1;
 }
 
-# a new text or array of items lo to hi of o. a nil end is the first or the last
-fun slice(w: *Worker, t: *Task, o: Value, lo: Value, hi: Value, out: *Value) u8 {
+# a new text or array of items lo to hi of o
+fun slice(w: *Worker, t: *Task, o: Value, lo: i64, hi: i64, out: *Value) u8 {
     var from:  u64 = 0;
     var count: u64 = 0;
     if (V.is(o, F.K_STR)) {
         val s: *F.Str = V.head(o)::*F.Str;
-        if (!ends(w, t, lo, hi, s.len, ?from, ?count)) { ret S.FAILED; }
+        ends(lo, hi, s.len, ?from, ?count);
         val made: *F.Str = O.str_new(?w.local, count);
         if (made == nil) { ret sync.starve(w.vm); }
         memory.raw_copy(O.bytes(made)::ptr, (?O.bytes(s)[from])::ptr, count);
@@ -165,12 +171,17 @@ fun slice(w: *Worker, t: *Task, o: Value, lo: Value, hi: Value, out: *Value) u8 
     }
     if (V.is(o, F.K_ARRAY)) {
         val a: *O.Array = V.head(o)::*O.Array;
-        if (!ends(w, t, lo, hi, a.len, ?from, ?count)) { ret S.FAILED; }
-        val made: *O.Array = O.array_new(?w.local, a.head.aux, count);
+        ends(lo, hi, a.len, ?from, ?count);
+        val raw:  bool     = O.raw(?a.head);
+        val made: *O.Array = O.array_new(?w.local, a.head.aux, count, raw);
         if (made == nil) { ret sync.starve(w.vm); }
-        var i: u64 = 0;
-        for (i < count) {
-            if (!O.array_push(?w.local, made, O.array_at(a, from + i))) { ret sync.starve(w.vm); }
+        val it: *O.Items = a.items;
+        var i:  u64      = 0;
+        for (i < count && from + i < it.cap) {
+            var pushed: bool = 0;
+            if (raw)     { pushed = O.array_push_int(?w.local, made, O.ints(it)[from + i]); }
+            or           { pushed = O.array_push(?w.local, made, O.values(it)[from + i]); }
+            if (!pushed) { ret sync.starve(w.vm); }
             i = i + 1;
         }
         @out = V.obj(made::ptr);
@@ -184,19 +195,23 @@ fun get(w: *Worker, t: *Task, o: Value, key: Value, out: *Value) u8 {
     val k: u8 = V.kind(o);
     if (k == F.K_REC) { @out = O.rec_get(V.head(o)::*O.Rec, key); }
     or (k == F.K_STRICT && V.is(key, F.K_STR)) {
-        val at: u32 = ops.field_of(w.vm, V.head(o).aux, O.text(V.head(key)::*F.Str));
-        if (at == V.head(o).spare::u32) { ret fail.raise_type(w, t, "there is no field of that name", o); }
-        @out = O.fields(V.head(o)::*O.Strict)[at];
+        val type: *F.TypeRec = ?w.vm.image.types[V.head(o).aux];
+        val at:   u32        = ops.field_of(w.vm, V.head(o).aux, O.text(V.head(key)::*F.Str));
+        if (at == type.count) { ret fail.raise_type(w, t, "there is no field of that name", o); }
+        val f: *Value = O.fields(V.head(o)::*O.Strict);
+        # the fields past those that hold values are ints as they stand
+        if (at >= V.head(o).spare::u32) { @out = O.int(?w.local, f[at]::i64); }
+        or                              { @out = f[at]; }
     }
     or ((k == F.K_ARRAY || k == F.K_STR) && ops.is_text(key, "len")) {
-        if (k == F.K_ARRAY) { @out = V.num((V.head(o)::*O.Array).len::f64); }
-        or                  { @out = V.num((V.head(o)::*F.Str).len::f64); }
+        if (k == F.K_ARRAY) { @out = V.small((V.head(o)::*O.Array).len::i64); }
+        or                  { @out = V.small((V.head(o)::*F.Str).len::i64); }
     }
     or (k == F.K_ARRAY) {
         val a:  *O.Array = V.head(o)::*O.Array;
         val at: u64      = ops.place(key, a.len);
         if (at == a.len) { ret no_item(w, t, key, a.len); }
-        @out = O.array_at(a, at);
+        @out = O.array_at(?w.local, a, at);
     }
     or (k == F.K_STR) {
         val s:  *F.Str = V.head(o)::*F.Str;
@@ -219,75 +234,120 @@ fun set(w: *Worker, t: *Task, o: Value, key: Value, v: Value) u8 {
         val type: *F.TypeRec = ?w.vm.image.types[V.head(o).aux];
         val at:   u32        = ops.field_of(w.vm, V.head(o).aux, O.text(V.head(key)::*F.Str));
         if (at == type.count) { ret fail.raise_type(w, t, "there is no field of that name", o); }
-        val want: u32 = w.vm.image.links[type.links + type.count + at];
-        if (v != V.NIL && !ops.conforms(w.vm, v, want)) { ret wrong_type(w, t, want, v); }
-        heap.store(?w.local, V.head(o), ?O.fields(V.head(o)::*O.Strict)[at], v);
+        val want: u32    = w.vm.image.links[type.links + type.count + at];
+        var into: Value  = v;
+        val f:    *Value = O.fields(V.head(o)::*O.Strict);
+        if (!ops.admit(w.vm, v, want, ?into)) { ret wrong_type(w, t, want, v); }
+        if (at >= V.head(o).spare::u32)       { f[at] = V.as_int(into)::u64; }
+        or                                    { heap.store(?w.local, V.head(o), ?f[at], into); }
     }
     or (k == F.K_ARRAY) {
-        val a:  *O.Array = V.head(o)::*O.Array;
-        val at: u64      = ops.place(key, a.len);
-        val it: *O.Items = a.items;
-        if (at == a.len || at >= it.cap)                      { ret no_item(w, t, key, a.len); }
-        if (v != V.NIL && !ops.conforms(w.vm, v, a.head.aux)) { ret wrong_item(w, t, a.head.aux, v); }
-        O.item_store(?w.local, a, it, ?O.values(it)[at], v);
+        val a:    *O.Array = V.head(o)::*O.Array;
+        val at:   u64      = ops.place(key, a.len);
+        val it:   *O.Items = a.items;
+        var into: Value    = v;
+        if (at == a.len || at >= it.cap)            { ret no_item(w, t, key, a.len); }
+        if (!ops.admit(w.vm, v, a.head.aux, ?into)) { ret wrong_item(w, t, a.head.aux, v); }
+        O.array_put(?w.local, a, it, at, into);
     }
     or { ret fail.raise_what(w, t, o, " has no keys to set"); }
     ret 0;
 }
 
-# go into a function with count values in the registers after at, which is
-# counted from the stack's start. the values are checked when the call was
-# written on an any, where the checker could not see them
-fun enter(w: *Worker, t: *Task, at: u32, fv: Value, count: u32, checked: bool) u8 {
+# go into a function with count values in the registers after at, and its
+# ints from iat on, both counted from the start of the task's stacks. the
+# values are checked when the call was written on an any, where the checker
+# could not see them: then they are every parameter in order, and are sorted
+# out into the two
+fun enter(w: *Worker, t: *Task, at: u32, iat: u32, fv: Value, count: u32, checked: bool) u8 {
     val vm: *Vm = w.vm;
     if (!V.is(fv, F.K_FN)) { ret fail.raise_what(w, t, fv, " is not a function to call"); }
     val made: *F.Fn    = V.head(fv)::*F.Fn;
     val p:    *S.Proto = ?vm.protos[made.head.aux];
-    if (!sync.grow(vm, t, at + 1 + p.nregs)) { ret fail.raise(t, "the calls go too deep"); }
+    var need: u32      = at + 1 + p.nregs;
+    if (need < at + 1 + count)                   { need = at + 1 + count; }
+    if (!sync.grow(vm, t, need, iat + p.niregs)) { ret fail.raise(t, "the calls go too deep"); }
     if (!checked) {
-        val st: u8 = settle(w, t, ?vm.image.funs[made.head.aux], ?t.stack[at + 1], count);
+        val st: u8 = settle(w, t, ?vm.image.funs[made.head.aux], ?t.stack[at + 1], count, ?t.istack[iat]);
         if (st != 0) { ret st; }
     }
     t.depth           = t.depth + 1;
-    t.frames[t.depth] = Frame{pc: p.pc, fn: made, base: at + 1};
+    t.frames[t.depth] = Frame{pc: p.pc, fn: made, base: at + 1, ibase: iat};
     ret 0;
 }
 
-# check count values against a function's parameters, and pass nil for the rest
+# check count values against a function's parameters, and sort them out: the
+# ints into ints and the rest to the front of args, with nil for those not given.
+# an int not given, or given as nil, takes its default
 # ---
 # w:     the worker whose scratch space a failure's message is built in
 # t:     the task that fails
 # f:     the function called
-# args:  the first of the values, in registers with room for every parameter
+# args:  the first of the values, every parameter's in order, in registers with
+#        room for every parameter
 # count: how many values were given
+# ints:  where the function's int parameters go
 # ret:   0, or FAILED when there are too many values, one is not of its
-#        parameter's type, or f is a file's own code
-pub fun settle(w: *Worker, t: *Task, f: *F.FunRec, args: *Value, count: u32) u8 {
+#        parameter's type, an int has neither a value nor a default, or f is
+#        a file's own code
+pub fun settle(w: *Worker, t: *Task, f: *F.FunRec, args: *Value, count: u32, ints: *i64) u8 {
     val vm: *Vm = w.vm;
     if (f.type == F.NONE) { ret fail.raise(t, "a file's own code cannot be called"); }
     val type: *F.TypeRec = ?vm.image.types[f.type];
     if (count > type.count) { ret fail.raise_text(w, t, "this function takes ", type.count::u64, " values, and it was given ", count::u64); }
-    var i: u32 = 0;
+    var i:    u32 = 0;
+    var vals: u32 = 0;
+    var n:    u32 = 0;
     for (i < type.count) {
-        if (i >= count) { args[i] = V.NIL; }
-        or (args[i] != V.NIL && !ops.conforms(vm, args[i], vm.image.links[type.links + i])) {
-            ret wrong_type(w, t, vm.image.links[type.links + i], args[i]);
+        val want: u32   = vm.image.links[type.links + i];
+        var v:    Value = V.NIL;
+        if (i < count) { v = args[i]; }
+        if (vm.image.types[want].kind == F.T_INT) {
+            if (v == V.NIL) {
+                if (!default_int(vm, f, n, ?ints[n])) { ret wrong_type(w, t, want, v); }
+            }
+            or (!V.is_int(v)) { ret wrong_type(w, t, want, v); }
+            or                { ints[n] = V.as_int(v); }
+            n = n + 1;
+        }
+        or {
+            var into: Value = v;
+            if (!ops.admit(vm, v, want, ?into)) { ret wrong_type(w, t, want, v); }
+            args[vals] = into;
+            vals       = vals + 1;
         }
         i = i + 1;
     }
     ret 0;
 }
 
-# start a task on the function in r[0] with count values after it. r[0] becomes the task
-fun run(w: *Worker, t: *Task, r: *Value, count: u32, checked: bool) u8 {
+# the default of a function's int parameter, as the image keeps it for a call
+# that cannot see the function. gives 0 when it has none
+fun default_int(vm: *Vm, f: *F.FunRec, n: u32, out: *i64) bool {
+    if (f.idefaults == F.NONE) { ret 0; }
+    val d: u32 = vm.image.links[f.idefaults + n];
+    if ((d & ((1 << F.D_BITS) - 1)) != F.D_INT) { ret 0; }
+    @out = vm.image.ints[d >> F.D_BITS];
+    ret 1;
+}
+
+# start a task on the function in r[0]. r[0] becomes the task. when the call
+# was checked, count values follow r[0] and its ints are in ints, and when not,
+# count values of every parameter in order follow it
+fun run(w: *Worker, t: *Task, r: *Value, ints: *i64, count: u32, checked: bool) u8 {
     if (!V.is(r[0], F.K_FN)) { ret fail.raise_what(w, t, r[0], " is not a function to run"); }
-    val made: *F.Fn = V.head(r[0])::*F.Fn;
-    if (!checked) {
-        val st: u8 = settle(w, t, ?w.vm.image.funs[made.head.aux], ?r[1], count);
-        if (st != 0) { ret st; }
-    }
-    val started: *Task = sync.spawn(w, made, ?r[1], count);
+    val made:    *F.Fn = V.head(r[0])::*F.Fn;
+    var started: *Task = nil;
+    if (checked)        { started = sync.spawn(w, made, ?r[1], count, ints); }
+    or                  { started = sync.spawn(w, made, ?r[1], count, nil); }
     if (started == nil) { ret sync.starve(w.vm); }
+    if (!checked) {
+        val st: u8 = settle(w, t, ?w.vm.image.funs[made.head.aux], ?started.stack[1], count, started.istack);
+        if (st != 0) {
+            sync.retire(w.vm, w, started);
+            ret st;
+        }
+    }
     r[0] = V.obj(started::ptr);
     sync.ready(w.vm, started);
     ret 0;
@@ -327,9 +387,11 @@ fun invoke(w: *Worker, t: *Task, at: u32, count: u32, name: *F.Str) u8 {
     val o:  Value  = r[1];
     val k:  u8     = V.kind(o);
     val fr: *Frame = ?t.frames[t.depth];
+    # what is called has its ints above every int register of the caller
+    val iat: u32 = fr.ibase + vm.protos[fr.fn.head.aux].niregs;
     if (k == F.K_STRICT) {
         val member: u32 = ops.member_of(vm, V.head(o).aux, name);
-        if (member != F.NONE) { ret enter(w, t, at, V.obj(vm.protos[member].fn::ptr), count + 1, 0); }
+        if (member != F.NONE) { ret enter(w, t, at, iat, V.obj(vm.protos[member].fn::ptr), count + 1, 0); }
     }
     val key: Value = V.obj(name::ptr);
     if (k == F.K_ARRAY && ops.is_text(key, "push") && count == 1) { ret push(w, t, o, r[2], 0); }
@@ -359,7 +421,7 @@ fun invoke(w: *Worker, t: *Task, at: u32, count: u32, name: *F.Str) u8 {
         r[i + 1] = r[i + 2];
         i        = i + 1;
     }
-    ret enter(w, t, at, r[0], count, 0);
+    ret enter(w, t, at, iat, r[0], count, 0);
 }
 
 # point a frame back at the instruction it is running. an instruction that
@@ -387,9 +449,10 @@ fun skip(pc: *u32, by: i32) *u32 {
 # array's item type
 fun push(w: *Worker, t: *Task, to: Value, v: Value, checked: bool) u8 {
     if (!V.is(to, F.K_ARRAY)) { ret fail.raise_what(w, t, to, " is not an array to push to"); }
-    val a: *O.Array = V.head(to)::*O.Array;
-    if (!checked && v != V.NIL && !ops.conforms(w.vm, v, a.head.aux)) { ret wrong_item(w, t, a.head.aux, v); }
-    if (!O.array_push(?w.local, a, v))                                { ret sync.starve(w.vm); }
+    val a:    *O.Array = V.head(to)::*O.Array;
+    var into: Value    = v;
+    if (!checked && !ops.admit(w.vm, v, a.head.aux, ?into)) { ret wrong_item(w, t, a.head.aux, v); }
+    if (!O.array_push(?w.local, a, into))                   { ret sync.starve(w.vm); }
     ret 0;
 }
 
@@ -400,7 +463,7 @@ fun pop(l: *Local, t: *Task, from: Value, out: *Value) u8 {
     val n: u64      = a.len;
     @out = V.NIL;
     if (n > 0) {
-        @out = O.array_at(a, n - 1);
+        @out = O.array_at(l, a, n - 1);
         # it leaves the array for a register, which takes no barrier
         heap.drop(l, @out);
         a.len = n - 1;
@@ -408,21 +471,22 @@ fun pop(l: *Local, t: *Task, from: Value, out: *Value) u8 {
     ret 0;
 }
 
-# item at of an array, for reading or writing. nil when there is none, and then
-# the task has failed
-fun item(w: *Worker, t: *Task, of: Value, at: Value) *Value {
+# the array an instruction works on, at position at counted from 1, with the
+# place counted from 0. nil when there is no such item, and then the task has failed
+fun item(w: *Worker, t: *Task, of: Value, at: i64, place: *u64) *O.Array {
     if (!V.is(of, F.K_ARRAY)) {
         fail.raise(t, "nil has no items");
         ret nil;
     }
     val a:  *O.Array = V.head(of)::*O.Array;
     val it: *O.Items = a.items;
-    val i:  u64      = ops.place(at, a.len);
-    if (i == a.len || i >= it.cap) {
-        no_item(w, t, at, a.len);
+    val i:  u64      = (at - 1)::u64;
+    if (i >= a.len || i >= it.cap) {
+        no_place(w, t, at, a.len);
         ret nil;
     }
-    ret ?O.values(it)[i];
+    @place = i;
+    ret a;
 }
 
 # arithmetic on two values that should be numbers
@@ -460,6 +524,7 @@ pub fun step(w: *Worker, t: *Task) u8 {
     val l:  *Local = ?w.local;
     val fr: *Frame = ?t.frames[t.depth];
     val r:  *Value = ?t.stack[fr.base];
+    val ir: *i64   = ?t.istack[fr.ibase];
     val i:  u32    = @fr.pc;
     fr.pc = ?fr.pc[1];
     val op: u8  = C.op(i);
@@ -553,16 +618,14 @@ pub fun step(w: *Worker, t: *Task) u8 {
         if (yes::u32 == a)                { fr.pc = skip(fr.pc, 1); }
     }
     or (op == C.FORPREP) {
-        if (!V.is_num(r[a]) || !V.is_num(r[a + 1])) { ret fail.raise(t, "a range needs a number at both ends, and one is nil"); }
-        if (V.as_num(r[a]) <= V.as_num(r[a + 1]))   { r[a + 2] = r[a]; }
-        or                                          { fr.pc = skip(fr.pc, C.sbx(i)); }
+        if (ir[a] <= ir[a + 1]) { ir[a + 2] = ir[a]; }
+        or                      { fr.pc = skip(fr.pc, C.sbx(i)); }
     }
     or (op == C.FORLOOP) {
-        val x: f64 = V.as_num(r[a]) + 1.0;
-        if (x <= V.as_num(r[a + 1])) {
-            r[a]     = V.num(x);
-            r[a + 2] = V.num(x);
-            fr.pc    = skip(fr.pc, C.sbx(i));
+        if (ir[a] < ir[a + 1]) {
+            ir[a]     = ir[a] + 1;
+            ir[a + 2] = ir[a];
+            fr.pc     = skip(fr.pc, C.sbx(i));
         }
     }
     or (op == C.GETF) {
@@ -573,42 +636,76 @@ pub fun step(w: *Worker, t: *Task) u8 {
         if (!V.is_obj(r[a])) { ret fail.raise(t, "nil has no fields to set"); }
         heap.store(l, V.head(r[a]), ?O.fields(V.head(r[a])::*O.Strict)[b], r[c]);
     }
-    or (op == C.GETI) {
-        val at: *Value = item(w, t, r[b], r[c]);
-        if (at == nil) { ret S.FAILED; }
-        r[a] = @at;
+    or (op == C.GETI || op == C.GETIC || op == C.GETII) {
+        var at:  u64      = 0;
+        val arr: *O.Array = item(w, t, r[b], ir[c], ?at);
+        if (arr == nil)    { ret S.FAILED; }
+        if (op == C.GETII) { ir[a] = O.ints(arr.items)[at]; }
+        or                 { r[a] = O.array_at(l, arr, at); }
     }
-    or (op == C.SETI || op == C.SETIC) {
-        val at: *Value = item(w, t, r[a], r[b]);
-        if (at == nil)                                                                   { ret S.FAILED; }
-        if (op == C.SETIC && r[c] != V.NIL && !ops.conforms(vm, r[c], V.head(r[a]).aux)) { ret wrong_item(w, t, V.head(r[a]).aux, r[c]); }
-        # the run is read again, and a place that is not in it takes no card: the
-        # array outgrew the run the store went to, and does not hold what it stored
-        val arr: *O.Array = V.head(r[a])::*O.Array;
-        O.item_store(l, arr, arr.items, at, r[c]);
+    or (op == C.SETI || op == C.SETIC || op == C.SETII) {
+        var at:  u64      = 0;
+        val arr: *O.Array = item(w, t, r[a], ir[b], ?at);
+        if (arr == nil)    { ret S.FAILED; }
+        if (op == C.SETII) { O.ints(arr.items)[at] = ir[c]; }
+        or {
+            var into: Value = r[c];
+            if (op == C.SETIC && !ops.admit(vm, r[c], arr.head.aux, ?into)) { ret wrong_item(w, t, arr.head.aux, r[c]); }
+            # the run is read again, and a place that is not in it takes no card: the
+            # array outgrew the run the store went to, and does not hold what it stored
+            O.array_put(l, arr, arr.items, at, into);
+        }
     }
     or (op == C.LEN) {
         if (!V.is_obj(r[b])) { ret fail.raise(t, "nil has no length"); }
-        r[a] = V.num((V.head(r[b])::*O.Array).len::f64);
+        ir[a] = (V.head(r[b])::*O.Array).len::i64;
     }
     or (op == C.SLEN) {
         if (!V.is_obj(r[b])) { ret fail.raise(t, "nil has no length"); }
-        r[a] = V.num((V.head(r[b])::*F.Str).len::f64);
+        ir[a] = (V.head(r[b])::*F.Str).len::i64;
     }
-    or (op == C.PUSH)  { ret push(w, t, r[a], r[b], 1); }
-    or (op == C.PUSHC) { ret push(w, t, r[a], r[b], 0); }
-    or (op == C.POP)   { ret pop(l, t, r[b], ?r[a]); }
-    or (op == C.ITERA || op == C.ITER) {
+    or (op == C.PUSH)                { ret push(w, t, r[a], r[b], 1); }
+    or (op == C.PUSHC)               { ret push(w, t, r[a], r[b], 0); }
+    or (op == C.POP || op == C.POPC) { ret pop(l, t, r[b], ?r[a]); }
+    or (op == C.PUSHI) {
+        if (!V.is(r[a], F.K_ARRAY))                              { ret fail.raise(t, "nil is not an array to push to"); }
+        if (!O.array_push_int(l, V.head(r[a])::*O.Array, ir[b])) { ret sync.starve(vm); }
+    }
+    or (op == C.POPI) {
+        if (!V.is(r[b], F.K_ARRAY)) { ret fail.raise(t, "nil is not an array to pop from"); }
+        val arr: *O.Array = V.head(r[b])::*O.Array;
+        if (arr.len == 0 || arr.len > arr.items.cap) { ret fail.raise(t, "this []int is empty, and an int cannot be nil, so there is nothing to pop"); }
+        arr.len = arr.len - 1;
+        ir[a]   = O.ints(arr.items)[arr.len];
+    }
+    or (op == C.ITERA || op == C.ITERAI) {
+        # a walk that has another item goes on to the JMP back after it
+        if (!V.is(r[a], F.K_ARRAY)) { ret fail.raise_what(w, t, r[a], " is not an array, a record or text to walk"); }
+        val arr: *O.Array = V.head(r[a])::*O.Array;
+        val at:  u64      = ir[b]::u64;
+        if (at >= arr.len || at >= arr.items.cap) { fr.pc = skip(fr.pc, 1); }
+        or {
+            ir[b]     = (at + 1)::i64;
+            ir[b + 1] = (at + 1)::i64;
+            if (op == C.ITERAI) { ir[c] = O.ints(arr.items)[at]; }
+            or                  { r[c] = O.array_at(l, arr, at); }
+        }
+    }
+    or (op == C.ITER) {
         val more: u8 = next(w, t, ?r[a]);
         if (more == MORE) { fr.pc = skip(fr.pc, C.sbx(i)); }
         or                { ret more; }
     }
-    or (op == C.CALLF) { ret enter(w, t, fr.base + a, V.obj(vm.protos[C.bx(i)].fn::ptr), vm.protos[C.bx(i)].nparams, 1); }
+    or (op == C.CALLF) {
+        val ib: u32 = C.ax(@fr.pc);
+        fr.pc = skip(fr.pc, 1);
+        ret enter(w, t, fr.base + a, fr.ibase + ib, V.obj(vm.protos[C.bx(i)].fn::ptr), vm.protos[C.bx(i)].nparams, 1);
+    }
     or (op == C.CALL) {
         if (!V.is_obj(r[a])) { ret fail.raise(t, "nil is not a function to call"); }
-        ret enter(w, t, fr.base + a, r[a], b, 1);
+        ret enter(w, t, fr.base + a, fr.ibase + c, r[a], b, 1);
     }
-    or (op == C.CALLX) { ret enter(w, t, fr.base + a, r[a], b, 0); }
+    or (op == C.CALLX) { ret enter(w, t, fr.base + a, fr.ibase + c, r[a], b, 0); }
     or (op == C.RET || op == C.RET0) {
         var v: Value = V.NIL;
         if (op == C.RET) { v = r[a]; }
@@ -618,6 +715,88 @@ pub fun step(w: *Worker, t: *Task) u8 {
         }
         t.stack[fr.base - 1] = v;
         t.depth              = t.depth - 1;
+    }
+    or (op == C.RETI) {
+        # a caller that takes a value, the host's and a task's end included, has the int made one
+        val n: i64 = ir[a];
+        if (t.depth == 0) {
+            t.result = O.int(l, n);
+            ret S.DONE;
+        }
+        ir[0]   = n;
+        t.depth = t.depth - 1;
+        val back: *Frame = ?t.frames[t.depth];
+        val prev: u8     = C.op(@skip(back.pc, -1));
+        if (prev == C.CALLX || prev == C.INVOKE) { t.stack[fr.base - 1] = O.int(l, n); }
+    }
+    or (op == C.MOVEI)    { ir[a] = ir[b]; }
+    or (op == C.LOADII)   { ir[a] = C.sbx(i)::i64; }
+    or (op == C.LOADKI)   { ir[a] = vm.image.ints[C.bx(i)]; }
+    or (op == C.GETGI)    { ir[a] = vm.iglobals[C.bx(i)]; }
+    or (op == C.SETGI)    { vm.iglobals[C.bx(i)] = ir[a]; }
+    or (op == C.CELLI)    { r[a] = O.boxed(O.cell_int(l, ir[b])::ptr); }
+    or (op == C.CELLGETI) { ir[a] = (V.head(r[b])::*O.Cell).value::i64; }
+    or (op == C.CELLSETI) { (V.head(r[a])::*O.Cell).value = ir[b]::u64; }
+    or (op == C.UPGETI)   { ir[a] = (V.head(O.cells(fr.fn)[b])::*O.Cell).value::i64; }
+    or (op == C.UPSETI)   { (V.head(O.cells(fr.fn)[a])::*O.Cell).value = ir[b]::u64; }
+    or (op == C.ADDI)     { ir[a] = (ir[b]::u64 + ir[c]::u64)::i64; }
+    or (op == C.SUBI)     { ir[a] = (ir[b]::u64 - ir[c]::u64)::i64; }
+    or (op == C.MULI)     { ir[a] = (ir[b]::u64 * ir[c]::u64)::i64; }
+    or (op == C.NEGI)     { ir[a] = (0 - ir[b]::u64)::i64; }
+    or (op == C.IDIVI || op == C.MODI) {
+        val x: i64 = ir[b];
+        val y: i64 = ir[c];
+        if (y == 0) { ret fail.raise(t, "an int cannot be divided by 0"); }
+        var q: i64 = 0;
+        var m: i64 = 0;
+        if (y != -1) {
+            q = x / y;
+            m = x - q * y;
+            if (m != 0 && (m < 0) != (y < 0)) {
+                q = q - 1;
+                m = m + y;
+            }
+        }
+        or                 { q = (0 - x::u64)::i64; }
+        if (op == C.IDIVI) { ir[a] = q; }
+        or                 { ir[a] = m; }
+    }
+    or (op == C.EQI) { r[a] = V.truth(ir[b] == ir[c]); }
+    or (op == C.NEI) { r[a] = V.truth(ir[b] != ir[c]); }
+    or (op == C.LTI) { r[a] = V.truth(ir[b] < ir[c]); }
+    or (op == C.LEI) { r[a] = V.truth(ir[b] <= ir[c]); }
+    or (op == C.JLTI || op == C.JLEI || op == C.JEQI) {
+        var yes: bool = ir[b] == ir[c];
+        if (op == C.JLTI)  { yes = ir[b] < ir[c]; }
+        or (op == C.JLEI)  { yes = ir[b] <= ir[c]; }
+        if (yes::u32 == a) { fr.pc = skip(fr.pc, 1); }
+    }
+    or (op == C.GETFI) {
+        if (!V.is_obj(r[b])) { ret fail.raise(t, "nil has no fields to read"); }
+        ir[a] = O.fields(V.head(r[b])::*O.Strict)[c]::i64;
+    }
+    or (op == C.SETFI) {
+        if (!V.is_obj(r[a])) { ret fail.raise(t, "nil has no fields to set"); }
+        O.fields(V.head(r[a])::*O.Strict)[b] = ir[c]::u64;
+    }
+    or (op == C.TAGI) { r[a] = O.int(l, ir[b]); }
+    or (op == C.UNTAGI) {
+        if (!V.is_int(r[b])) { ret wrong_type(w, t, vm.image.head.int, r[b]); }
+        ir[a] = V.as_int(r[b]);
+    }
+    or (op == C.TOF) { r[a] = V.num(ir[b]::f64); }
+    or (op == C.TOI) {
+        var n: i64 = 0;
+        if (V.is_int(r[b]) && c == 0) {
+            ir[a] = V.as_int(r[b]);
+            ret 0;
+        }
+        if (!V.is_num(r[b])) { ret wrong_type(w, t, vm.image.head.int, r[b]); }
+        val x: f64 = V.as_num(r[b]);
+        # a position must be whole, and as int cuts a fraction off
+        if (c == 1 && !V.whole(x, ?n))                                             { ret fail.raise_text(w, t, "a whole number is needed here, and this is ", x); }
+        if (c == 0 && !(x >= -9223372036854775808.0 && x < 9223372036854775808.0)) { ret fail.raise_text(w, t, "an int cannot hold ", x); }
+        ir[a] = x::i64;
     }
     or (op == C.CALLN) {
         val nat:  *S.Bound = ?vm.bound[C.bx(i)];
@@ -641,7 +820,7 @@ pub fun step(w: *Worker, t: *Task) u8 {
     }
     or (op == C.INVOKE) { ret invoke(w, t, fr.base + a, b, F.text(?vm.image, C.ax(@fr.pc))); }
     or (op == C.CHECK) {
-        if (r[a] != V.NIL && !ops.conforms(vm, r[a], C.bx(i))) { ret wrong_type(w, t, C.bx(i), r[a]); }
+        if (!ops.admit(vm, r[a], C.bx(i), ?r[a])) { ret wrong_type(w, t, C.bx(i), r[a]); }
     }
     or (op == C.TRY) { sync.open(vm, t, S.Handler{kind: S.H_TRY, reg: a::u8, depth: t.depth, pc: skip(fr.pc, C.sbx(i))}); }
     or (op == C.LEAVE) {
@@ -665,7 +844,22 @@ pub fun step(w: *Worker, t: *Task) u8 {
     or (op == C.ADDX || op == C.LTX || op == C.LEX) {
         val x: Value = r[b];
         val y: Value = r[c];
-        if (V.is_num(x) && V.is_num(y)) {
+        if (V.is_int(x) && V.is_int(y)) {
+            val n: i64 = V.as_int(x);
+            val m: i64 = V.as_int(y);
+            if (op == C.ADDX) { r[a] = O.int(l, (n::u64 + m::u64)::i64); }
+            or (op == C.LTX)  { r[a] = V.truth(n < m); }
+            or                { r[a] = V.truth(n <= m); }
+        }
+        or (ops.numeric(x) && ops.numeric(y)) {
+            # an int beside a num counts as the num it equals
+            val n: f64 = ops.float(x);
+            val m: f64 = ops.float(y);
+            if (op == C.ADDX) { r[a] = V.num(n + m); }
+            or (op == C.LTX)  { r[a] = V.truth(n < m); }
+            or                { r[a] = V.truth(n <= m); }
+        }
+        or (V.is_num(x) && V.is_num(y)) {
             if (op == C.ADDX) { r[a] = V.num(V.as_num(x) + V.as_num(y)); }
             or (op == C.LTX)  { r[a] = V.truth(V.as_num(x) < V.as_num(y)); }
             or                { r[a] = V.truth(V.as_num(x) <= V.as_num(y)); }
@@ -702,7 +896,7 @@ pub fun step(w: *Worker, t: *Task) u8 {
     or (op == C.IS)      { r[a] = V.truth(ops.conforms(vm, r[b], C.ax(@fr.pc))); }
     or (op == C.NEWREC)  { r[a] = O.boxed(O.rec_new(l, b)::ptr); }
     or (op == C.NEWS)    { r[a] = O.boxed(ops.strict(vm, l, C.bx(i))::ptr); }
-    or (op == C.NEWARR)  { r[a] = O.boxed(O.array_new(l, C.bx(i), 0)::ptr); }
+    or (op == C.NEWARR)  { r[a] = O.boxed(O.array_new(l, C.bx(i), 0, ops.is_int(vm, C.bx(i)))::ptr); }
     or (op == C.NEWCHAN) { r[a] = O.boxed(sync.chan_new(l, C.bx(i))::ptr); }
     or (op == C.GETK || op == C.GETV) {
         if (!V.is_obj(r[b])) { ret fail.raise(t, "nil has no keys to read"); }
@@ -722,27 +916,29 @@ pub fun step(w: *Worker, t: *Task) u8 {
     or (op == C.GETS) {
         if (!V.is(r[b], F.K_STR)) { ret fail.raise(t, "nil has no bytes to read"); }
         val s:  *F.Str = V.head(r[b])::*F.Str;
-        val at: u64    = ops.place(r[c], s.len);
-        if (at == s.len) { ret no_item(w, t, r[c], s.len); }
+        val at: u64    = (ir[c] - 1)::u64;
+        if (at >= s.len) { ret no_place(w, t, ir[c], s.len); }
         r[a] = char(l, O.bytes(s)[at]);
     }
-    or (op == C.SLICE) { ret slice(w, t, r[b], r[c], r[c + 1], ?r[a]); }
+    or (op == C.SLICE) { ret slice(w, t, r[b], ir[c], ir[c + 1], ?r[a]); }
     or (op == C.RANGE) {
-        if (!V.is_num(r[b]) || !V.is_num(r[c])) { ret fail.raise(t, "a range needs a number at both ends, and one is nil"); }
-        val lo: f64 = V.as_num(r[b]);
-        val hi: f64 = V.as_num(r[c]);
-        if (hi - lo > LONGEST) { ret fail.raise(t, "this range is too long to make into an array"); }
-        val made: *O.Array = O.array_new(l, vm.image.head.num, 0);
+        val lo: i64 = ir[b];
+        val hi: i64 = ir[c];
+        if (hi > lo && (hi::u64 - lo::u64) > LONGEST) { ret fail.raise(t, "this range is too long to make into an array"); }
+        var n: u64 = 0;
+        if (hi >= lo) { n = (hi::u64 - lo::u64) + 1; }
+        val made: *O.Array = O.array_new(l, vm.image.head.int, n, 1);
         if (made == nil) { ret sync.starve(vm); }
-        var x: f64 = lo;
-        for (x <= hi) {
-            if (!O.array_push(l, made, V.num(x))) { ret sync.starve(vm); }
-            x = x + 1.0;
+        var at: u64 = 0;
+        for (at < n) {
+            O.ints(made.items)[at] = (lo::u64 + at)::i64;
+            at                     = at + 1;
         }
-        r[a] = V.obj(made::ptr);
+        made.len = n;
+        r[a]     = V.obj(made::ptr);
     }
-    or (op == C.RUN)  { ret run(w, t, ?r[a], b, 1); }
-    or (op == C.RUNX) { ret run(w, t, ?r[a], b, 0); }
+    or (op == C.RUN)  { ret run(w, t, ?r[a], ?ir[c], b, 1); }
+    or (op == C.RUNX) { ret run(w, t, ?r[a], nil, b, 0); }
     or (op == C.WAIT) {
         park(fr);
         ret again(fr, wait(w, t, r[b], ?r[a]));

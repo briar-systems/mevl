@@ -29,6 +29,7 @@ pub fun conforms(vm: *Vm, v: Value, type: u32) bool {
     val k: u8         = t.kind;
     if (k == F.T_ANY)  { ret v != V.NIL; }
     if (k == F.T_NUM)  { ret V.is_num(v); }
+    if (k == F.T_INT)  { ret V.is_int(v); }
     if (k == F.T_BOOL) { ret v == V.TRUE || v == V.FALSE; }
     if (!V.is_obj(v))  { ret 0; }
     val o: *F.Head = V.head(v);
@@ -44,6 +45,56 @@ pub fun conforms(vm: *Vm, v: Value, type: u32) bool {
     ret 0;
 }
 
+# let a value into a place of a type: as it is when it is of the type or nil,
+# and an int where a num goes as the num it equals. an int's place takes no nil
+# ---
+# vm:   the vm whose image holds the type
+# v:    the value
+# type: the type of the place, as an index into the image's types
+# out:  where the value as the place takes it goes. it may be v itself
+# ret:  1 when it was let in, 0 when it is not of the type
+pub fun admit(vm: *Vm, v: Value, type: u32, out: *Value) bool {
+    if (v == V.NIL) {
+        @out = v;
+        ret vm.image.types[type].kind != F.T_INT;
+    }
+    if (conforms(vm, v, type)) {
+        @out = v;
+        ret 1;
+    }
+    if (vm.image.types[type].kind == F.T_NUM && V.is_int(v)) {
+        @out = V.num(V.as_int(v)::f64);
+        ret 1;
+    }
+    ret 0;
+}
+
+# whether a type of the image is int
+# ---
+# vm:   the vm whose image holds the type
+# type: the type, as an index into the image's types
+# ret:  1 when it is
+pub fun is_int(vm: *Vm, type: u32) bool {
+    ret vm.image.types[type].kind == F.T_INT;
+}
+
+# whether a value is a num or an int
+# ---
+# v:   the value
+# ret: 1 when it is
+pub fun numeric(v: Value) bool {
+    ret V.is_num(v) || V.is_int(v);
+}
+
+# a num or an int as a float
+# ---
+# v:   a value for which numeric holds
+# ret: the number it is, an int rounded to the nearest float
+pub fun float(v: Value) f64 {
+    if (V.is_num(v)) { ret V.as_num(v); }
+    ret V.as_int(v)::f64;
+}
+
 # a type of the image the way it is written in source
 # ---
 # vm:   the vm whose image holds the type
@@ -57,6 +108,7 @@ pub fun type_name(vm: *Vm, b: *Buf, type: u32) {
     val t: *F.TypeRec = ?vm.image.types[type];
     val k: u8         = t.kind;
     if (k == F.T_NUM)    { buf.text(b, "num"); }
+    or (k == F.T_INT)    { buf.text(b, "int"); }
     or (k == F.T_STR)    { buf.text(b, "str"); }
     or (k == F.T_BOOL)   { buf.text(b, "bool"); }
     or (k == F.T_ANY)    { buf.text(b, "any"); }
@@ -88,6 +140,35 @@ pub fun type_name(vm: *Vm, b: *Buf, type: u32) {
     or { buf.text(b, "nothing"); }
 }
 
+# a type of the image with a or an before it, the way a message names it
+# ---
+# vm:   the vm whose image holds the type
+# b:    where the words are added
+# type: the type, as an index into the image's types
+pub fun a_type(vm: *Vm, b: *Buf, type: u32) {
+    val at: u64 = b.len;
+    type_name(vm, b, type);
+    var first: u8 = 0;
+    if (b.len > at) { first = b.items[at]; }
+    val vowel: bool = first == 'a' || first == 'e' || first == 'i' || first == 'o' || first == 'u';
+    # the article goes in front, the name moved up to make room
+    var room: u64 = 2;
+    if (vowel) { room = 3; }
+    var i: u64 = 0;
+    for (i < room) {
+        buf.byte(b, ' ');
+        i = i + 1;
+    }
+    i = b.len - room;
+    for (i > at) {
+        i                 = i - 1;
+        b.items[i + room] = b.items[i];
+    }
+    b.items[at]            = 'a';
+    b.items[at + room - 1] = ' ';
+    if (vowel) { b.items[at + 1] = 'n'; }
+}
+
 # what a value is, for a message: "nil", "a num", "a []str"
 # ---
 # vm: the vm whose image names the value's type
@@ -98,16 +179,23 @@ pub fun what(vm: *Vm, b: *Buf, v: Value) {
         buf.text(b, "nil");
         ret;
     }
+    if (V.is_int(v)) {
+        buf.text(b, "an int");
+        ret;
+    }
+    if (V.is_obj(v) && V.head(v).kind == F.K_STRICT) {
+        a_type(vm, b, V.head(v).aux);
+        ret;
+    }
     buf.text(b, "a ");
     if (V.is_num(v))  { buf.text(b, "num"); }
     or (!V.is_obj(v)) { buf.text(b, "bool"); }
     or {
         val o: *F.Head = V.head(v);
-        if (o.kind == F.K_STR)    { buf.text(b, "str"); }
-        or (o.kind == F.K_REC)    { buf.text(b, "rec"); }
-        or (o.kind == F.K_TASK)   { buf.text(b, "task"); }
-        or (o.kind == F.K_STRICT) { type_name(vm, b, o.aux); }
-        or (o.kind == F.K_FN)     { type_name(vm, b, vm.image.funs[o.aux].type); }
+        if (o.kind == F.K_STR)  { buf.text(b, "str"); }
+        or (o.kind == F.K_REC)  { buf.text(b, "rec"); }
+        or (o.kind == F.K_TASK) { buf.text(b, "task"); }
+        or (o.kind == F.K_FN)   { type_name(vm, b, vm.image.funs[o.aux].type); }
         or (o.kind == F.K_ARRAY) {
             buf.text(b, "[]");
             type_name(vm, b, o.aux);
@@ -132,6 +220,7 @@ pub fun show(vm: *Vm, b: *Buf, v: Value, depth: u32) {
     or (v == V.TRUE)  { buf.text(b, "true"); }
     or (v == V.FALSE) { buf.text(b, "false"); }
     or (V.is_num(v))  { buf.number(b, V.as_num(v)); }
+    or (V.is_int(v))  { buf.int(b, V.as_int(v)); }
     or {
         val o: *F.Head = V.head(v);
         if (o.kind == F.K_STR) {
@@ -141,12 +230,14 @@ pub fun show(vm: *Vm, b: *Buf, v: Value, depth: u32) {
         }
         or (depth > 8) { buf.text(b, "..."); }
         or (o.kind == F.K_ARRAY) {
-            val a: *O.Array = o::*O.Array;
+            val a:  *O.Array = o::*O.Array;
+            val it: *O.Items = a.items;
             buf.byte(b, '[');
             var i: u64 = 0;
-            for (i < a.len) {
-                if (i > 0) { buf.text(b, ", "); }
-                show(vm, b, O.array_at(a, i), depth + 1);
+            for (i < a.len && i < it.cap) {
+                if (i > 0)          { buf.text(b, ", "); }
+                if (O.raw(?a.head)) { buf.int(b, O.ints(it)[i]); }
+                or                  { show(vm, b, O.values(it)[i], depth + 1); }
                 i = i + 1;
             }
             buf.byte(b, ']');
@@ -173,10 +264,12 @@ pub fun show(vm: *Vm, b: *Buf, v: Value, depth: u32) {
             buf.byte(b, '{');
             var i: u32 = 0;
             for (i < t.count) {
+                val at: u32 = declared(vm, t, i);
                 if (i > 0) { buf.text(b, ", "); }
-                buf.add(b, O.text(F.text(?vm.image, vm.image.links[t.links + i])));
+                buf.add(b, O.text(F.text(?vm.image, vm.image.links[t.links + at])));
                 buf.text(b, ": ");
-                show(vm, b, f[i], depth + 1);
+                if (at >= o.spare::u32) { buf.int(b, f[at]::i64); }
+                or                      { show(vm, b, f[at], depth + 1); }
                 i = i + 1;
             }
             buf.byte(b, '}');
@@ -193,15 +286,17 @@ pub fun show(vm: *Vm, b: *Buf, v: Value, depth: u32) {
 fun default_of(vm: *Vm, l: *Local, d: u32) Value {
     val kind: u32 = d & ((1 << F.D_BITS) - 1);
     val at:   u32 = d >> F.D_BITS;
-    if (kind == F.D_NUM)    { ret V.num(vm.image.nums[at]); }
-    if (kind == F.D_STR)    { ret vm.texts[at]; }
-    if (kind == F.D_BOOL)   { ret V.truth(at != 0); }
-    if (kind == F.D_GLOBAL) { ret vm.globals[at]; }
-    if (kind == F.D_NIL)    { ret V.NIL; }
+    if (kind == F.D_NUM)     { ret V.num(vm.image.nums[at]); }
+    if (kind == F.D_INT)     { ret O.int(l, vm.image.ints[at]); }
+    if (kind == F.D_IGLOBAL) { ret O.int(l, vm.iglobals[at]); }
+    if (kind == F.D_STR)     { ret vm.texts[at]; }
+    if (kind == F.D_BOOL)    { ret V.truth(at != 0); }
+    if (kind == F.D_GLOBAL)  { ret vm.globals[at]; }
+    if (kind == F.D_NIL)     { ret V.NIL; }
     val w: *u32 = ?vm.image.links[at];
     var i: u32  = 0;
     if (kind == F.D_ARRAY) {
-        val a: *O.Array = O.array_new(l, w[0], w[1]::u64);
+        val a: *O.Array = O.array_new(l, w[0], w[1]::u64, is_int(vm, w[0]));
         if (a == nil) { ret V.NIL; }
         for (i < w[1]) {
             val item: Value = default_of(vm, l, w[2 + i]);
@@ -228,14 +323,23 @@ fun default_of(vm: *Vm, l: *Local, d: u32) Value {
 # type: the strict type, as an index into the image's types
 # ret:  the record. nil when the heap refused it or a default in it
 pub fun strict(vm: *Vm, l: *Local, type: u32) *O.Strict {
-    val t: *F.TypeRec = ?vm.image.types[type];
-    val s: *O.Strict  = O.strict_new(l, type, t.count);
+    val t:      *F.TypeRec = ?vm.image.types[type];
+    val values: u32        = t.count - t.ints::u32;
+    val s:      *O.Strict  = O.strict_new(l, type, values, t.count);
     if (s == nil || t.defaults == F.NONE) { ret s; }
     val x: *Value = O.fields(s);
     var i: u32    = 0;
     for (i < t.count) {
-        x[i] = default_of(vm, l, vm.image.links[t.defaults + i]);
-        if (heap.refused(l)) { ret nil; }
+        val d:    u32 = vm.image.links[t.defaults + i];
+        val kind: u32 = d & ((1 << F.D_BITS) - 1);
+        # an int field holds its int as it stands
+        if (i >= values && kind == F.D_INT)     { x[i] = vm.image.ints[d >> F.D_BITS]::u64; }
+        or (i >= values && kind == F.D_IGLOBAL) { x[i] = vm.iglobals[d >> F.D_BITS]::u64; }
+        or (i < values) {
+            val v: Value = default_of(vm, l, d);
+            if (heap.refused(l))                                             { ret nil; }
+            if (!admit(vm, v, vm.image.links[t.links + t.count + i], ?x[i])) { x[i] = v; }
+        }
         i = i + 1;
     }
     ret s;
@@ -286,6 +390,11 @@ pub fun cat(l: *Local, x: *F.Str, y: *F.Str) Value {
 # limit: how many places there are
 # ret:   the place, or limit when n is not a whole number from 1 up to limit
 pub fun place(n: Value, limit: u64) u64 {
+    if (V.is_int(n)) {
+        val i: i64 = V.as_int(n);
+        if (i < 1 || i::u64 > limit) { ret limit; }
+        ret i::u64 - 1;
+    }
     if (!V.is_num(n)) { ret limit; }
     val x: f64 = V.as_num(n);
     val i: i64 = x::i64;
@@ -307,6 +416,16 @@ pub fun field_of(vm: *Vm, type: u32, name: View) u32 {
         i = i + 1;
     }
     ret t.count;
+}
+
+# where a field of a strict record lies, by the order the fields were declared in
+# ---
+# vm:  the vm whose image holds the type
+# t:   the strict record's type
+# i:   the field's place among the declared fields, counted from 0
+# ret: the field's place in the record, counted from 0
+pub fun declared(vm: *Vm, t: *F.TypeRec, i: u32) u32 {
+    ret vm.image.links[t.links + t.count * 2 + t.members * 2 + i];
 }
 
 # the function index of a member of a strict record by its name

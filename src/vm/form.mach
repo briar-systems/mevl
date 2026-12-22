@@ -34,7 +34,29 @@ pub fun lay(vm: *Vm, b: *Buf, v: Value, s: *F.Spec) u8 {
     val start: u64  = b.len;
     var right: bool = 0;
     var zeros: bool = 0;
-    if (V.is_num(v)) {
+    if (V.is_int(v)) {
+        val n:    i64 = V.as_int(v);
+        val sign: u64 = b.len;
+        # an int is laid out from its exact digits, never through an f64
+        if (s.form >= F.FORM_HEX) { base_digits(b, n < 0, magnitude(n), s); }
+        or (s.form == F.FORM_EXP) { exponent(b, n::f64, s.places); }
+        or {
+            buf.int(b, n);
+            if (s.places != F.NONE && s.places > 0) {
+                buf.byte(b, '.');
+                var i: u32 = 0;
+                for (i < s.places) {
+                    buf.byte(b, '0');
+                    i = i + 1;
+                }
+            }
+        }
+        if (b.failed)                                             { ret OK; }
+        if ((s.flags & F.SPEC_PLUS) != 0 && b.items[sign] != '-') { open(b, sign, 1, '+'); }
+        right = 1;
+        zeros = (s.flags & F.SPEC_ZERO) != 0;
+    }
+    or (V.is_num(v)) {
         val x:    f64 = V.as_num(v);
         val sign: u64 = b.len;
         if (s.form >= F.FORM_HEX) {
@@ -153,24 +175,35 @@ fun whole(b: *Buf, x: f64, s: *F.Spec) bool {
     var m: f64 = x;
     if (m < 0.0)                                                   { m = 0.0 - m; }
     if (m != m || m >= 18446744073709551616.0 || m::u64::f64 != m) { ret 0; }
-    if (x < 0.0)                                                   { buf.byte(b, '-'); }
+    base_digits(b, x < 0.0, m::u64, s);
+    ret 1;
+}
+
+# how far an int is from 0, which for -2^63 is past what an int holds
+fun magnitude(n: i64) u64 {
+    if (n < 0) { ret 0 - n::u64; }
+    ret n::u64;
+}
+
+# a whole number in the base of x, X, b or o, by its sign and how far it is from 0
+fun base_digits(b: *Buf, negative: bool, m: u64, s: *F.Spec) {
+    if (negative) { buf.byte(b, '-'); }
     var base: u64 = 16;
     if (s.form == F.FORM_BIN) { base = 2; }
     if (s.form == F.FORM_OCT) { base = 8; }
-    var digits: [64]u8;
-    var at:     u64 = 64;
-    var rest:   u64 = m::u64;
+    var out:  [64]u8;
+    var at:   u64 = 64;
+    var rest: u64 = m;
     for {
         val d: u8 = (rest % base)::u8;
         at = at - 1;
-        if (d < 10)                 { digits[at] = '0' + d; }
-        or (s.form == F.FORM_HEXUP) { digits[at] = 'A' + d - 10; }
-        or                          { digits[at] = 'a' + d - 10; }
+        if (d < 10)                 { out[at] = '0' + d; }
+        or (s.form == F.FORM_HEXUP) { out[at] = 'A' + d - 10; }
+        or                          { out[at] = 'a' + d - 10; }
         rest = rest / base;
         if (rest == 0) { brk; }
     }
-    buf.add(b, View{data: ?digits[at], len: 64 - at});
-    ret 1;
+    buf.add(b, View{data: ?out[at], len: 64 - at});
 }
 
 # a number to places digits after the point, never with an exponent

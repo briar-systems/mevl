@@ -167,6 +167,8 @@ fun call(in: *Inliner, n: *Node) {
             given    = given.next;
             v.b.next = nil;
         }
+        # an int cannot be nil, so one left out is its default, a literal, from the start
+        or (q.type.kind == N.T_INT) { v.b = copy(in, q.b); }
         or {
             v.b = N.node(in.p.a, N.NIL, n.start, n.end, n.line);
             if (v.b == nil) {
@@ -183,9 +185,9 @@ fun call(in: *Inliner, n: *Node) {
     q = d.list;
     var v: *Node = first;
     for (q != nil) {
-        v.c = q.b;
-        q   = q.next;
-        v   = v.next;
+        if (q.type.kind != N.T_INT) { v.c = q.b; }
+        q = q.next;
+        v = v.next;
     }
     # a default reads the parameters before it, so it is copied once all are paired
     v = first;

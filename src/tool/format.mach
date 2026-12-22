@@ -308,7 +308,7 @@ fun width(v: View) u64 {
 
 # whether a type can start at a token of this kind
 fun starts_type(k: u8) bool {
-    ret k == T.NAME || k == T.NUM || k == T.STR || k == T.BOOL || k == T.ANY || k == T.REC || k == T.LBRACK || k == T.AT || k == T.FUN;
+    ret k == T.NAME || k == T.NUM || k == T.INT || k == T.STR || k == T.BOOL || k == T.ANY || k == T.REC || k == T.LBRACK || k == T.AT || k == T.FUN;
 }
 
 # whether a value can end at a token of this kind

@@ -115,6 +115,7 @@ pub fun dnit(vm: *Vm) {
     if (vm.bound != nil) { mem.free[S.Bound](vm.a, vm.bound, vm.image.head.natives.count::u64 + 1); }
     if (vm.globals != nil) {
         mem.free[Value](vm.a, vm.globals, vm.image.head.globals::u64 + 1);
+        mem.free[i64](vm.a, vm.iglobals, vm.image.head.iglobals::u64 + 1);
         mem.free[S.Proto](vm.a, vm.protos, vm.image.head.funs.count::u64 + 1);
         mem.free[Value](vm.a, vm.texts, vm.image.head.strs.count::u64 + 1);
     }
@@ -259,7 +260,8 @@ fun join(vm: *Vm) bool {
         val name: View      = O.text(F.text(img, img.natives[i].name));
         val f:    *F.FunRec = ?img.funs[img.natives[i].fun];
         val b:    *S.Bound  = ?vm.bound[i];
-        b.nparams = f.nparams::u32;
+        # an int is passed to a native as a value, by the function the program wraps it in
+        b.nparams = f.nparams::u32 + f.niparams::u32;
         b.result  = img.types[f.type].elem;
         b.loose   = b.result == F.NONE || img.types[b.result].kind == F.T_ANY;
         var j: u64 = 0;
@@ -292,14 +294,14 @@ fun run(vm: *Vm, made: *F.Fn, args: *Value, count: u32, checked: bool, held: boo
     if (t != nil) {
         # what it held goes, which a full collection that is marking must see first
         gc.scan(vm, ?w.local, t);
-        if (!sync.again(w, t, made, args, count)) { t = nil; }
+        if (!sync.again(w, t, made, args, count, nil)) { t = nil; }
     }
-    or            { t = sync.spawn(w, made, args, count); }
+    or            { t = sync.spawn(w, made, args, count, nil); }
     if (t == nil) { ret refuse(vm, S.STARVED); }
     vm.failure = V.NIL;
     vm.message = View{};
     vm.result  = V.NIL;
-    if (!checked && wide.settle(w, t, ?vm.image.funs[made.head.aux], ?t.stack[1], count) != 0) {
+    if (!checked && wide.settle(w, t, ?vm.image.funs[made.head.aux], ?t.stack[1], count, t.istack) != 0) {
         fail.unwind(w, t);
         vm.failure = t.result;
         sync.retire(vm, w, t);
@@ -385,21 +387,29 @@ pub fun unlink(vm: *Vm) {
 pub fun load(vm: *Vm, bytes: *u8, len: u64) bool {
     if (!link(vm, bytes, len)) { ret 0; }
     # globals is made last, as dnit takes it to mean the other two are there
-    vm.protos = mem.make[S.Proto](vm.a, vm.image.head.funs.count::u64 + 1);
-    vm.texts  = mem.make[Value](vm.a, vm.image.head.strs.count::u64 + 1);
-    if (vm.protos != nil && vm.texts != nil) { vm.globals = mem.make[Value](vm.a, vm.image.head.globals::u64 + 1); }
+    vm.protos   = mem.make[S.Proto](vm.a, vm.image.head.funs.count::u64 + 1);
+    vm.texts    = mem.make[Value](vm.a, vm.image.head.strs.count::u64 + 1);
+    vm.iglobals = mem.make[i64](vm.a, vm.image.head.iglobals::u64 + 1);
+    if (vm.protos != nil && vm.texts != nil && vm.iglobals != nil) { vm.globals = mem.make[Value](vm.a, vm.image.head.globals::u64 + 1); }
     if (vm.globals == nil) {
         mem.free[S.Proto](vm.a, vm.protos, vm.image.head.funs.count::u64 + 1);
         mem.free[Value](vm.a, vm.texts, vm.image.head.strs.count::u64 + 1);
-        vm.protos = nil;
-        vm.texts  = nil;
+        mem.free[i64](vm.a, vm.iglobals, vm.image.head.iglobals::u64 + 1);
+        vm.protos   = nil;
+        vm.texts    = nil;
+        vm.iglobals = nil;
         ret refuse(vm, S.STARVED);
     }
     var i: u32 = 0;
     for (i < vm.image.head.funs.count) {
         val f: *F.FunRec = ?vm.image.funs[i];
-        vm.protos[i] = S.Proto{pc: ?vm.image.code[f.code], fn: ?vm.image.values[i], nregs: f.nregs::u32, nparams: f.nparams::u32};
+        vm.protos[i] = S.Proto{pc: ?vm.image.code[f.code], fn: ?vm.image.values[i], nregs: f.nregs::u32, nparams: f.nparams::u32, niregs: f.niregs::u32, niparams: f.niparams::u32};
         i            = i + 1;
+    }
+    i = 0;
+    for (i < vm.image.head.iglobals) {
+        vm.iglobals[i] = 0;
+        i              = i + 1;
     }
     i = 0;
     for (i < vm.image.head.strs.count) {

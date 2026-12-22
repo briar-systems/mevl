@@ -1,7 +1,7 @@
 # working with text. positions count bytes, from 1
 
-# where part first appears in text at or after from, or nil
-fun find(text: str, part: str, from: num = 1) num
+# where part first appears in text at or after from, or 0 when it does not
+fun find(text: str, part: str, from: int = 1) int
 fun upper(text: str) str
 fun lower(text: str) str
 
@@ -18,10 +18,10 @@ fun join(parts: []any, by: str = "") str
 fun replace(text: str, old: str, new: str) str
 
 # the number of the byte at a position
-fun byte(text: str, at: num = 1) num
+fun byte(text: str, at: int = 1) int
 
 # the one-byte text for a number from 0 to 255
-fun char(code: num) str
+fun char(code: int) str
 
 fun starts(text: str, part: str) bool do
     ret text[..part.len] == part
@@ -31,7 +31,7 @@ fun ends(text: str, part: str) bool do
     ret part.len <= text.len and text[text.len - part.len + 1..] == part
 end
 
-fun repeat(text: str, times: num) str do
+fun repeat(text: str, times: int) str do
     var out: str = ""
     for i in 1..times do
         out = out + text

@@ -1,10 +1,10 @@
-# bit work on whole numbers from 0 to 2^32 - 1
+# bit work on ints, as 64 bits in two's complement
+fun band(a: int, b: int) int
+fun bor(a: int, b: int) int
+fun bxor(a: int, b: int) int
+fun bnot(a: int) int
 
-fun band(a: num, b: num) num
-fun bor(a: num, b: num) num
-fun bxor(a: num, b: num) num
-fun bnot(a: num) num
-
-# shift left or right by a count of bits. bits pushed past either end are lost
-fun shl(a: num, by: num) num
-fun shr(a: num, by: num) num
+# shift left or right by a count of bits. bits pushed past either end are lost,
+# and shr fills from the left with 0
+fun shl(a: int, by: int) int
+fun shr(a: int, by: int) int

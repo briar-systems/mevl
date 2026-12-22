@@ -1,6 +1,8 @@
-# a value: eight bytes that are a number, nil, a bool, or a pointer to an object.
-# every bit pattern below FIRST is a number as it stands. the rest are patterns
-# no arithmetic produces, so a number is never mistaken for anything else
+# a value: eight bytes that are a number, nil, a bool, an int, or a pointer to
+# an object. every bit pattern below FIRST is a number as it stands. the rest
+# are patterns no arithmetic produces, so a number is never mistaken for
+# anything else. an int of 49 bits sits in the value itself, and a wider one
+# is an object the value points to
 use F: mevl.image.format;
 use std.math.float;
 use std.types.bool.bool;
@@ -9,11 +11,16 @@ use std.types.bool.bool;
 # bool, or a pointer to an object
 pub def Value: u64;
 
-# the patterns from FIRST up are not numbers. those from OBJECT up point to an
-# object, whose address is in the ADDRESS bits
+# the patterns from FIRST up are not numbers. those from INT up to OBJECT are
+# ints, the int's 49 bits above INT and moved up by BIAS so that none is
+# below. those from OBJECT up point to an object, whose address is in the
+# ADDRESS bits
 val FIRST:   u64 = 0xFFFC_0000_0000_0000;
-val OBJECT:  u64 = 0xFFFD_0000_0000_0000;
+val INT:     u64 = 0xFFFD_0000_0000_0000;
+val OBJECT:  u64 = 0xFFFF_0000_0000_0000;
 val ADDRESS: u64 = 0x0000_FFFF_FFFF_FFFF;
+val SMALL:   u64 = 0x0002_0000_0000_0000;  # how many ints sit in a value
+val BIAS:    u64 = 0x0001_0000_0000_0000;  # how far up an int is moved, so that the most negative is 0
 
 pub val NIL:   Value = 0xFFFC_0000_0000_0000;
 pub val FALSE: Value = 0xFFFC_0000_0000_0001;
@@ -63,6 +70,98 @@ pub fun is_num(v: Value) bool {
 #[inline("always")]
 pub fun is_obj(v: Value) bool {
     ret v >= OBJECT;
+}
+
+# an int too wide to sit in a value. it never changes once made
+# ---
+# head: the object's first word
+# n:    the int
+pub rec Boxed {
+    head: F.Head;
+    n:    i64;
+}
+
+# whether a value is nil, true or false
+# ---
+# v:   the value
+# ret: 1 when it is
+#[inline("always")]
+pub fun is_plain(v: Value) bool {
+    ret v >= FIRST && v < INT;
+}
+
+# whether an int sits in a value itself
+# ---
+# n:   the int
+# ret: 1 when it does, 0 when it needs an object
+#[inline("always")]
+pub fun fits(n: i64) bool {
+    ret n::u64 + BIAS < SMALL;
+}
+
+# an int that fits as a value
+# ---
+# n:   the int, for which fits holds
+# ret: the value
+#[inline("always")]
+pub fun small(n: i64) Value {
+    ret INT + (n::u64 + BIAS);
+}
+
+# whether a value is an int that sits in it
+# ---
+# v:   the value
+# ret: 1 when it is
+#[inline("always")]
+pub fun is_small(v: Value) bool {
+    ret v - INT < SMALL;
+}
+
+# whether a value is an int, in it or pointed to
+# ---
+# v:   the value
+# ret: 1 when it is
+#[inline("always")]
+pub fun is_int(v: Value) bool {
+    ret v - INT < SMALL || (v >= OBJECT && head(v).kind == F.K_INT);
+}
+
+# the int a value is
+# ---
+# v:   a value that is an int
+# ret: the int
+#[inline("always")]
+pub fun as_int(v: Value) i64 {
+    if (v - INT < SMALL) { ret (v - INT - BIAS)::i64; }
+    ret (head(v)::*Boxed).n;
+}
+
+# whether a number is an int, and which
+# ---
+# x:   the number
+# out: where the int goes when it is one
+# ret: 1 when x is whole and within an int's reach
+pub fun whole(x: f64, out: *i64) bool {
+    # 2 to the 63 is the first whole number past the last int
+    if (!(x >= -9223372036854775808.0 && x < 9223372036854775808.0)) { ret 0; }
+    val n: i64 = x::i64;
+    if (n::f64 != x) { ret 0; }
+    @out = n;
+    ret 1;
+}
+
+# whether two values that may be numbers or ints are the same number
+# ---
+# a:   one value
+# b:   the other
+# ret: 1 when both are numbers or ints and they are equal
+pub fun same_number(a: Value, b: Value) bool {
+    if (is_num(a) && is_num(b)) { ret as_num(a) == as_num(b); }
+    if (is_int(a) && is_int(b)) { ret as_int(a) == as_int(b); }
+    var n: i64 = 0;
+    if (is_int(a) && is_num(b)) { ret whole(as_num(b), ?n) && n == as_int(a); }
+    if (is_num(a) && is_int(b)) { ret whole(as_num(a), ?n) && n == as_int(b); }
+    ret 0;
 }
 
 # a pointer to an object as a value

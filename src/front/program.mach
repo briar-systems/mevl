@@ -68,13 +68,15 @@ pub rec Module {
 # loading:  the files whose uses are being loaded right now, to catch a circle
 # types:    every type, each at the index its id says
 # funs:     every function, a file's own top-level code included
-# globals:  how many global variables have been given a slot
+# globals:  how many global variables that hold values have been given a slot
+# iglobals: how many global ints have been given a slot, apart from those
 # failed:   1 once the allocator refused memory for the program, for good. what
 #           could not be made reads as t_error, so the checker carries on as it
 #           does past any problem, and the program is no good
 # t_error:  the type of what did not check
 # t_nil:    the type of nil
 # t_num:    the num type
+# t_int:    the int type
 # t_str:    the str type
 # t_bool:   the bool type
 # t_any:    the any type
@@ -92,10 +94,12 @@ pub rec Program {
     types:    List[*Type];
     funs:     List[*Node];
     globals:  u32;
+    iglobals: u32;
     failed:   bool;
     t_error:  *Type;
     t_nil:    *Type;
     t_num:    *Type;
+    t_int:    *Type;
     t_str:    *Type;
     t_bool:   *Type;
     t_any:    *Type;
@@ -128,6 +132,7 @@ pub fun init(a: *A.Allocator, diags: *Diags, resolver: Resolver) *Program {
     p.t_error  = type(p, N.T_ERROR);
     p.t_nil    = type(p, N.T_NIL);
     p.t_num    = type(p, N.T_NUM);
+    p.t_int    = type(p, N.T_INT);
     p.t_str    = type(p, N.T_STR);
     p.t_bool   = type(p, N.T_BOOL);
     p.t_any    = type(p, N.T_ANY);
@@ -334,6 +339,7 @@ pub fun show(b: *Buf, t: *Type) {
     if (t == nil || t.kind == N.T_NONE) { buf.text(b, "nothing"); }
     or (t.kind == N.T_NIL)              { buf.text(b, "nil"); }
     or (t.kind == N.T_NUM)              { buf.text(b, "num"); }
+    or (t.kind == N.T_INT)              { buf.text(b, "int"); }
     or (t.kind == N.T_STR)              { buf.text(b, "str"); }
     or (t.kind == N.T_BOOL)             { buf.text(b, "bool"); }
     or (t.kind == N.T_ANY)              { buf.text(b, "any"); }
@@ -364,6 +370,27 @@ pub fun show(b: *Buf, t: *Type) {
         }
     }
     or { buf.text(b, "?"); }
+}
+
+# a type as a problem names one: a or an, then the type as written
+# ---
+# p:   the program whose allocator the text is made from
+# t:   the type. nil reads as nothing
+# ret: the text, empty when the allocator refused it, which fails the program
+pub fun a(p: *Program, t: *Type) View {
+    var b: Buf = buf.init(p.a);
+    show(?b, t);
+    var c: u8 = 0;
+    if (b.len > 0) { c = b.items[0]; }
+    var with: Buf = buf.init(p.a);
+    # nil is one value, named without an article
+    val bare: bool = t == nil || t.kind == N.T_NONE || t.kind == N.T_NIL;
+    if (!bare && (c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u')) { buf.text(?with, "an "); }
+    or (!bare)                                                               { buf.text(?with, "a "); }
+    buf.add(?with, buf.view_of(?b));
+    val text: View = buf.view_of(?with);
+    if (b.failed || with.failed) { p.failed = 1; }
+    ret text;
 }
 
 # a type the way it is written in source, as text of its own

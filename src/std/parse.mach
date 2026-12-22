@@ -15,20 +15,37 @@ fun blank(c: u8) bool {
     ret c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
 
-# a number as mevl writes one, with a sign before it and spaces around it allowed
-fun num(c: *Call) Value {
+# the text of value 0 of a call, with the spaces around it and a sign before it
+# taken off. minus is set when the sign was -
+fun digits(c: *Call, minus: *bool) View {
     var text: View = native.arg_text(c, 0);
     for (text.len > 0 && blank(text.data[0])) { text = View{data: ?text.data[1], len: text.len - 1}; }
     for (text.len > 0 && blank(text.data[text.len - 1])) { text.len = text.len - 1; }
-    var minus: bool = 0;
+    @minus = 0;
     if (text.len > 0 && (text.data[0] == '-' || text.data[0] == '+')) {
-        minus = text.data[0] == '-';
-        text  = View{data: ?text.data[1], len: text.len - 1};
+        @minus = text.data[0] == '-';
+        text   = View{data: ?text.data[1], len: text.len - 1};
     }
-    var n: f64 = 0.0;
+    ret text;
+}
+
+# a number as mevl writes one, with a sign before it and spaces around it allowed
+fun num(c: *Call) Value {
+    var minus: bool = 0;
+    val text:  View = digits(c, ?minus);
+    var n:     f64  = 0.0;
     if (!number.read(text, ?n)) { ret handle.NIL; }
     if (minus)                  { n = 0.0 - n; }
     ret handle.num(n);
+}
+
+# an int as mevl writes one, with a sign before it and spaces around it allowed
+fun int(c: *Call) Value {
+    var minus: bool = 0;
+    val text:  View = digits(c, ?minus);
+    var n:     i64  = 0;
+    if (c.failed || !number.whole(text, minus, ?n)) { ret handle.NIL; }
+    ret handle.int(c.vm, n);
 }
 
 # supply the natives of std.parse to a vm
@@ -36,4 +53,5 @@ fun num(c: *Call) Value {
 # vm: the vm they are bound in
 pub fun install(vm: *Vm) {
     machine.bind(vm, "std.parse.num", num);
+    machine.bind(vm, "std.parse.int", int);
 }

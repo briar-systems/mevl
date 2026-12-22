@@ -472,14 +472,16 @@ pub fun stop(vm: *Vm, t: *Task) {
 val MAX_STACK:  u32 = 4194304;
 val MAX_FRAMES: u32 = 200000;
 
-# make room in a task for a call: registers up to need, and one more frame
+# make room in a task for a call: registers up to need, int registers up to
+# ineed, and one more frame
 # ---
-# vm:   the vm whose allocator the room comes from
-# t:    the task that makes the call
-# need: how many registers it needs, counted from the stack's start
-# ret:  1 when there is room, 0 when the task has grown as far as it may or
-#       the allocator refused the room
-pub fun grow(vm: *Vm, t: *Task, need: u32) bool {
+# vm:    the vm whose allocator the room comes from
+# t:     the task that makes the call
+# need:  how many registers it needs, counted from the stack's start
+# ineed: how many int registers it needs, counted from the istack's start
+# ret:   1 when there is room, 0 when the task has grown as far as it may or
+#        the allocator refused the room
+pub fun grow(vm: *Vm, t: *Task, need: u32, ineed: u32) bool {
     if (need > t.nstack) {
         if (need > MAX_STACK) { ret 0; }
         var want: u32 = t.nstack * 2;
@@ -488,6 +490,15 @@ pub fun grow(vm: *Vm, t: *Task, need: u32) bool {
         if (more == nil) { ret 0; }
         t.stack  = more;
         t.nstack = want;
+    }
+    if (ineed > t.nistack) {
+        if (ineed > MAX_STACK) { ret 0; }
+        var want: u32 = t.nistack * 2;
+        if (want < ineed) { want = ineed; }
+        val more: *i64 = mem.grow[i64](vm.a, t.istack, t.nistack::u64, want::u64);
+        if (more == nil) { ret 0; }
+        t.istack  = more;
+        t.nistack = want;
     }
     if (need > t.touched) { t.touched = need; }
     if (t.depth + 2 > t.nframes) {
@@ -517,58 +528,67 @@ pub fun open(vm: *Vm, t: *Task, h: S.Handler) {
     t.open             = t.open + 1;
 }
 
-# a new task that will run a function with count values. it is not yet ready
+# a new task that will run a function. it is not yet ready
 # ---
 # w:     the calling thread's worker. the task and the room it runs in come from it
 # made:  the function it will run
-# args:  the first of the values. a parameter with no value starts as nil
+# args:  the first of the values it is given
 # count: how many values there are
+# ints:  its int parameters, one for each, and then args are its other
+#        parameters, one for each. nil when args are every parameter in their
+#        order, not yet checked, for wide.settle to sort out
 # ret:   the task. nil when the heap or the allocator refused it
-pub fun spawn(w: *Worker, made: *F.Fn, args: *Value, count: u32) *Task {
+pub fun spawn(w: *Worker, made: *F.Fn, args: *Value, count: u32, ints: *i64) *Task {
     val t: *Task = heap.alloc(?w.local, F.K_TASK, $size_of(Task))::*Task;
-    if (t == nil || !start(w, t, made, args, count)) { ret nil; }
+    if (t == nil || !start(w, t, made, args, count, ints)) { ret nil; }
     ret t;
 }
 
 # start a task that has ended over again, as a new task that will run a
-# function with count values. it is not yet ready
+# function. it is not yet ready
 # ---
 # w:     the calling thread's worker. the room the task runs in comes from it
 # t:     the task, which has ended, stands in no line and holds no room
 # made:  the function it will run
-# args:  the first of the values. a parameter with no value starts as nil
+# args:  the first of the values it is given
 # count: how many values there are
+# ints:  its int parameters, as spawn takes them, or nil
 # ret:   1 when it is set to run. 0 when the allocator refused its room
-pub fun again(w: *Worker, t: *Task, made: *F.Fn, args: *Value, count: u32) bool {
+pub fun again(w: *Worker, t: *Task, made: *F.Fn, args: *Value, count: u32, ints: *i64) bool {
     val head: F.Head = t.head;
     memory.raw_zero(t::ptr, $size_of(Task));
     t.head = head;
-    ret start(w, t, made, args, count);
+    ret start(w, t, made, args, count, ints);
 }
 
 # give a task its room and its first frame, as heap.alloc left it. gives 0
 # when the allocator refused the room, and the task holds none
-fun start(w: *Worker, t: *Task, made: *F.Fn, args: *Value, count: u32) bool {
+fun start(w: *Worker, t: *Task, made: *F.Fn, args: *Value, count: u32, ints: *i64) bool {
     val vm: *Vm      = w.vm;
     val f:  *S.Proto = ?vm.protos[made.head.aux];
     # its registers take the args with no barrier, and a collection may come before its first turn
     heap.touch(?w.local, ?t.head);
     t.touched = f.nregs + 1;
+    if (t.touched < count + 1) { t.touched = count + 1; }
     t.nstack  = t.touched;
-    if (t.nstack < S.STACK) { t.nstack = S.STACK; }
+    t.nistack = f.niregs;
+    if (t.nstack < S.STACK)  { t.nstack = S.STACK; }
+    if (t.nistack < S.STACK) { t.nistack = S.STACK; }
     t.nframes = S.FRAMES;
-    if (t.nstack == S.STACK && w.kept > 0) {
+    if (t.nstack == S.STACK && t.nistack == S.STACK && w.kept > 0) {
         # what a kept room's registers hold was alive at the last collection, as with
         # the registers past a task's running frame, and the next collection clears them
         w.kept    = w.kept - 1;
         t.touched = S.STACK;
         t.stack   = w.rooms[w.kept].stack;
+        t.istack  = w.rooms[w.kept].istack;
         t.frames  = w.rooms[w.kept].frames;
     }
     or {
         t.stack  = mem.make[Value](vm.a, t.nstack::u64);
+        t.istack = mem.make[i64](vm.a, t.nistack::u64);
         t.frames = mem.make[Frame](vm.a, t.nframes::u64);
-        if (t.stack == nil || t.frames == nil) {
+        if (t.stack == nil || t.istack == nil || t.frames == nil) {
             retire(vm, nil, t);
             ret 0;
         }
@@ -577,13 +597,20 @@ fun start(w: *Worker, t: *Task, made: *F.Fn, args: *Value, count: u32) bool {
     t.thrown   = V.NIL;
     t.on       = V.NIL;
     t.stack[0] = V.obj(made::ptr);
+    var take: u32 = f.nparams;
+    if (ints == nil) { take = count; }
     var i: u32 = 0;
-    for (i < f.nparams) {
+    for (i < take || i < f.nparams) {
         t.stack[i + 1] = V.NIL;
         if (i < count) { t.stack[i + 1] = args[i]; }
         i = i + 1;
     }
-    t.frames[0] = Frame{pc: f.pc, fn: made, base: 1};
+    i = 0;
+    for (ints != nil && i < f.niparams) {
+        t.istack[i] = ints[i];
+        i           = i + 1;
+    }
+    t.frames[0] = Frame{pc: f.pc, fn: made, base: 1, ibase: 0};
     ret 1;
 }
 
@@ -594,18 +621,21 @@ fun start(w: *Worker, t: *Task, made: *F.Fn, args: *Value, count: u32) bool {
 #     size tasks start with and it has space. nil to give the room back
 # t:  the task, which keeps its result
 pub fun retire(vm: *Vm, w: *Worker, t: *Task) {
-    if (w != nil && t.stack != nil && t.nstack == S.STACK && t.nframes == S.FRAMES && w.kept < S.ROOMS) {
-        w.rooms[w.kept] = S.Room{stack: t.stack, frames: t.frames};
+    if (w != nil && t.stack != nil && t.istack != nil && t.nstack == S.STACK && t.nistack == S.STACK && t.nframes == S.FRAMES && w.kept < S.ROOMS) {
+        w.rooms[w.kept] = S.Room{stack: t.stack, istack: t.istack, frames: t.frames};
         w.kept          = w.kept + 1;
     }
     or {
         mem.free[Value](vm.a, t.stack, t.nstack::u64);
+        mem.free[i64](vm.a, t.istack, t.nistack::u64);
         mem.free[Frame](vm.a, t.frames, t.nframes::u64);
     }
     mem.free[S.Handler](vm.a, t.handlers, t.room::u64);
     t.stack    = nil;
+    t.istack   = nil;
     t.frames   = nil;
     t.handlers = nil;
+    t.nistack  = 0;
     t.nstack   = 0;
     t.nframes  = 0;
     t.room     = 0;
@@ -621,6 +651,7 @@ pub fun vacate(vm: *Vm, w: *Worker) {
     for (w.kept > 0) {
         w.kept = w.kept - 1;
         mem.free[Value](vm.a, w.rooms[w.kept].stack, S.STACK::u64);
+        mem.free[i64](vm.a, w.rooms[w.kept].istack, S.STACK::u64);
         mem.free[Frame](vm.a, w.rooms[w.kept].frames, S.FRAMES::u64);
     }
 }
