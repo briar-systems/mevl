@@ -6,41 +6,43 @@ use mevl.vm.handle.Value;
 use mevl.vm.machine;
 use mevl.vm.state.Call;
 use mevl.vm.state.Vm;
-use V: mevl.vm.value;
-
-val MOST: f64 = 4294967295.0;  # the most a number can be and still be bits
-
-# value at of the call as bits. fails the call when it is not a whole number up to MOST
-fun bits(c: *Call, at: u32) u32 {
-    ret native.arg_whole(c, at, MOST)::u32;
-}
 
 fun band(c: *Call) Value {
-    ret handle.num((bits(c, 0) & bits(c, 1))::f64);
+    ret handle.int(c.vm, native.arg_int(c, 0) & native.arg_int(c, 1));
 }
 
 fun bor(c: *Call) Value {
-    ret handle.num((bits(c, 0) | bits(c, 1))::f64);
+    ret handle.int(c.vm, native.arg_int(c, 0) | native.arg_int(c, 1));
 }
 
 fun bxor(c: *Call) Value {
-    ret handle.num((bits(c, 0) ^ bits(c, 1))::f64);
+    ret handle.int(c.vm, native.arg_int(c, 0) ^ native.arg_int(c, 1));
 }
 
 fun bnot(c: *Call) Value {
-    ret handle.num((~bits(c, 0))::f64);
+    ret handle.int(c.vm, ~native.arg_int(c, 0));
+}
+
+# the count of bits value 1 of the call shifts by, past 63 when every bit goes.
+# fails the call when it is below 0
+fun count(c: *Call) u64 {
+    val by: i64 = native.arg_int(c, 1);
+    if (by < 0) { native.fail(c, "a shift is by a count of bits, which is never below 0"); }
+    ret by::u64;
 }
 
 fun shl(c: *Call) Value {
-    val by: u64 = native.arg_whole(c, 1, 4294967295.0);
-    if (by > 31) { ret handle.num(0.0); }
-    ret handle.num((bits(c, 0) << by::u32)::f64);
+    val a:  u64 = native.arg_int(c, 0)::u64;
+    val by: u64 = count(c);
+    if (c.failed || by > 63) { ret handle.int(c.vm, 0); }
+    ret handle.int(c.vm, (a << by)::i64);
 }
 
 fun shr(c: *Call) Value {
-    val by: u64 = native.arg_whole(c, 1, 4294967295.0);
-    if (by > 31) { ret handle.num(0.0); }
-    ret handle.num((bits(c, 0) >> by::u32)::f64);
+    val a:  u64 = native.arg_int(c, 0)::u64;
+    val by: u64 = count(c);
+    if (c.failed || by > 63) { ret handle.int(c.vm, 0); }
+    ret handle.int(c.vm, (a >> by)::i64);
 }
 
 # supply the natives of std.bits to a vm

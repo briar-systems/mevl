@@ -133,9 +133,7 @@ fun declare_all(c: *Checker) {
         }
         or (n.kind == N.VAR) {
             n.home = N.HOME_GLOBAL;
-            n.slot = c.p.globals;
             if (is_constant(n.name)) { n.flags = n.flags | N.CONSTANT; }
-            c.p.globals = c.p.globals + 1;
             name(c, n, n.name);
         }
         n = n.next;
@@ -212,19 +210,45 @@ fun sign_all(c: *Checker) {
     n = c.m.tree.list;
     for (n != nil) {
         if (n.kind == N.DEF && N.has(n, N.STRICT)) {
-            var f:    *Node = n.list;
-            var slot: u32   = 0;
+            var f:      *Node = n.list;
+            var count:  u32   = 0;
+            var values: u32   = 0;
             for (f != nil) {
                 f.type = resolve(c, f.a);
-                f.slot = slot;
-                if (field(n, f.name) != f) { error(c, f, "this type already has a field named '", f.name, "'"); }
-                if (slot == 256)           { error(c, f, "a def can have at most 256 fields"); }
-                slot = slot + 1;
-                f    = f.next;
+                if (field(n, f.name) != f)  { error(c, f, "this type already has a field named '", f.name, "'"); }
+                if (count == 256)           { error(c, f, "a def can have at most 256 fields"); }
+                if (f.type.kind != N.T_INT) { values = values + 1; }
+                count = count + 1;
+                f     = f.next;
+            }
+            # the fields that hold values come first and the ints after them, so the collector reads only the first part
+            var value: u32 = 0;
+            var int:   u32 = values;
+            f = n.list;
+            for (f != nil) {
+                if (f.type.kind == N.T_INT) {
+                    f.slot = int;
+                    int    = int + 1;
+                }
+                or {
+                    f.slot = value;
+                    value  = value + 1;
+                }
+                f = f.next;
             }
         }
         or (n.kind == N.FUN) { sign(c, n); }
-        or (n.kind == N.VAR) { n.type = resolve(c, n.a); }
+        or (n.kind == N.VAR) {
+            n.type = resolve(c, n.a);
+            if (n.type.kind == N.T_INT) {
+                n.slot       = c.p.iglobals;
+                c.p.iglobals = c.p.iglobals + 1;
+            }
+            or {
+                n.slot      = c.p.globals;
+                c.p.globals = c.p.globals + 1;
+            }
+        }
         n = n.next;
     }
 }
@@ -369,6 +393,7 @@ fun resolve(c: *Checker, n: *Node) *Type {
         or (u.type.kind == N.T_MODULE)   { n.type = named(c, n, find_in(c.p.modules.items[u.slot], n.name)); }
     }
     or (view.is(n.name, "num"))  { n.type = c.p.t_num; }
+    or (view.is(n.name, "int"))  { n.type = c.p.t_int; }
     or (view.is(n.name, "str"))  { n.type = c.p.t_str; }
     or (view.is(n.name, "bool")) { n.type = c.p.t_bool; }
     or (view.is(n.name, "any"))  { n.type = c.p.t_any; }
@@ -399,14 +424,15 @@ fun named(c: *Checker, n: *Node, d: *Node) *Type {
 # it takes up no room in the text, so nothing looked up by place finds it
 fun zero(c: *Checker, at: *Node, t: *Type) *Node {
     var kind: u8 = N.NIL;
-    if (t.kind == N.T_NUM)   { kind = N.NUM; }
-    or (t.kind == N.T_STR)   { kind = N.STR; }
-    or (t.kind == N.T_BOOL)  { kind = N.BOOL; }
-    or (t.kind == N.T_ARRAY) { kind = N.ARRAY; }
-    or (t.kind == N.T_REC)   { kind = N.RECORD; }
+    if (t.kind == N.T_NUM || t.kind == N.T_INT) { kind = N.NUM; }
+    or (t.kind == N.T_STR)                      { kind = N.STR; }
+    or (t.kind == N.T_BOOL)                     { kind = N.BOOL; }
+    or (t.kind == N.T_ARRAY)                    { kind = N.ARRAY; }
+    or (t.kind == N.T_REC)                      { kind = N.RECORD; }
     val n: *Node = N.node(c.p.a, kind, at.end, at.end, at.line);
     if (!made(c, n)) { ret nil; }
     n.type = t;
+    if (t.kind == N.T_INT) { n.op = N.WHOLE; }
     ret n;
 }
 
@@ -419,7 +445,7 @@ fun literal(n: *Node) bool {
     if (k == N.NAME || k == N.MEMBER) {
         # a name that holds an array or a record would give every record the same one
         val d: *Node = n.decl;
-        ret d != nil && d.kind == N.VAR && d.home == N.HOME_GLOBAL && is_constant(d.name) && (d.type.kind == N.T_NUM || d.type.kind == N.T_STR || d.type.kind == N.T_BOOL);
+        ret d != nil && d.kind == N.VAR && d.home == N.HOME_GLOBAL && is_constant(d.name) && (d.type.kind == N.T_NUM || d.type.kind == N.T_INT || d.type.kind == N.T_STR || d.type.kind == N.T_BOOL);
     }
     if (k == N.ARRAY || k == N.RECORD) {
         if (N.has(n, N.CHANNEL) || (k == N.RECORD && n.a != nil)) { ret 0; }
@@ -446,7 +472,7 @@ fun check_all(c: *Checker) {
                 if (f.b == nil) { f.b = zero(c, f, f.type); }
                 or {
                     coerce(c, ?f.b, f.type);
-                    if (!literal(f.b)) { error(c, f.b, "a field's default is written out: a number, a text, true, false, a num, str or bool name in capitals, or an array or record of those"); }
+                    if (!literal(f.b)) { error(c, f.b, "a field's default is written out: a number, a text, true, false, a num, int, str or bool name in capitals, or an array or record of those"); }
                 }
                 f = f.next;
             }
@@ -479,13 +505,19 @@ fun function(c: *Checker, n: *Node) {
     }
     q = n.list;
     for (q != nil) {
-        if (q.b != nil) { coerce(c, ?q.b, q.type); }
+        if (q.b != nil) {
+            coerce(c, ?q.b, q.type);
+            # an int cannot be nil, so a call that leaves one out is given its default as data
+            if (q.type.kind == N.T_INT && q.b.kind != N.NUM && !(q.b.kind == N.UNARY && q.b.a.kind == N.NUM)) {
+                error(c, q.b, "an int's default is written out as a whole number");
+            }
+        }
         q = q.next;
     }
     if (n.b != nil) {
         statements(c, n.b);
         if (f.result != nil && falls(n.b)) {
-            error(c, n, "this function can reach its end without giving back a ", P.shown(c.p, f.result));
+            error(c, n, "this function can reach its end without giving back ", P.a(c.p, f.result));
         }
     }
     c.locals.len = base;
@@ -585,7 +617,7 @@ fun statement(c: *Checker, n: *Node) {
     or (k == N.ASSIGN) { assign(c, n); }
     or (k == N.EXPR)   { expr(c, n.a, nil); }
     or (k == N.IF) {
-        value(c, n.a, nil);
+        condition(c, ?n.a);
         val base: u64 = c.narrow.len;
         narrow(c, n.a, n.b);
         statements(c, n.b);
@@ -597,7 +629,7 @@ fun statement(c: *Checker, n: *Node) {
     or (k == N.RET) {
         if (c.fn.node.kind == N.FILE)         { error(c, n, "ret belongs inside a function"); }
         or (c.fn.result == nil && n.a != nil) { error(c, n, "this function gives nothing back, so ret stands alone"); }
-        or (c.fn.result != nil && n.a == nil) { error(c, n, "ret needs a ", P.shown(c.p, c.fn.result), " to give back"); }
+        or (c.fn.result != nil && n.a == nil) { error(c, n, "ret needs ", P.a(c.p, c.fn.result), " to give back"); }
         or (n.a != nil)                       { coerce(c, ?n.a, c.fn.result); }
     }
     or (k == N.BRK || k == N.CNT) {
@@ -606,14 +638,14 @@ fun statement(c: *Checker, n: *Node) {
     or (k == N.FAIL) {
         val t: *Type = value(c, n.a, nil);
         if (t.kind != N.T_STR && t.kind != N.T_ANY && t != c.p.t_err && t.kind != N.T_ERROR) {
-            error(c, n.a, "fail takes a message or an err, not a ", P.shown(c.p, t));
+            error(c, n.a, "fail takes a message or an err, not ", P.a(c.p, t));
         }
     }
     or (k == N.LOCK) {
         if (n.a != nil) {
             val t: *Type = value(c, n.a, nil);
             if (t.kind != N.T_REC && t.kind != N.T_ARRAY && t.kind != N.T_STRICT && t.kind != N.T_ANY && t.kind != N.T_ERROR) {
-                error(c, n.a, "lock takes a record or an array, not a ", P.shown(c.p, t));
+                error(c, n.a, "lock takes a record or an array, not ", P.a(c.p, t));
             }
         }
         statements(c, n.b);
@@ -639,17 +671,17 @@ fun loop(c: *Checker, n: *Node) {
     val base:  u64 = c.locals.len;
     val outer: u64 = c.block;
     c.block = base;
-    if (n.op == N.FOR_WHILE) { value(c, n.a, nil); }
+    if (n.op == N.FOR_WHILE) { condition(c, ?n.a); }
     or (n.op == N.FOR_IN) {
         val first:  *Node = n.list;
         val second: *Node = first.next;
-        var key:    *Type = c.p.t_num;
+        var key:    *Type = c.p.t_int;
         var item:   *Type = c.p.t_any;
         if (n.a.kind == N.RANGE && n.a.b != nil) {
-            coerce(c, ?n.a.a, c.p.t_num);
-            coerce(c, ?n.a.b, c.p.t_num);
-            n.a.type = P.array_of(c.p, c.p.t_num);
-            item     = c.p.t_num;
+            place(c, ?n.a.a);
+            place(c, ?n.a.b);
+            n.a.type = P.array_of(c.p, c.p.t_int);
+            item     = c.p.t_int;
             if (second != nil) { error(c, second, "a count has one name: for i in 1..10"); }
         }
         or {
@@ -661,7 +693,7 @@ fun loop(c: *Checker, n: *Node) {
                 item = t.elem;
                 if (second != nil) { error(c, second, "a channel gives one thing at a time: for item in channel"); }
             }
-            or (t.kind != N.T_ERROR) { error(c, n.a, "a ", P.shown(c.p, t), " cannot be walked with for"); }
+            or (t.kind != N.T_ERROR) { error(c, n.a, P.a(c.p, t), " cannot be walked with for"); }
         }
         if (second != nil) {
             first.type  = key;
@@ -717,11 +749,23 @@ fun breaks(n: *Node) bool {
 val NO:    u8 = 0;  # what fits answers for a value that cannot go into the place
 val YES:   u8 = 1;  # what fits answers for a value that always can go into the place
 val CHECK: u8 = 2;  # what fits answers for a value that only a run-time check can let into the place
+val TAG:   u8 = 3;  # what fits answers for an int going where a value must say what it is
+val WIDEN: u8 = 4;  # what fits answers for an int going into a num place
 
-# whether a value of type from can go into a place of type to: NO, YES or CHECK
+# whether a value of type from can go into a place of type to: NO, YES, CHECK, TAG or WIDEN
 fun fits(from: *Type, to: *Type) u8 {
-    if (from == to || to.kind == N.T_ANY || from.kind == N.T_NIL || from.kind == N.T_ERROR || to.kind == N.T_ERROR) { ret YES; }
-    if (from.kind == N.T_ANY)                                                                                       { ret CHECK; }
+    if (from == to || from.kind == N.T_ERROR || to.kind == N.T_ERROR) { ret YES; }
+    if (to.kind == N.T_INT) {
+        if (from.kind == N.T_ANY) { ret CHECK; }
+        ret NO;
+    }
+    if (from.kind == N.T_INT) {
+        if (to.kind == N.T_ANY) { ret TAG; }
+        if (to.kind == N.T_NUM) { ret WIDEN; }
+        ret NO;
+    }
+    if (to.kind == N.T_ANY || from.kind == N.T_NIL) { ret YES; }
+    if (from.kind == N.T_ANY)                       { ret CHECK; }
     if ((from.kind == N.T_ARRAY && to.kind == N.T_ARRAY) || (from.kind == N.T_CHAN && to.kind == N.T_CHAN)) {
         if (to.elem.kind == N.T_ANY)   { ret YES; }
         if (from.elem.kind == N.T_ANY) { ret CHECK; }
@@ -729,23 +773,69 @@ fun fits(from: *Type, to: *Type) u8 {
     ret NO;
 }
 
+# put a node over the expression at a link of the tree, in its place in its run
+fun wrap(c: *Checker, at: **Node, kind: u8, op: u8, type: *Type) {
+    val n: *Node = @at;
+    val k: *Node = N.node(c.p.a, kind, n.start, n.end, n.line);
+    if (!made(c, k)) { ret; }
+    k.op   = op;
+    k.a    = n;
+    k.type = type;
+    k.next = n.next;
+    n.next = nil;
+    @at    = k;
+}
+
 # check the expression at a link of the tree as a value for a place of type want
 fun coerce(c: *Checker, at: **Node, want: *Type) {
+    value(c, @at, want);
+    coerce_done(c, at, want);
+}
+
+# coerce an expression whose type is already known
+fun coerce_done(c: *Checker, at: **Node, want: *Type) {
     val n:   *Node = @at;
-    val t:   *Type = value(c, n, want);
-    val how: u8    = fits(t, want);
-    if (how == NO) {
-        error(c, n, "a ", P.shown(c.p, want), " belongs here, and this is a ", P.shown(c.p, t));
+    val how: u8    = fits(n.type, want);
+    if (how == NO)    { error(c, n, P.a(c.p, want), " belongs here, and this is ", P.a(c.p, n.type)); }
+    or (how == CHECK) { wrap(c, at, N.CHECK, 0, want); }
+    or (how == TAG)   { wrap(c, at, N.CONVERT, N.C_TAG, want); }
+    or (how == WIDEN) { wrap(c, at, N.CONVERT, N.C_WIDEN, want); }
+}
+
+# an int where a value must say what it is: an any's place, or a test of it
+fun tagged(c: *Checker, at: **Node) {
+    if ((@at).type.kind == N.T_INT) { wrap(c, at, N.CONVERT, N.C_TAG, c.p.t_any); }
+}
+
+# a test that counts as yes or no
+fun condition(c: *Checker, at: **Node) {
+    value(c, @at, nil);
+    tagged(c, at);
+}
+
+# a position, or an end of a range: an int, or a num that must be whole
+fun place(c: *Checker, at: **Node) {
+    val t: *Type = value(c, @at, c.p.t_int);
+    if (t.kind == N.T_INT || t.kind == N.T_ERROR) { ret; }
+    if (t.kind == N.T_ANY)                        { wrap(c, at, N.CHECK, 0, c.p.t_num); }
+    or (t.kind != N.T_NUM) {
+        error(c, @at, "an int belongs here, and this is ", P.a(c.p, t));
+        ret;
     }
-    or (how == CHECK) {
-        val k: *Node = N.node(c.p.a, N.CHECK, n.start, n.end, n.line);
-        if (!made(c, k)) { ret; }
-        k.a    = n;
-        k.type = want;
-        k.next = n.next;
-        n.next = nil;
-        @at    = k;
+    wrap(c, at, N.CONVERT, N.C_PLACE, c.p.t_int);
+}
+
+# a whole number literal, or one with a minus, made an int where an int is wanted
+fun adapt(n: *Node, t: *Type) bool {
+    if (n.kind == N.NUM && n.op == N.WHOLE && n.type.kind == N.T_NUM) {
+        n.type = t;
+        ret 1;
     }
+    if (n.kind == N.UNARY && n.op == T.MINUS && adapt(n.a, t)) {
+        n.type = t;
+        ret 1;
+    }
+    ret 0;
 }
 
 # an expression that must have a value
@@ -766,25 +856,30 @@ fun value(c: *Checker, n: *Node, want: *Type) *Type {
 fun expr(c: *Checker, n: *Node, want: *Type) *Type {
     val k: u8 = n.kind;
     n.type = c.p.t_error;
-    if (k == N.NUM)  { n.type = c.p.t_num; }
+    if (k == N.NUM) {
+        n.type = c.p.t_num;
+        if (want != nil && want.kind == N.T_INT) { adapt(n, want); }
+    }
     or (k == N.STR)  { n.type = c.p.t_str; }
     or (k == N.BOOL) { n.type = c.p.t_bool; }
     or (k == N.NIL)  { n.type = c.p.t_nil; }
     or (k == N.TEXT) {
-        var part: *Node = n.list;
-        for (part != nil) {
-            value(c, part, nil);
-            part = part.next;
+        var part: **Node = ?n.list;
+        for (@part != nil) {
+            value(c, @part, nil);
+            tagged(c, part);
+            part = ?(@part).next;
         }
         n.type = c.p.t_str;
     }
     or (k == N.FORMAT) {
-        val t:     *Type = value(c, n.a, nil);
+        val t: *Type = value(c, n.a, nil);
+        tagged(c, ?n.a);
         var shape: F.Spec;
         spec.read(n.name, ?shape);
         if (t.kind == N.T_STR && spec.numeric(?shape)) { error(c, n, "a str takes only a fill, an alignment, a width and .places in a format"); }
-        or (t.kind != N.T_STR && t.kind != N.T_NUM && t.kind != N.T_ANY && t.kind != N.T_ERROR && (spec.numeric(?shape) || shape.places != F.NONE)) {
-            error(c, n, "a ", P.shown(c.p, t), " takes only a fill, an alignment and a width in a format");
+        or (t.kind != N.T_STR && t.kind != N.T_NUM && t.kind != N.T_INT && t.kind != N.T_ANY && t.kind != N.T_ERROR && (spec.numeric(?shape) || shape.places != F.NONE)) {
+            error(c, n, P.a(c.p, t), " takes only a fill, an alignment and a width in a format");
         }
         n.type = c.p.t_str;
     }
@@ -793,40 +888,47 @@ fun expr(c: *Checker, n: *Node, want: *Type) *Type {
     or (k == N.INDEX)               { index(c, n); }
     or (k == N.SLICE) {
         val t: *Type = value(c, n.a, nil);
-        if (n.b != nil)                                                    { coerce(c, ?n.b, c.p.t_num); }
-        if (n.c != nil)                                                    { coerce(c, ?n.c, c.p.t_num); }
+        if (n.b != nil)                                                    { place(c, ?n.b); }
+        if (n.c != nil)                                                    { place(c, ?n.c); }
         if (t.kind == N.T_ARRAY || t.kind == N.T_STR || t.kind == N.T_ANY) { n.type = t; }
-        or (t.kind != N.T_ERROR)                                           { error(c, n.a, "only an array or text can be sliced, not a ", P.shown(c.p, t)); }
+        or (t.kind != N.T_ERROR)                                           { error(c, n.a, "only an array or text can be sliced, not ", P.a(c.p, t)); }
     }
     or (k == N.CALL) { call(c, n); }
     or (k == N.UNARY) {
         if (n.op == T.NOT) {
-            value(c, n.a, nil);
+            condition(c, ?n.a);
             n.type = c.p.t_bool;
         }
         or {
-            coerce(c, ?n.a, c.p.t_num);
-            n.type = c.p.t_num;
+            var t: *Type = value(c, n.a, want);
+            if (t.kind != N.T_INT) {
+                coerce_done(c, ?n.a, c.p.t_num);
+                t = c.p.t_num;
+            }
+            n.type = t;
         }
     }
     or (k == N.BINARY) { binary(c, n, want); }
     or (k == N.RANGE) {
-        coerce(c, ?n.a, c.p.t_num);
+        place(c, ?n.a);
         if (n.b == nil) { error(c, n, "a range needs both ends unless it is a slice"); }
-        or              { coerce(c, ?n.b, c.p.t_num); }
-        n.type = P.array_of(c.p, c.p.t_num);
+        or              { place(c, ?n.b); }
+        n.type = P.array_of(c.p, c.p.t_int);
     }
     or (k == N.IS) {
         value(c, n.a, nil);
+        tagged(c, ?n.a);
         resolve(c, n.b);
         n.type = c.p.t_bool;
     }
     or (k == N.AS) {
-        val from: *Type = value(c, n.a, nil);
         val t:    *Type = resolve(c, n.b);
+        val from: *Type = value(c, n.a, t);
         n.type = t;
-        if (fits(from, t) == NO) { error(c, n, "a ", P.shown(c.p, from), " is never a ", P.shown(c.p, t)); }
-        or                       { coerce_done(c, ?n.a, t); }
+        # as int cuts the fraction off a num, also one an any holds
+        if ((from.kind == N.T_NUM || from.kind == N.T_ANY) && t.kind == N.T_INT) { wrap(c, ?n.a, N.CONVERT, N.C_TRUNC, t); }
+        or (fits(from, t) == NO)                                                 { error(c, n, P.a(c.p, from), " is never ", P.a(c.p, t)); }
+        or                                                                       { coerce_done(c, ?n.a, t); }
     }
     or (k == N.ARRAY)  { array(c, n, want); }
     or (k == N.RECORD) { record(c, n); }
@@ -953,20 +1055,21 @@ fun member_of(c: *Checker, n: *Node, t: *Type) {
         n.type = given(c, b, t);
         ret;
     }
-    if (t.kind != N.T_ERROR) { error(c, n, "a ", P.shown(c.p, t), " has nothing named '", n.name, "'"); }
+    if (t.kind != N.T_ERROR) { error(c, n, P.a(c.p, t), " has nothing named '", n.name, "'"); }
 }
 
 fun index(c: *Checker, n: *Node) {
     val t: *Type = value(c, n.a, nil);
     if (t.kind == N.T_ARRAY || t.kind == N.T_STR) {
-        coerce(c, ?n.b, c.p.t_num);
+        place(c, ?n.b);
         n.type = c.p.t_str;
         if (t.kind == N.T_ARRAY) { n.type = t.elem; }
         ret;
     }
     value(c, n.b, nil);
+    tagged(c, ?n.b);
     if (t.kind == N.T_REC || t.kind == N.T_ANY) { n.type = c.p.t_any; }
-    or (t.kind != N.T_ERROR)                    { error(c, n.a, "a ", P.shown(c.p, t), " has no items to pick with [ ]"); }
+    or (t.kind != N.T_ERROR)                    { error(c, n.a, P.a(c.p, t), " has no items to pick with [ ]"); }
 }
 
 fun array(c: *Checker, n: *Node, want: *Type) {
@@ -1019,54 +1122,57 @@ fun record(c: *Checker, n: *Node) {
 fun binary(c: *Checker, n: *Node, want: *Type) {
     val op: u8 = n.op;
     if (op == T.AND || op == T.OR) {
-        val a:    *Type = value(c, n.a, want);
+        var a:    *Type = value(c, n.a, want);
         val base: u64   = c.narrow.len;
         if (op == T.AND) { narrow(c, n.a, nil); }
-        val b: *Type = value(c, n.b, want);
+        var b: *Type = value(c, n.b, want);
         c.narrow.len = base;
-        n.type       = c.p.t_any;
+        # and and or test their sides, so an int goes as a value that says what it is
+        if (a.kind == N.T_INT || b.kind == N.T_INT) {
+            tagged(c, ?n.a);
+            tagged(c, ?n.b);
+            a = n.a.type;
+            b = n.b.type;
+        }
+        n.type = c.p.t_any;
         if (a == b || b.kind == N.T_NIL) { n.type = a; }
         or (a.kind == N.T_NIL)           { n.type = b; }
         ret;
     }
+    var wanted: *Type = nil;
+    if (want != nil && want.kind == N.T_INT) { wanted = want; }
+    var a: *Type = value(c, n.a, wanted);
+    var b: *Type = value(c, n.b, wanted);
+    # a whole number written beside an int is an int
+    if (a.kind == N.T_INT) { adapt(n.b, a); }
+    if (b.kind == N.T_INT) { adapt(n.a, b); }
+    a = n.a.type;
+    b = n.b.type;
     if (op == T.EQ || op == T.NE) {
-        val a: *Type = value(c, n.a, nil);
-        val b: *Type = value(c, n.b, nil);
-        if (fits(a, b) == NO && fits(b, a) == NO) {
-            error(c, n, "a ", P.shown(c.p, a), " and a ", P.shown(c.p, b), " are never equal");
+        if (fits(a, b) == NO && fits(b, a) == NO)   { error(c, n, P.a(c.p, a), " and ", P.a(c.p, b), " are never equal"); }
+        or (a.kind == N.T_INT && b.kind == N.T_INT) {}
+        or (a.kind == N.T_INT && b.kind == N.T_NUM) { coerce_done(c, ?n.a, b); }
+        or (b.kind == N.T_INT && a.kind == N.T_NUM) { coerce_done(c, ?n.b, a); }
+        or {
+            tagged(c, ?n.a);
+            tagged(c, ?n.b);
         }
         n.type = c.p.t_bool;
         ret;
     }
-    val a:       *Type = value(c, n.a, nil);
-    val b:       *Type = value(c, n.b, nil);
-    val ordered: bool  = op == T.LT || op == T.LE || op == T.GT || op == T.GE;
+    val ordered: bool = op == T.LT || op == T.LE || op == T.GT || op == T.GE;
     # only + and the order tests take text as well as numbers
     var side: *Type = c.p.t_num;
     if (op == T.PLUS || ordered) {
         if (a.kind == N.T_STR || b.kind == N.T_STR) { side = c.p.t_str; }
         or (a.kind == N.T_ANY && b.kind == N.T_ANY) { side = c.p.t_any; }
     }
+    # two ints keep to ints, but / gives a num
+    if (side == c.p.t_num && a.kind == N.T_INT && b.kind == N.T_INT && op != T.SLASH) { side = c.p.t_int; }
     coerce_done(c, ?n.a, side);
     coerce_done(c, ?n.b, side);
     n.type = side;
     if (ordered) { n.type = c.p.t_bool; }
-}
-
-# coerce an expression whose type is already known
-fun coerce_done(c: *Checker, at: **Node, want: *Type) {
-    val n:   *Node = @at;
-    val how: u8    = fits(n.type, want);
-    if (how == NO) { error(c, n, "a ", P.shown(c.p, want), " belongs here, and this is a ", P.shown(c.p, n.type)); }
-    or (how == CHECK) {
-        val k: *Node = N.node(c.p.a, N.CHECK, n.start, n.end, n.line);
-        if (!made(c, k)) { ret; }
-        k.a    = n;
-        k.type = want;
-        k.next = n.next;
-        n.next = nil;
-        @at    = k;
-    }
 }
 
 fun call(c: *Checker, n: *Node) {
@@ -1103,13 +1209,15 @@ fun call(c: *Checker, n: *Node) {
         if (t.elem != nil) { n.type = t.elem; }
         ret;
     }
-    var arg: *Node = n.list;
-    for (arg != nil) {
-        value(c, arg, nil);
-        arg = arg.next;
+    # what an any is called with is checked against it when the line runs, so it says what it is
+    var arg: **Node = ?n.list;
+    for (@arg != nil) {
+        value(c, @arg, nil);
+        tagged(c, arg);
+        arg = ?(@arg).next;
     }
     if (t.kind == N.T_ANY)   { n.type = c.p.t_any; }
-    or (t.kind != N.T_ERROR) { error(c, callee, "a ", P.shown(c.p, t), " cannot be called"); }
+    or (t.kind != N.T_ERROR) { error(c, callee, P.a(c.p, t), " cannot be called"); }
 }
 
 # a call of a function the checker can see. skip is 1 when this is passed first
@@ -1137,7 +1245,7 @@ fun arguments(c: *Checker, n: *Node, d: *Node, skip: u32) {
 # the type a built-in member gives back, on a value of a type
 fun given(c: *Checker, b: *N.Builtin, t: *Type) *Type {
     if (b.gives == N.OF_ITEM) { ret t.elem; }
-    if (b.gives == N.OF_NUM)  { ret c.p.t_num; }
+    if (b.gives == N.OF_INT)  { ret c.p.t_int; }
     if (b.gives == N.OF_ANY)  { ret c.p.t_any; }
     ret c.p.t_none;
 }

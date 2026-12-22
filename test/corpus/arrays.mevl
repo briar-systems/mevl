@@ -20,7 +20,7 @@ console.print(empty)        #> []
 
 console.print(1..5)  #> [1, 2, 3, 4, 5]
 console.print(3..1)  #> []
-var r: []num = 1..10
+var r: []int = 1..10
 console.print(r[2..4])    #> [2, 3, 4]
 console.print(r[..3])     #> [1, 2, 3]
 console.print(r[8..])     #> [8, 9, 10]
@@ -29,7 +29,7 @@ console.print(r[5..4])    #> []
 console.print(r[-3..2])   #> [1, 2]
 console.print(r[9..40])   #> [9, 10]
 
-var copy: []num = r[..]
+var copy: []int = r[..]
 copy[1] = 100
 console.print(r[1])  #> 1
 
@@ -75,7 +75,7 @@ console.print(e.message)  #> there is no item 0 in an array of 2
 e = try do
     console.print(xs[1.5])
 end
-console.print(e.message)  #> an item is picked by a whole number, and this is 1.5
+console.print(e.message)  #> a whole number is needed here, and this is 1.5
 e = try do
     view.push(7)
 end

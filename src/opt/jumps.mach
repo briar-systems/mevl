@@ -41,7 +41,7 @@ pub fun thread(f: *Function) bool {
 
 # whether an instruction never goes on to the one after it
 fun leaves(op: u8) bool {
-    ret op == C.JMP || op == C.RET || op == C.RET0 || op == C.FAIL;
+    ret op == C.JMP || op == C.RET || op == C.RETI || op == C.RET0 || op == C.FAIL;
 }
 
 # mark what can be reached from the first instruction, and blank the rest

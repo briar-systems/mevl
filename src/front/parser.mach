@@ -303,14 +303,14 @@ fun starts_type(p: *Parser, line: u32) bool {
     val t: Token = p.toks[p.at];
     if (t.line != line) { ret 0; }
     val k: u8 = t.kind;
-    ret k == T.NUM || k == T.STR || k == T.BOOL || k == T.ANY || k == T.REC || k == T.NAME || k == T.LBRACK || k == T.AT || k == T.FUN;
+    ret k == T.NUM || k == T.INT || k == T.STR || k == T.BOOL || k == T.ANY || k == T.REC || k == T.NAME || k == T.LBRACK || k == T.AT || k == T.FUN;
 }
 
 # a type as written, or an empty TNAME after a problem where there is none
 fun type(p: *Parser) *Node {
     val t: Token = cur(p);
     val k: u8    = t.kind;
-    if (k == T.NUM || k == T.STR || k == T.BOOL || k == T.ANY || k == T.REC || k == T.NAME) {
+    if (k == T.NUM || k == T.INT || k == T.STR || k == T.BOOL || k == T.ANY || k == T.REC || k == T.NAME) {
         val n: *Node = make(p, N.TNAME, take(p));
         if (n == nil) { ret nil; }
         n.name = text_of(p, t);
@@ -546,6 +546,10 @@ fun unary(p: *Parser) *Node {
     n.op  = T.MINUS;
     n.a   = unary(p);
     n.end = p.last;
+    # 2^63 is past an int, but with a minus before it is the least one. it is
+    # taken as -2^63, which the minus leaves as it is
+    val a: *Node = n.a;
+    if (a != nil && a.kind == N.NUM && a.op != N.WHOLE && number_of.whole(view.cut(p.text, a.start, a.end), 1, ?a.int)) { a.op = N.WHOLE; }
     ret n;
 }
 
@@ -672,6 +676,7 @@ fun primary(p: *Parser) *Node {
         val n: *Node = make(p, N.NUM, take(p));
         if (n == nil) { ret nil; }
         n.num = number(p, t);
+        if (number_of.whole(view.cut(p.text, t.start, t.end), 0, ?n.int)) { n.op = N.WHOLE; }
         ret n;
     }
     if (k == T.TEXT) {

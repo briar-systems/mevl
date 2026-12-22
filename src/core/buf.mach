@@ -106,6 +106,19 @@ pub fun uint(b: *Buf, n: u64) {
     add(b, View{data: ?digits[at], len: 20 - at});
 }
 
+# add an int to the end, in decimal digits with a minus before a negative one
+# ---
+# b: buffer to add to
+# n: the int
+pub fun int(b: *Buf, n: i64) {
+    if (n < 0) {
+        byte(b, '-');
+        uint(b, 0 - n::u64);
+        ret;
+    }
+    uint(b, n::u64);
+}
+
 # add a number to the end the way mevl shows it: whole numbers with no fraction
 # ---
 # b: buffer to add to

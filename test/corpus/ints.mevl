@@ -1,0 +1,164 @@
+use std.console
+
+# an int is a whole number of 64 bits, exact over its whole range
+var a: int = 7
+var b: int = 2
+console.print(a + b)    #> 9
+console.print(a - b)    #> 5
+console.print(a * b)    #> 14
+console.print(a // b)   #> 3
+console.print(-a // b)  #> -4
+console.print(a % b)    #> 1
+console.print(-a % 3)   #> 2
+console.print(a % -3)   #> -2
+console.print(a / b)    #> 3.5
+console.print(-a)       #> -7
+
+var most:  int = 9223372036854775807
+var least: int = -9223372036854775808
+console.print(most)               #> 9223372036854775807
+console.print(most + 1 == least)  #> true
+console.print(least - 1)          #> 9223372036854775807
+console.print(most * 2)           #> -2
+var x: int = 9007199254740993
+console.print(x - 9007199254740992)           #> 1
+console.print(0x7fff_ffff_ffff_ffff == most)  #> true
+var bits: int = 0xFFFF_FFFF_FFFF_FFFF
+console.print(bits)  #> -1
+
+# an int widens to a num where one is wanted, and a num becomes an int only by as
+var half: num = a / 2
+console.print(half)  #> 3.5
+var sum: num = a + 0.5
+console.print(sum)          #> 7.5
+console.print(2.9 as int)   #> 2
+console.print(-2.9 as int)  #> -2
+var held: any = 4.75
+console.print(held as int)  #> 4
+console.print(a < 7.5)      #> true
+console.print(a == 7.0)     #> true
+
+var e: err = try do
+    var none: num = nil
+    console.print(none as int)
+end
+console.print(e.message)  #> an int is needed here, and this is nil
+e = try do
+    var huge: num = 1e19
+    console.print(huge as int)
+end
+console.print(e.message)  #> an int cannot hold 1e19
+e = try do
+    console.print(a // 0)
+end
+console.print(e.message)  #> an int cannot be divided by 0
+e = try do
+    console.print(a % 0)
+end
+console.print(e.message)  #> an int cannot be divided by 0
+
+# an int cannot be nil. it starts at 0
+var fresh: int
+console.print(fresh)  #> 0
+
+# inside an any a number is equal to another by value, and is one record key
+var one: int = 1
+var i:   any = one
+var f:   any = 1.0
+console.print(i == f)    #> true
+console.print(i is int)  #> true
+console.print(f is int)  #> false
+console.print(i is num)  #> false
+var keys: rec = {}
+keys[1] = "one"
+console.print(keys[1.0])  #> one
+keys[2.0] = "two"
+console.print(keys[2])     #> two
+console.print(keys[most])  #> nil
+keys[most] = "most"
+console.print(keys[most])  #> most
+
+# lengths, ranges and positions are ints
+var xs: []int = [3, 1, 4, 1, 5]
+var n:  int   = xs.len
+console.print(n)             #> 5
+console.print(xs.len * 0.5)  #> 2.5
+console.print(xs[n])         #> 5
+console.print(xs[2..3])      #> [1, 4]
+xs.push(most)
+console.print(xs.pop())  #> 9223372036854775807
+var total: int = 0
+for at, v in xs do
+    total = total + at * v
+end
+console.print(total)  #> 46
+for v in xs do
+    total = total - v
+end
+console.print(total)  #> 32
+var r: []int = 1..4
+console.print(r)  #> [1, 2, 3, 4]
+var count: int = 0
+for k in 1..n do
+    count = count + k
+end
+console.print(count)  #> 15
+var empty: []int = []
+e = try do
+    console.print(empty.pop())
+end
+console.print(e.message)  #> this []int is empty, and an int cannot be nil, so there is nothing to pop
+var nums: []num = [1.5, 2]
+console.print(nums[1 + 1])  #> 2
+
+# a function takes and gives ints, also through an any. there a number written
+# as 5 is a num, as everywhere an int is not asked for, and is made one by as
+fun add(p: int, q: int = 10) int do
+    ret p + q
+end
+console.print(add(1))     #> 11
+console.print(add(1, 2))  #> 3
+var loose: any = add
+console.print(loose(a))         #> 17
+console.print(loose(a, b))      #> 9
+console.print(loose(5 as int))  #> 15
+e = try do
+    console.print(loose(5))
+end
+console.print(e.message)  #> an int is needed here, and this is a num
+
+# a closure keeps an int it captured
+fun counter() fun() int do
+    var seen: int = 0
+    ret fun() int do
+        seen = seen + 1
+        ret seen
+    end
+end
+var next: fun() int = counter()
+next()
+console.print(next())  #> 2
+
+# a record holds int fields
+def point as {
+    x:   int
+    y:   int = 3
+    tag: str = "p"
+}
+var p: point = point{ x: 2 }
+p.x = p.x + most
+console.print(p)  #> point{x: -9223372036854775807, y: 3, tag: "p"}
+var anyp: any = p
+console.print(anyp.y)  #> 3
+
+# an int goes through a channel and a task
+var ch: @int = []
+ch.send(most)
+console.print(ch.take())  #> 9223372036854775807
+fun square(v: int) int do
+    ret v * v
+end
+var t: task = run square(12)
+console.print(t.wait())  #> 144
+
+console.print("{a:03} {most:x} {-255:x} {a:.2} {a:+}")  #> 007 7fffffffffffffff -ff 7.00 +7

@@ -56,6 +56,28 @@ fun number(f: *Folder, n: *Node, value: f64) {
     n.type = f.p.t_num;
 }
 
+# turn a node into an int literal
+fun whole(f: *Folder, n: *Node, value: i64) {
+    clear(n, N.NUM);
+    n.op   = N.WHOLE;
+    n.int  = value;
+    n.num  = value::f64;
+    n.type = f.p.t_int;
+}
+
+# whether a node is an int literal
+fun int(n: *Node) bool {
+    ret n.kind == N.NUM && n.type != nil && n.type.kind == N.T_INT;
+}
+
+# x rounded down after a division by y, on ints. y is not 0
+fun floored(x: i64, y: i64) i64 {
+    if (y == -1) { ret (0 - x::u64)::i64; }
+    var q: i64 = x / y;
+    if ((x % y != 0) && ((x < 0) != (y < 0))) { q = q - 1; }
+    ret q;
+}
+
 # turn a node into the literal true or false
 fun truth(f: *Folder, n: *Node, value: bool) {
     clear(n, N.BOOL);
@@ -85,6 +107,7 @@ fun known(d: *Node) bool {
 # a not of a literal or a minus of a number is its result
 fun unary(f: *Folder, n: *Node) {
     if (n.op == T.NOT && literal(n.a))        { truth(f, n, !yes(n.a)); }
+    or (n.op == T.MINUS && int(n.a))          { whole(f, n, (0 - n.a.int::u64)::i64); }
     or (n.op == T.MINUS && n.a.kind == N.NUM) { number(f, n, 0.0 - n.a.num); }
 }
 
@@ -101,6 +124,24 @@ fun binary(f: *Folder, n: *Node) {
     if (op == T.OR && literal(n.a)) {
         if (yes(n.a)) { become(n, n.a); }
         or            { become(n, n.b); }
+        ret;
+    }
+    if (int(n.a) && int(n.b)) {
+        val x: i64 = n.a.int;
+        val y: i64 = n.b.int;
+        # ints wrap, and a division by zero is left to fail when the line runs
+        if (op == T.PLUS)               { whole(f, n, (x::u64 + y::u64)::i64); }
+        or (op == T.MINUS)              { whole(f, n, (x::u64 - y::u64)::i64); }
+        or (op == T.STAR)               { whole(f, n, (x::u64 * y::u64)::i64); }
+        or (op == T.SLASH2 && y != 0)   { whole(f, n, floored(x, y)); }
+        or (op == T.PERCENT && y == -1) { whole(f, n, 0); }
+        or (op == T.PERCENT && y != 0)  { whole(f, n, (x::u64 - floored(x, y)::u64 * y::u64)::i64); }
+        or (op == T.LT)                 { truth(f, n, x < y); }
+        or (op == T.LE)                 { truth(f, n, x <= y); }
+        or (op == T.GT)                 { truth(f, n, x > y); }
+        or (op == T.GE)                 { truth(f, n, x >= y); }
+        or (op == T.EQ)                 { truth(f, n, x == y); }
+        or (op == T.NE)                 { truth(f, n, x != y); }
         ret;
     }
     if (n.a.kind == N.NUM && n.b.kind == N.NUM) {
@@ -207,6 +248,7 @@ fun node(f: *Folder, n: *Node) {
     if (k == N.UNARY)                                                                     { unary(f, n); }
     or (k == N.BINARY)                                                                    { binary(f, n); }
     or (k == N.TEXT)                                                                      { text(f, n); }
+    or (k == N.CONVERT && n.op == N.C_WIDEN && int(n.a))                                  { number(f, n, n.a.int::f64); }
     or (k == N.NAME && known(n.decl))                                                     { read(n); }
     or (k == N.MEMBER && n.a.type != nil && n.a.type.kind == N.T_MODULE && known(n.decl)) { read(n); }
     or (k == N.IF || k == N.FOR)                                                          { branch(n); }

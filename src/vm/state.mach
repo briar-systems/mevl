@@ -23,12 +23,12 @@ use std.types.view.View;
 # pc:    the instruction it goes on at
 # fn:    the function value it runs
 # base:  its first register, counted from the start of the task's stack
-# spare: unused
+# ibase: its first int register, counted from the start of the task's istack
 pub rec Frame {
     pc:    *u32;
     fn:    *F.Fn;
     base:  u32;
-    spare: u32;
+    ibase: u32;
 }
 
 # Handler.kind
@@ -77,6 +77,9 @@ pub val STOPPED: u8 = 3;
 # nframes:  how many frames there is room for
 # stack:    its registers, those of every frame in one run. the function it
 #           was made to run is in the first
+# nistack:  how many int registers istack has room for
+# istack:   its int registers, those of every frame in one run, which the
+#           collector never reads
 # frames:   its frames, outermost first
 # handlers: the try and lock blocks it is inside of, innermost last
 # open:     how many handlers there are
@@ -105,6 +108,8 @@ pub rec Task {
     touched:  u32;
     nframes:  u32;
     stack:    *Value;
+    nistack:  u32;
+    istack:   *i64;
     frames:   *Frame;
     handlers: *Handler;
     open:     u32;
@@ -210,15 +215,19 @@ pub rec Bound {
 
 # what a call needs of a function, gathered where the interpreter finds it in one step
 # ---
-# pc:      its first instruction
-# fn:      the function value the image holds for it
-# nregs:   how many registers it needs
-# nparams: how many parameters it has
+# pc:       its first instruction
+# fn:       the function value the image holds for it
+# nregs:    how many registers it needs
+# nparams:  how many of its parameters are no ints
+# niregs:   how many int registers it needs
+# niparams: how many of its parameters are ints
 pub rec Proto {
-    pc:      *u32;
-    fn:      *F.Fn;
-    nregs:   u32;
-    nparams: u32;
+    pc:       *u32;
+    fn:       *F.Fn;
+    nregs:    u32;
+    nparams:  u32;
+    niregs:   u32;
+    niparams: u32;
 }
 
 pub def Output: fun(ptr, View);  # where text the vm writes goes: it is given the host's own pointer, and the text
@@ -238,7 +247,8 @@ pub val STARVED: str = "this vm ran out of memory: its allocator refused what th
 # image:       the loaded image, with each section located
 # protos:      one for each function of the image
 # texts:       each text of the image as a value
-# globals:     the top-level variables. nil until an image is loaded
+# globals:     the top-level variables that hold values. nil until an image is loaded
+# iglobals:    the top-level ints. nil until an image is loaded
 # careful:     1 to run every instruction the long way, to test that both ways agree
 # bound:       one for each native the image asks for
 # natives:     the natives the host supplied
@@ -292,6 +302,7 @@ pub rec Vm {
     protos:      *Proto;
     texts:       *Value;
     globals:     *Value;
+    iglobals:    *i64;
     careful:     bool;
     bound:       *Bound;
     natives:     List[Named];
@@ -339,9 +350,11 @@ pub val ROOMS:  u32 = 8;   # how many rooms a worker keeps for the tasks it star
 # the registers and frames a task ended in, kept to start another task in
 # ---
 # stack:  room for STACK registers
+# istack: room for STACK int registers
 # frames: room for FRAMES frames
 pub rec Room {
     stack:  *Value;
+    istack: *i64;
     frames: *Frame;
 }
 

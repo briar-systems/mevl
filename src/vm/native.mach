@@ -108,8 +108,21 @@ pub fun arg_some(c: *Call, at: u32) Value {
 pub fun arg_num(c: *Call, at: u32) f64 {
     val v: V.Value = arg(c, at).bits;
     if (V.is_num(v)) { ret V.as_num(v); }
+    if (V.is_int(v)) { ret V.as_int(v)::f64; }
     wrong(c, at, "a number");
     ret 0.0;
+}
+
+# an int the call was given. fails the call when it is nil or no int
+# ---
+# c:   the call the native was handed
+# at:  which value, counted from 0
+# ret: the int, 0 when the call was failed
+pub fun arg_int(c: *Call, at: u32) i64 {
+    val v: V.Value = arg(c, at).bits;
+    if (V.is_int(v)) { ret V.as_int(v); }
+    wrong(c, at, "an int");
+    ret 0;
 }
 
 # a number the call was given, or a default when it is nil. fails the call when
@@ -182,6 +195,8 @@ pub fun arg_text_or(c: *Call, at: u32, none: View) View {
 # most: the largest number allowed
 # ret:  the number, 0 when the call was failed
 pub fun arg_whole(c: *Call, at: u32, most: f64) u64 {
+    val v: V.Value = arg(c, at).bits;
+    if (V.is_int(v) && V.as_int(v) >= 0 && V.as_int(v)::f64 <= most) { ret V.as_int(v)::u64; }
     val n: f64 = arg_num(c, at);
     if (c.failed)                                  { ret 0; }
     if (n >= 0.0 && n <= most && n == n::u64::f64) { ret n::u64; }

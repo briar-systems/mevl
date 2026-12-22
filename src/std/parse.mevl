@@ -2,3 +2,6 @@
 
 # the number a text spells, or nil when it does not spell one
 fun num(text: str) num
+
+# the int a text spells, or nil when it does not spell one an int can hold
+fun int(text: str) any

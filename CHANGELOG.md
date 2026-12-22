@@ -10,14 +10,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `if v is T do` treats `v` as a `T` inside its branch, and `v is T and ...` does on the right of the `and`, so the test needs no `as` after it. A local of the function is read with no further check. A global, or a variable an inner function can change, is checked again where it is read. A variable the branch assigns to is not narrowed (#87).
+- `int`, a 64-bit whole number that is exact over its range and never `nil`, starting at `0`. Its arithmetic wraps, `//` and `%` by zero fail, and `/` gives a `num`. An `int` widens to a `num` where one is wanted, and a `num` becomes an `int` only by `as int`. Inside an `any`, `1` and `1.0` are equal and one record key, and `is int` and `is num` tell them apart (#48).
+- `[]int` holds its items raw, and an `int` field, variable or parameter is never boxed. Formats lay an `int` out from its exact digits (#48).
+- `parse.int(text)` gives the `int` a text spells, or `nil` (#48).
+- A host makes and reads ints with `vm.int`, `vm.is_int` and `vm.as_int`, and a native takes one with `native.arg_int` (#48).
 
 ### Changed
 
 - `v as T` claims that `v` is a `T` and fails when it is not, as moving an `any` into a typed place does. Before, it gave `nil`. A test that may fail is written with `is`. `as` between types no value can share, such as `5 as str`, is refused before the program runs (#87).
-- An image is version 5. An image built by an earlier mevl is refused, and must be built again (#87).
+- An image is version 6. An image built by an earlier mevl is refused, and must be built again (#87, #48).
+- `int` is a keyword (#48).
+- `.len`, positions and ranges are `int`s. `a..b` is a `[]int`, so `var r: []num = 1..10` is refused, and a `num` used as a position is written `n as int` (#48).
+- `std.bits` works on the 64 bits of an `int` in two's complement, so `bits.bnot(0)` is `-1`. A shift of 64 or more gives 0 (#48).
+- `text.find` and `list.find` give `0` instead of `nil` when nothing is found, and `text.find`, `text.byte`, `text.char`, `text.repeat`, `list.insert` and `list.remove` take and give `int`s (#48).
+- An integer field of a host's mach record is an `int` in the program, and `vm.into` takes an `int` or a whole `num` for one (#48).
+- `vm.item` takes the vm first, for an item of a `[]int` too wide to sit in a value (#48).
 
 ### Fixed
 
+- A failure names a type that starts with a vowel with `an`, as in "an int is needed here, and this is a num", and a check names `nil` with no article (#48).
 - `x = f(x)`, where `x` is the variable a function declared last, no longer overwrites `x` with `f` before the call reads it (#89).
 
 ## [0.8.0] - 2026-12-20

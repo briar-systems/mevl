@@ -4,6 +4,7 @@
 # sax is ax signed. R[x] is register x of the running function.
 # every word of code is an instruction, so code can be walked without knowing
 # what each one means. INFO has one row for each, in the order of the numbers.
+# I[x] is int register x, of a bank apart from the values that only ints use.
 # the instructions up to LEAVE are the ones the interpreter's loop runs itself,
 # and they are numbered together so that the loop finds each in one step
 use std.types.string.str;
@@ -52,68 +53,105 @@ pub val JLEK:     u8 = 40;   # skip the next word, a JMP, when whether R[b] <= K
 pub val JGTK:     u8 = 41;   # skip the next word, a JMP, when whether R[b] > K[c] on numbers is the same as a
 pub val JGEK:     u8 = 42;   # skip the next word, a JMP, when whether R[b] >= K[c] on numbers is the same as a
 pub val JEQK:     u8 = 43;   # skip the next word, a JMP, when whether R[b] is the number K[c] is the same as a
-pub val FORPREP:  u8 = 44;   # start a count: R[a] is where it stands and R[a + 1] its last value. go sbx on when there is nothing to count, else R[a + 2] = R[a]
-pub val FORLOOP:  u8 = 45;   # step a count: R[a] += 1, and while it is within R[a + 1], R[a + 2] = R[a] and go sbx on
+pub val FORPREP:  u8 = 44;   # start a count: I[a] is where it stands and I[a + 1] its last value. go sbx on when there is nothing to count, else I[a + 2] = I[a]
+pub val FORLOOP:  u8 = 45;   # step a count: I[a] += 1, and while it is within I[a + 1], I[a + 2] = I[a] and go sbx on
 pub val GETF:     u8 = 46;   # R[a] = field c of strict record R[b]
 pub val SETF:     u8 = 47;   # field b of strict record R[a] = R[c]
-pub val GETI:     u8 = 48;   # R[a] = item R[c] of array R[b]
-pub val SETI:     u8 = 49;   # item R[b] of array R[a] = R[c]
-pub val LEN:      u8 = 50;   # R[a] = the length of array R[b]
-pub val SLEN:     u8 = 51;   # R[a] = the length of text R[b]
+pub val GETI:     u8 = 48;   # R[a] = item I[c] of array R[b]
+pub val SETI:     u8 = 49;   # item I[b] of array R[a] = R[c]
+pub val LEN:      u8 = 50;   # I[a] = the length of array R[b]
+pub val SLEN:     u8 = 51;   # I[a] = the length of text R[b]
 pub val PUSH:     u8 = 52;   # add R[b] to the end of array R[a]
 pub val POP:      u8 = 53;   # R[a] = the last item of array R[b], removed
-pub val ITERA:    u8 = 54;   # ITER when R[a] is known to be an array
-pub val CALLF:    u8 = 55;   # R[a] = function bx called with the registers from R[a + 1], as many as it takes
-pub val CALL:     u8 = 56;   # R[a] = the function in R[a] called with R[a + 1] up to R[a + b]
+pub val ITERA:    u8 = 54;   # step the walk of array R[a], whose place is I[b]: when it has another item, I[b + 1] = its position and R[c] = the item, else skip the next word, a JMP back
+pub val CALLF:    u8 = 55;   # R[a] or I of the ARG after it = function bx called with the registers from R[a + 1] and from I of the ARG after it, as many as it takes
+pub val CALL:     u8 = 56;   # R[a] or I[c] = the function in R[a] called with R[a + 1] up to R[a + b], and its ints from I[c]
 pub val RET:      u8 = 57;   # give back R[a]
 pub val RET0:     u8 = 58;   # give back nothing
-pub val CHECK:    u8 = 59;   # fail unless R[a] is nil or of type bx
-pub val ARG:      u8 = 60;   # a number too wide for the instruction before it: a type or a text
-pub val CAPTURE:  u8 = 61;   # after a CLOSURE: take the cell in R[b] when a is 0, or this function's own cell b when a is 1
-pub val TRY:      u8 = 62;   # from here a failure sets R[a] to its err and goes sbx on
-pub val LEAVE:    u8 = 63;   # end the a innermost try and lock blocks, letting their locks go
-pub val CLOSURE:  u8 = 64;   # R[a] = function bx closed over the cells the next words name, one CAPTURE each
-pub val CELL:     u8 = 65;   # R[a] = a new cell holding R[b]
-pub val ADDX:     u8 = 66;   # R[a] = R[b] + R[c] on two anys: numbers add, texts join
-pub val CAT:      u8 = 67;   # R[a] = text R[b] joined to text R[c]
-pub val TEXT:     u8 = 68;   # R[a] = R[b] up to R[b + c - 1], each shown as text, joined
-pub val LTS:      u8 = 69;   # R[a] = R[b] < R[c], on texts
-pub val LES:      u8 = 70;   # R[a] = R[b] <= R[c], on texts
-pub val LTX:      u8 = 71;   # R[a] = R[b] < R[c], on two anys
-pub val LEX:      u8 = 72;   # R[a] = R[b] <= R[c], on two anys
-pub val IS:       u8 = 73;   # R[a] = whether R[b] is of the type in the next word, an ARG
-pub val NEWREC:   u8 = 74;   # R[a] = a new plain record
-pub val GETK:     u8 = 75;   # R[a] = R[b][text c of the image], on a plain record
-pub val SETK:     u8 = 76;   # R[a][text b of the image] = R[c], on a plain record
-pub val GETV:     u8 = 77;   # R[a] = R[b][R[c]], on a plain record
-pub val SETV:     u8 = 78;   # R[a][R[b]] = R[c], on a plain record
-pub val NEWS:     u8 = 79;   # R[a] = a new strict record of type bx, each field at its default
-pub val GETX:     u8 = 80;   # R[a] = R[b] at the key R[c], worked out from what R[b] is
-pub val SETX:     u8 = 81;   # R[a] at the key R[b] = R[c], worked out from what R[a] is
-pub val NEWARR:   u8 = 82;   # R[a] = a new empty array of item type bx
-pub val SETIC:    u8 = 83;   # SETI through an []any, where the array's own item type is checked
-pub val PUSHC:    u8 = 84;   # PUSH through an []any, where the array's own item type is checked
-pub val GETS:     u8 = 85;   # R[a] = the one-byte text at position R[c] of text R[b]
-pub val SLICE:    u8 = 86;   # R[a] = a copy of R[b] from position R[c] to R[c + 1]. a nil end is left open
-pub val RANGE:    u8 = 87;   # R[a] = the array of numbers from R[b] to R[c]
-pub val ITER:     u8 = 88;   # step a walk over R[a] with its place kept in R[a + 1]: R[a + 2] = the next key and R[a + 3] its value, or go sbx on when there are no more
-pub val CALLX:    u8 = 89;   # CALL on an any: the value and what it is given are checked first
-pub val CALLN:    u8 = 90;   # R[a] = native function bx called the same way
-pub val INVOKE:   u8 = 91;   # R[a] = the member of R[a + 1] named by the text in the next word, an ARG, called with R[a + 2] up to R[a + 1 + b]
-pub val RUN:      u8 = 92;   # R[a] = a task running the function in R[a] with R[a + 1] up to R[a + b]
-pub val RUNX:     u8 = 93;   # RUN on an any: the value and what it is given are checked first
-pub val WAIT:     u8 = 94;   # R[a] = what task R[b] gave back, once it has ended
-pub val STOP:     u8 = 95;   # ask task R[a] to stop
-pub val NEWCHAN:  u8 = 96;   # R[a] = a new channel of item type bx
-pub val SEND:     u8 = 97;   # put R[b] into channel R[a]
-pub val SENDC:    u8 = 98;   # SEND through an @any, where the channel's own item type is checked
-pub val TAKE:     u8 = 99;   # R[a] = the oldest item of channel R[b], waiting for one. nil once it is done and empty
-pub val DONE:     u8 = 100;  # no more will be sent on channel R[a]
-pub val FAIL:     u8 = 101;  # fail with R[a], a message or an err
-pub val LOCK:     u8 = 102;  # take the lock of R[a], or the program's one lock when b is 1
-pub val FORM:     u8 = 103;  # R[a] = R[b] as text laid out by the F.Spec in links at the next word, an ARG
+pub val CHECK:    u8 = 59;   # fail unless R[a] is nil or of type bx. an int a num place takes is made a num
+pub val ARG:      u8 = 60;   # a number too wide for the instruction before it: a type, a text or a register
+pub val MOVEI:    u8 = 61;   # I[a] = I[b]
+pub val LOADII:   u8 = 62;   # I[a] = sbx
+pub val LOADKI:   u8 = 63;   # I[a] = int bx of the image
+pub val GETGI:    u8 = 64;   # I[a] = global int bx
+pub val SETGI:    u8 = 65;   # global int bx = I[a]
+pub val CELLGETI: u8 = 66;   # I[a] = what the int cell in R[b] holds
+pub val CELLSETI: u8 = 67;   # the int cell in R[a] now holds I[b]
+pub val UPGETI:   u8 = 68;   # I[a] = what this function's own int cell b holds
+pub val UPSETI:   u8 = 69;   # this function's own int cell a now holds I[b]
+pub val ADDI:     u8 = 70;   # I[a] = I[b] + I[c], wrapping
+pub val SUBI:     u8 = 71;   # I[a] = I[b] - I[c], wrapping
+pub val MULI:     u8 = 72;   # I[a] = I[b] * I[c], wrapping
+pub val IDIVI:    u8 = 73;   # I[a] = I[b] / I[c], rounded down. fails when I[c] is 0
+pub val MODI:     u8 = 74;   # I[a] = what is left of I[b] / I[c], with the sign of I[c]. fails when I[c] is 0
+pub val NEGI:     u8 = 75;   # I[a] = -I[b], wrapping
+pub val EQI:      u8 = 76;   # R[a] = whether I[b] and I[c] are equal
+pub val NEI:      u8 = 77;   # R[a] = whether I[b] and I[c] are not equal
+pub val LTI:      u8 = 78;   # R[a] = I[b] < I[c]
+pub val LEI:      u8 = 79;   # R[a] = I[b] <= I[c]
+pub val JLTI:     u8 = 80;   # skip the next word, a JMP, when whether I[b] < I[c] is the same as a
+pub val JLEI:     u8 = 81;   # skip the next word, a JMP, when whether I[b] <= I[c] is the same as a
+pub val JEQI:     u8 = 82;   # skip the next word, a JMP, when whether I[b] equals I[c] is the same as a
+pub val GETFI:    u8 = 83;   # I[a] = int field c of strict record R[b]
+pub val SETFI:    u8 = 84;   # int field b of strict record R[a] = I[c]
+pub val GETII:    u8 = 85;   # I[a] = item I[c] of int array R[b]
+pub val SETII:    u8 = 86;   # item I[b] of int array R[a] = I[c]
+pub val PUSHI:    u8 = 87;   # add I[b] to the end of int array R[a]
+pub val POPI:     u8 = 88;   # I[a] = the last item of int array R[b], removed
+pub val ITERAI:   u8 = 89;   # ITERA on an int array, whose item goes to I[c]
+pub val TAGI:     u8 = 90;   # R[a] = I[b] as a value that says it is an int
+pub val UNTAGI:   u8 = 91;   # I[a] = R[b], which must be an int
+pub val TOF:      u8 = 92;   # R[a] = I[b] as a num
+pub val TOI:      u8 = 93;   # I[a] = num R[b] as an int: with c 0 its fraction cut off, with c 1 a position, which must be whole
+pub val RETI:     u8 = 94;   # give back I[a]
+pub val TRY:      u8 = 95;   # from here a failure sets R[a] to its err and goes sbx on
+pub val LEAVE:    u8 = 96;   # end the a innermost try and lock blocks, letting their locks go
+pub val CLOSURE:  u8 = 97;   # R[a] = function bx closed over the cells the next words name, one CAPTURE each
+pub val CAPTURE:  u8 = 98;   # after a CLOSURE: take the cell in R[b] when a is 0, or this function's own cell b when a is 1
+pub val CELL:     u8 = 99;   # R[a] = a new cell holding R[b]
+pub val CELLI:    u8 = 100;  # R[a] = a new int cell holding I[b]
+pub val ADDX:     u8 = 101;  # R[a] = R[b] + R[c] on two anys: numbers add, texts join
+pub val CAT:      u8 = 102;  # R[a] = text R[b] joined to text R[c]
+pub val TEXT:     u8 = 103;  # R[a] = R[b] up to R[b + c - 1], each shown as text, joined
+pub val LTS:      u8 = 104;  # R[a] = R[b] < R[c], on texts
+pub val LES:      u8 = 105;  # R[a] = R[b] <= R[c], on texts
+pub val LTX:      u8 = 106;  # R[a] = R[b] < R[c], on two anys
+pub val LEX:      u8 = 107;  # R[a] = R[b] <= R[c], on two anys
+pub val IS:       u8 = 108;  # R[a] = whether R[b] is of the type in the next word, an ARG
+pub val NEWREC:   u8 = 109;  # R[a] = a new plain record
+pub val GETK:     u8 = 110;  # R[a] = R[b][text c of the image], on a plain record
+pub val SETK:     u8 = 111;  # R[a][text b of the image] = R[c], on a plain record
+pub val GETV:     u8 = 112;  # R[a] = R[b][R[c]], on a plain record
+pub val SETV:     u8 = 113;  # R[a][R[b]] = R[c], on a plain record
+pub val NEWS:     u8 = 114;  # R[a] = a new strict record of type bx, each field at its default
+pub val GETX:     u8 = 115;  # R[a] = R[b] at the key R[c], worked out from what R[b] is
+pub val SETX:     u8 = 116;  # R[a] at the key R[b] = R[c], worked out from what R[a] is
+pub val NEWARR:   u8 = 117;  # R[a] = a new empty array of item type bx
+pub val SETIC:    u8 = 118;  # SETI through an []any, where the array's own item type is checked
+pub val PUSHC:    u8 = 119;  # PUSH through an []any, where the array's own item type is checked
+pub val GETIC:    u8 = 120;  # GETI through an []any, where an int item is made a value that says what it is
+pub val POPC:     u8 = 121;  # POP through an []any, where an int item is made a value that says what it is
+pub val GETS:     u8 = 122;  # R[a] = the one-byte text at position I[c] of text R[b]
+pub val SLICE:    u8 = 123;  # R[a] = a copy of R[b] from position I[c] to I[c + 1]
+pub val RANGE:    u8 = 124;  # R[a] = the array of ints from I[b] to I[c]
+pub val ITER:     u8 = 125;  # step a walk over R[a] with its place kept in R[a + 1]: R[a + 2] = the next key and R[a + 3] its value, or go sbx on when there are no more
+pub val CALLX:    u8 = 126;  # CALL on an any: the value and what it is given are checked first, and an int it gives back is made a value
+pub val CALLN:    u8 = 127;  # R[a] = native function bx called the same way
+pub val INVOKE:   u8 = 128;  # R[a] = the member of R[a + 1] named by the text in the next word, an ARG, called with R[a + 2] up to R[a + 1 + b]
+pub val RUN:      u8 = 129;  # R[a] = a task running the function in R[a] with R[a + 1] up to R[a + b], and its ints from I[c]
+pub val RUNX:     u8 = 130;  # RUN on an any: the value and what it is given are checked first
+pub val WAIT:     u8 = 131;  # R[a] = what task R[b] gave back, once it has ended
+pub val STOP:     u8 = 132;  # ask task R[a] to stop
+pub val NEWCHAN:  u8 = 133;  # R[a] = a new channel of item type bx
+pub val SEND:     u8 = 134;  # put R[b] into channel R[a]
+pub val SENDC:    u8 = 135;  # SEND through an @any, where the channel's own item type is checked
+pub val TAKE:     u8 = 136;  # R[a] = the oldest item of channel R[b], waiting for one. nil once it is done and empty
+pub val DONE:     u8 = 137;  # no more will be sent on channel R[a]
+pub val FAIL:     u8 = 138;  # fail with R[a], a message or an err
+pub val LOCK:     u8 = 139;  # take the lock of R[a], or the program's one lock when b is 1
+pub val FORM:     u8 = 140;  # R[a] = R[b] as text laid out by the F.Spec in links at the next word, an ARG
 
-pub val COUNT: u64 = 104;  # how many instructions there are
+pub val COUNT: u64 = 141;  # how many instructions there are
 
 # how an instruction's operands are read
 pub val ABC:  u8 = 0;
@@ -136,7 +174,7 @@ pub rec Info {
 }
 
 # one row for each instruction, in the order of the numbers
-pub val INFO: [104]Info = [104]Info{
+pub val INFO: [141]Info = [141]Info{
     Info{name: "nop", form: ABC, jump: 0, skip: 0},
     Info{name: "move", form: ABC, jump: 0, skip: 0},
     Info{name: "loadk", form: ABX, jump: 0, skip: 0},
@@ -191,18 +229,53 @@ pub val INFO: [104]Info = [104]Info{
     Info{name: "slen", form: ABC, jump: 0, skip: 0},
     Info{name: "push", form: ABC, jump: 0, skip: 0},
     Info{name: "pop", form: ABC, jump: 0, skip: 0},
-    Info{name: "itera", form: ASBX, jump: 1, skip: 0},
+    Info{name: "itera", form: ABC, jump: 0, skip: 1},
     Info{name: "callf", form: ABX, jump: 0, skip: 0},
     Info{name: "call", form: ABC, jump: 0, skip: 0},
     Info{name: "ret", form: ABC, jump: 0, skip: 0},
     Info{name: "ret0", form: ABC, jump: 0, skip: 0},
     Info{name: "check", form: ABX, jump: 0, skip: 0},
     Info{name: "arg", form: AX, jump: 0, skip: 0},
-    Info{name: "capture", form: ABC, jump: 0, skip: 0},
+    Info{name: "movei", form: ABC, jump: 0, skip: 0},
+    Info{name: "loadii", form: ASBX, jump: 0, skip: 0},
+    Info{name: "loadki", form: ABX, jump: 0, skip: 0},
+    Info{name: "getgi", form: ABX, jump: 0, skip: 0},
+    Info{name: "setgi", form: ABX, jump: 0, skip: 0},
+    Info{name: "cellgeti", form: ABC, jump: 0, skip: 0},
+    Info{name: "cellseti", form: ABC, jump: 0, skip: 0},
+    Info{name: "upgeti", form: ABC, jump: 0, skip: 0},
+    Info{name: "upseti", form: ABC, jump: 0, skip: 0},
+    Info{name: "addi", form: ABC, jump: 0, skip: 0},
+    Info{name: "subi", form: ABC, jump: 0, skip: 0},
+    Info{name: "muli", form: ABC, jump: 0, skip: 0},
+    Info{name: "idivi", form: ABC, jump: 0, skip: 0},
+    Info{name: "modi", form: ABC, jump: 0, skip: 0},
+    Info{name: "negi", form: ABC, jump: 0, skip: 0},
+    Info{name: "eqi", form: ABC, jump: 0, skip: 0},
+    Info{name: "nei", form: ABC, jump: 0, skip: 0},
+    Info{name: "lti", form: ABC, jump: 0, skip: 0},
+    Info{name: "lei", form: ABC, jump: 0, skip: 0},
+    Info{name: "jlti", form: ABC, jump: 0, skip: 1},
+    Info{name: "jlei", form: ABC, jump: 0, skip: 1},
+    Info{name: "jeqi", form: ABC, jump: 0, skip: 1},
+    Info{name: "getfi", form: ABC, jump: 0, skip: 0},
+    Info{name: "setfi", form: ABC, jump: 0, skip: 0},
+    Info{name: "getii", form: ABC, jump: 0, skip: 0},
+    Info{name: "setii", form: ABC, jump: 0, skip: 0},
+    Info{name: "pushi", form: ABC, jump: 0, skip: 0},
+    Info{name: "popi", form: ABC, jump: 0, skip: 0},
+    Info{name: "iterai", form: ABC, jump: 0, skip: 1},
+    Info{name: "tagi", form: ABC, jump: 0, skip: 0},
+    Info{name: "untagi", form: ABC, jump: 0, skip: 0},
+    Info{name: "tof", form: ABC, jump: 0, skip: 0},
+    Info{name: "toi", form: ABC, jump: 0, skip: 0},
+    Info{name: "reti", form: ABC, jump: 0, skip: 0},
     Info{name: "try", form: ASBX, jump: 1, skip: 0},
     Info{name: "leave", form: ABC, jump: 0, skip: 0},
     Info{name: "closure", form: ABX, jump: 0, skip: 0},
+    Info{name: "capture", form: ABC, jump: 0, skip: 0},
     Info{name: "cell", form: ABC, jump: 0, skip: 0},
+    Info{name: "celli", form: ABC, jump: 0, skip: 0},
     Info{name: "addx", form: ABC, jump: 0, skip: 0},
     Info{name: "cat", form: ABC, jump: 0, skip: 0},
     Info{name: "text", form: ABC, jump: 0, skip: 0},
@@ -222,6 +295,8 @@ pub val INFO: [104]Info = [104]Info{
     Info{name: "newarr", form: ABX, jump: 0, skip: 0},
     Info{name: "setic", form: ABC, jump: 0, skip: 0},
     Info{name: "pushc", form: ABC, jump: 0, skip: 0},
+    Info{name: "getic", form: ABC, jump: 0, skip: 0},
+    Info{name: "popc", form: ABC, jump: 0, skip: 0},
     Info{name: "gets", form: ABC, jump: 0, skip: 0},
     Info{name: "slice", form: ABC, jump: 0, skip: 0},
     Info{name: "range", form: ABC, jump: 0, skip: 0},
@@ -240,7 +315,7 @@ pub val INFO: [104]Info = [104]Info{
     Info{name: "done", form: ABC, jump: 0, skip: 0},
     Info{name: "fail", form: ABC, jump: 0, skip: 0},
     Info{name: "lock", form: ABC, jump: 0, skip: 0},
-    Info{name: "form", form: ABC, jump: 0, skip: 0}
+    Info{name: "form", form: ABC, jump: 0, skip: 0},
 };
 
 # an instruction of the ABC form. no operand is cut to its width, so each must fit

@@ -75,6 +75,8 @@ pub def CodePass: fun(*Function) bool;  # a pass over one function's code, which
 # inlines:    the inlined calls emitted so far
 # nums:       the numbers of the image
 # num_slots:  finds a number in nums
+# ints:       the ints of the image
+# int_slots:  finds an int in ints
 # texts:      the texts of the image
 # text_slots: finds a text in texts
 # links:      the lists that types and modules point into
@@ -85,6 +87,9 @@ pub def CodePass: fun(*Function) bool;  # a pass over one function's code, which
 # top:        the next free register
 # max:        the most registers it has needed at once so far
 # free:       registers from here up belong to no name, so a value may be built in one
+# itop:       the next free int register
+# imax:       the most int registers it has needed at once so far
+# ifree:      int registers from here up belong to no name
 # handlers:   how many try and lock blocks are open here
 # loop:       the innermost for being emitted, or nil
 # line:       the line of the LineRec added last, so that a line is told once
@@ -104,6 +109,8 @@ pub rec Emitter {
     inlines:    List[F.InlineRec];
     nums:       List[f64];
     num_slots:  Slots;
+    ints:       List[i64];
+    int_slots:  Slots;
     texts:      List[View];
     text_slots: Slots;
     links:      List[u32];
@@ -114,6 +121,9 @@ pub rec Emitter {
     top:        u32;
     max:        u32;
     free:       u32;
+    itop:       u32;
+    imax:       u32;
+    ifree:      u32;
     handlers:   u32;
     loop:       *Loop;
     line:       u32;
@@ -187,6 +197,31 @@ fun number(e: *Emitter, n: f64) u32 {
     }
     e.num_slots.cells[at] = e.nums.len::u32;
     ret e.nums.len::u32 - 1;
+}
+
+# the index of an int in the image, added on first use
+fun integer(e: *Emitter, n: i64) u32 {
+    val bits: u64 = n::u64;
+    if (widen(e, ?e.int_slots, e.ints.len)) {
+        var i: u64 = 0;
+        for (i < e.ints.len) {
+            place(?e.int_slots, mix(e.ints.items[i]::u64), i::u32);
+            i = i + 1;
+        }
+    }
+    if (e.failed) { ret 0; }
+    var at: u64 = mix(bits) & (e.int_slots.cap - 1);
+    for (e.int_slots.cells[at] != 0) {
+        val i: u32 = e.int_slots.cells[at] - 1;
+        if (e.ints.items[i]::u64 == bits) { ret i; }
+        at = (at + 1) & (e.int_slots.cap - 1);
+    }
+    if (!list.push[i64](?e.ints, n)) {
+        e.failed = 1;
+        ret 0;
+    }
+    e.int_slots.cells[at] = e.ints.len::u32;
+    ret e.ints.len::u32 - 1;
 }
 
 # the index of a text in the image, added on first use
@@ -301,12 +336,40 @@ fun within(e: *Emitter, inline: u32, n: *Node) {
     mark(e, n);
 }
 
-# work a value out into the next free register and leave nothing above it, so
-# that a run of these fills registers side by side
+# where the next free register of each bank is, kept to go back to
+# ---
+# top:  the next free register
+# itop: the next free int register
+rec Tops {
+    top:  u32;
+    itop: u32;
+}
+
+# where the next free registers are now
+fun tops(e: *Emitter) Tops {
+    ret Tops{top: e.top, itop: e.itop};
+}
+
+# free every register taken since tops
+fun drop(e: *Emitter, t: Tops) {
+    e.top  = t.top;
+    e.itop = t.itop;
+}
+
+# whether a type's values live in the int registers
+fun raw(t: *Type) bool {
+    ret t != nil && t.kind == N.T_INT;
+}
+
+# work a value out into the next free register of its bank and leave nothing
+# above it in either, so that a run of these fills registers side by side
 fun settle(e: *Emitter, n: *Node) {
-    val at: u32 = alloc(e, n);
+    val was: Tops = tops(e);
+    val at:  u32  = slot(e, n);
     expr_to(e, n, at);
-    e.top = at + 1;
+    drop(e, was);
+    if (raw(n.type)) { e.itop = at + 1; }
+    or               { e.top = at + 1; }
 }
 
 # the next free register
@@ -319,6 +382,24 @@ fun alloc(e: *Emitter, n: *Node) u32 {
     e.top = e.top + 1;
     if (e.top > e.max) { e.max = e.top; }
     ret e.top - 1;
+}
+
+# the next free int register
+fun ialloc(e: *Emitter, n: *Node) u32 {
+    if (e.itop > C.MAX_REG) {
+        if (!e.full) { error(e, n, "this function needs too many ints at once. split it up"); }
+        e.full = 1;
+        ret C.MAX_REG;
+    }
+    e.itop = e.itop + 1;
+    if (e.itop > e.imax) { e.imax = e.itop; }
+    ret e.itop - 1;
+}
+
+# the next free register of the bank a node's value lives in
+fun slot(e: *Emitter, n: *Node) u32 {
+    if (raw(n.type)) { ret ialloc(e, n); }
+    ret alloc(e, n);
 }
 
 # where a captured variable sits among the cells of the function being emitted, or NONE
@@ -335,16 +416,19 @@ fun cell_of(e: *Emitter, d: *Node) u32 {
 
 # the register a name already lives in, when reading it needs no instruction
 fun home(n: *Node) u32 {
-    if ((n.kind == N.NAME || n.kind == N.THIS) && n.home == N.HOME_LOCAL && n.decl.kind != N.FUN && !N.has(n.decl, N.CAPTURED)) {
+    if ((n.kind == N.NAME || n.kind == N.THIS) && n.home == N.HOME_LOCAL && n.decl.kind != N.FUN && !N.has(n.decl, N.CAPTURED) && raw(n.type) == raw(n.decl.type)) {
         ret n.decl.slot;
     }
     ret NONE;
 }
 
 # a register holding the value of the first operand of an instruction that
-# writes to. it is built in to itself when no name could read to meanwhile
+# writes to, which is of the same bank. it is built in to itself when no name
+# could read to meanwhile
 fun first(e: *Emitter, n: *Node, to: u32) u32 {
-    if (home(n) != NONE || to < e.free) { ret expr(e, n); }
+    var free: u32 = e.free;
+    if (raw(n.type))                  { free = e.ifree; }
+    if (home(n) != NONE || to < free) { ret expr(e, n); }
     expr_to(e, n, to);
     ret to;
 }
@@ -353,7 +437,7 @@ fun first(e: *Emitter, n: *Node, to: u32) u32 {
 fun expr(e: *Emitter, n: *Node) u32 {
     val at: u32 = home(n);
     if (at != NONE) { ret at; }
-    val r: u32 = alloc(e, n);
+    val r: u32 = slot(e, n);
     expr_to(e, n, r);
     ret r;
 }
@@ -378,13 +462,26 @@ fun move(e: *Emitter, to: u32, from: u32) {
     if (to != from) { ins(e, C.MOVE, to, from, 0); }
 }
 
+# copy an int register into another, unless they are the same one
+fun movei(e: *Emitter, to: u32, from: u32) {
+    if (to != from) { ins(e, C.MOVEI, to, from, 0); }
+}
+
+# copy a register of either bank into another of the same
+fun move_in(e: *Emitter, int: bool, to: u32, from: u32) {
+    if (int) { movei(e, to, from); }
+    or       { move(e, to, from); }
+}
+
 # how the two sides of + or an order test are read
 val SIDE_NUM: u8 = 0;
 val SIDE_STR: u8 = 1;
 val SIDE_ANY: u8 = 2;
+val SIDE_INT: u8 = 3;
 
 # how the two sides of a binary node are read, from their types
 fun side(n: *Node) u8 {
+    if (raw(n.a.type) && raw(n.b.type))                       { ret SIDE_INT; }
     if (n.a.type.kind == N.T_STR || n.b.type.kind == N.T_STR) { ret SIDE_STR; }
     if (n.a.type.kind == N.T_ANY && n.b.type.kind == N.T_ANY) { ret SIDE_ANY; }
     ret SIDE_NUM;
@@ -393,7 +490,11 @@ fun side(n: *Node) u8 {
 # emit an expression so that its value ends up in a register
 fun expr_to(e: *Emitter, n: *Node, to: u32) {
     val k: u8 = n.kind;
-    if (k == N.NUM) {
+    if (k == N.NUM && raw(n.type)) {
+        if (n.int > -32000 && n.int < 32000) { word(e, C.make_sbx(C.LOADII, to, n.int::i32)); }
+        or                                   { ins_bx(e, n, C.LOADKI, to, integer(e, n.int)); }
+    }
+    or (k == N.NUM) {
         if (n.num == n.num::i32::f64 && n.num > -32000.0 && n.num < 32000.0 && (n.num != 0.0 || n.num:~u64 == 0)) {
             word(e, C.make_sbx(C.LOADI, to, n.num::i32));
         }
@@ -402,6 +503,14 @@ fun expr_to(e: *Emitter, n: *Node, to: u32) {
     or (k == N.STR)  { ins_bx(e, n, C.LOADS, to, text(e, n.name)); }
     or (k == N.BOOL) { ins(e, C.LOADBOOL, to, n.num::u32, 0); }
     or (k == N.NIL)  { ins(e, C.LOADNIL, to, 0, 0); }
+    or (k == N.NAME && raw(n.type) && !raw(n.decl.type)) {
+        # a name an is test proved an int is read as it is, then the int in it
+        val was: Tops = tops(e);
+        val t:   u32  = alloc(e, n);
+        name(e, n, n.decl, t);
+        ins(e, C.UNTAGI, to, t, 0);
+        drop(e, was);
+    }
     or (k == N.NAME || k == N.THIS) {
         name(e, n, n.decl, to);
         if (k == N.NAME && rechecked(n)) { ins_bx(e, n, C.CHECK, to, n.type.id); }
@@ -412,19 +521,20 @@ fun expr_to(e: *Emitter, n: *Node, to: u32) {
         val i:  u32 = expr(e, n.b);
         val tk: u8  = n.a.type.kind;
         var op: u8  = C.GETX;
-        if (tk == N.T_ARRAY) { op = C.GETI; }
+        if (tk == N.T_ARRAY) { op = item_op(n.a.type, C.GETI, C.GETII, C.GETIC); }
         or (tk == N.T_STR)   { op = C.GETS; }
         or (tk == N.T_REC)   { op = C.GETV; }
         ins(e, op, to, o, i);
     }
     or (k == N.SLICE) {
+        # an end left out is the first item, or past the last, which a slice pulls in
         val o:  u32 = expr(e, n.a);
-        val lo: u32 = alloc(e, n);
-        val hi: u32 = alloc(e, n);
+        val lo: u32 = ialloc(e, n);
+        val hi: u32 = ialloc(e, n);
         if (n.b != nil) { expr_to(e, n.b, lo); }
-        or              { ins(e, C.LOADNIL, lo, 0, 0); }
+        or              { word(e, C.make_sbx(C.LOADII, lo, 1)); }
         if (n.c != nil) { expr_to(e, n.c, hi); }
-        or              { ins(e, C.LOADNIL, hi, 0, 0); }
+        or              { ins_bx(e, n, C.LOADKI, hi, integer(e, 0x7fffffffffffffff)); }
         ins(e, C.SLICE, to, o, lo);
     }
     or (k == N.CALL) { call(e, n, to, 0); }
@@ -432,6 +542,7 @@ fun expr_to(e: *Emitter, n: *Node, to: u32) {
     or (k == N.UNARY) {
         val o: u32 = expr(e, n.a);
         if (n.op == T.NOT) { ins(e, C.NOT, to, o, 0); }
+        or (raw(n.type))   { ins(e, C.NEGI, to, o, 0); }
         or                 { ins(e, C.NEG, to, o, 0); }
     }
     or (k == N.BINARY) { binary(e, n, to); }
@@ -440,11 +551,19 @@ fun expr_to(e: *Emitter, n: *Node, to: u32) {
         val hi: u32 = expr(e, n.b);
         ins(e, C.RANGE, to, lo, hi);
     }
-    or (k == N.IS) { ins_arg(e, C.IS, to, expr(e, n.a), n.b.type.id); }
-    or (k == N.AS) { expr_to(e, n.a, to); }
+    or (k == N.IS)                   { ins_arg(e, C.IS, to, expr(e, n.a), n.b.type.id); }
+    or (k == N.AS)                   { expr_to(e, n.a, to); }
+    or (k == N.CHECK && raw(n.type)) { ins(e, C.UNTAGI, to, expr(e, n.a), 0); }
     or (k == N.CHECK) {
         expr_to(e, n.a, to);
         ins_bx(e, n, C.CHECK, to, n.type.id);
+    }
+    or (k == N.CONVERT) {
+        val from: u32 = expr(e, n.a);
+        if (n.op == N.C_TAG)   { ins(e, C.TAGI, to, from, 0); }
+        or (n.op == N.C_WIDEN) { ins(e, C.TOF, to, from, 0); }
+        or (n.op == N.C_TRUNC) { ins(e, C.TOI, to, from, 0); }
+        or                     { ins(e, C.TOI, to, from, 1); }
     }
     or (k == N.ARRAY)  { array(e, n, to); }
     or (k == N.RECORD) { record(e, n, to); }
@@ -491,9 +610,12 @@ fun expr_to(e: *Emitter, n: *Node, to: u32) {
             q.slot = home(q.b);
             # one with a default may yet be written, so it gets a register of its own
             if (q.slot == NONE || q.c != nil) {
-                q.slot = alloc(e, q);
+                val was: Tops = tops(e);
+                q.slot = slot(e, q);
                 expr_to(e, q.b, q.slot);
-                e.top = q.slot + 1;
+                drop(e, was);
+                if (raw(q.type)) { e.itop = q.slot + 1; }
+                or               { e.top = q.slot + 1; }
             }
             q = q.next;
         }
@@ -522,10 +644,13 @@ fun name(e: *Emitter, n: *Node, d: *Node, to: u32) {
         named(e, d);
         ins_bx(e, n, C.LOADFN, to, d.slot);
     }
-    or (d.home == N.HOME_GLOBAL) { ins_bx(e, n, C.GETG, to, d.slot); }
-    or (n.home == N.HOME_UPPER)  { ins(e, C.UPGET, to, cell_of(e, d), 0); }
-    or (N.has(d, N.CAPTURED))    { ins(e, C.CELLGET, to, d.slot, 0); }
-    or                           { move(e, to, d.slot); }
+    or (d.home == N.HOME_GLOBAL && raw(d.type)) { ins_bx(e, n, C.GETGI, to, d.slot); }
+    or (d.home == N.HOME_GLOBAL)                { ins_bx(e, n, C.GETG, to, d.slot); }
+    or (n.home == N.HOME_UPPER && raw(d.type))  { ins(e, C.UPGETI, to, cell_of(e, d), 0); }
+    or (n.home == N.HOME_UPPER)                 { ins(e, C.UPGET, to, cell_of(e, d), 0); }
+    or (N.has(d, N.CAPTURED) && raw(d.type))    { ins(e, C.CELLGETI, to, d.slot, 0); }
+    or (N.has(d, N.CAPTURED))                   { ins(e, C.CELLGET, to, d.slot, 0); }
+    or                                          { move_in(e, raw(d.type), to, d.slot); }
 }
 
 # a text of the image as an operand: its index when that fits in a byte, else NONE
@@ -547,7 +672,8 @@ fun member(e: *Emitter, n: *Node, to: u32) {
         if (tk == N.T_STR) { ins(e, C.SLEN, to, o, 0); }
         or                 { ins(e, C.LEN, to, o, 0); }
     }
-    or (tk == N.T_STRICT) { ins(e, C.GETF, to, o, n.slot); }
+    or (tk == N.T_STRICT && raw(n.type)) { ins(e, C.GETFI, to, o, n.slot); }
+    or (tk == N.T_STRICT)                { ins(e, C.GETF, to, o, n.slot); }
     or {
         val at: u32 = key(e, n.name);
         if (tk == N.T_REC && at != NONE) { ins(e, C.GETK, to, o, at); }
@@ -609,9 +735,17 @@ fun arith(op: u8, with_k: *u8) u8 {
     ret C.MOD;
 }
 
+# the instruction on an item of an array of a type: through an []int the item
+# is an int as it stands, and through an []any the array may be any kind
+fun item_op(t: *Type, plain: u8, int: u8, loose: u8) u8 {
+    if (raw(t.elem))            { ret int; }
+    if (t.elem.kind == N.T_ANY) { ret loose; }
+    ret plain;
+}
+
 # the index of a number literal when it fits the operand of an instruction, else NONE
 fun small(e: *Emitter, n: *Node) u32 {
-    if (n.kind != N.NUM) { ret NONE; }
+    if (n.kind != N.NUM || raw(n.type)) { ret NONE; }
     val at: u32 = number(e, n.num);
     if (at > 255) { ret NONE; }
     ret at;
@@ -662,6 +796,33 @@ fun binary(e: *Emitter, n: *Node, to: u32) {
         ret;
     }
     val s: u8 = side(n);
+    if (s == SIDE_INT && (op == T.EQ || op == T.NE || op == T.LT || op == T.LE || op == T.GT || op == T.GE)) {
+        # the sides are ints and the answer is a value, so neither is built in to
+        var l: u32 = expr(e, n.a);
+        var r: u32 = expr(e, n.b);
+        if (op == T.GT || op == T.GE) {
+            val swap: u32 = l;
+            l = r;
+            r = swap;
+        }
+        var code: u8 = C.LTI;
+        if (op == T.EQ)               { code = C.EQI; }
+        or (op == T.NE)               { code = C.NEI; }
+        or (op == T.LE || op == T.GE) { code = C.LEI; }
+        ins(e, code, to, l, r);
+        ret;
+    }
+    if (s == SIDE_INT) {
+        val l:    u32 = first(e, n.a, to);
+        val r:    u32 = expr(e, n.b);
+        var code: u8  = C.MODI;
+        if (op == T.PLUS)   { code = C.ADDI; }
+        or (op == T.MINUS)  { code = C.SUBI; }
+        or (op == T.STAR)   { code = C.MULI; }
+        or (op == T.SLASH2) { code = C.IDIVI; }
+        ins(e, code, to, l, r);
+        ret;
+    }
     if (op == T.EQ || op == T.NE) {
         val l: u32 = first(e, n.a, to);
         val r: u32 = expr(e, n.b);
@@ -706,7 +867,7 @@ fun binary(e: *Emitter, n: *Node, to: u32) {
 
 # emit a test that jumps when the expression comes out as sense, adding the jump to list
 fun test(e: *Emitter, n: *Node, sense: bool, list: *u32) {
-    val top: u32 = e.top;
+    val was: Tops = tops(e);
     if (n.kind == N.UNARY && n.op == T.NOT) { test(e, n.a, !sense, list); }
     or (n.kind == N.BINARY && (n.op == T.AND || n.op == T.OR)) {
         # and jumps on no as soon as either side is no. or is the same, turned around
@@ -732,6 +893,27 @@ fun test(e: *Emitter, n: *Node, sense: bool, list: *u32) {
             word(e, C.make_sbx(C.JNN, r, 1));
             jump(e, C.JMP, 0, list);
         }
+    }
+    or (n.kind == N.BINARY && side(n) == SIDE_INT && n.op != T.AND && n.op != T.OR) {
+        # the jump word is skipped when the test matches a, so a is what must not jump
+        val eq:    bool = n.op == T.EQ || n.op == T.NE;
+        val less:  bool = n.op == T.LT || n.op == T.LE;
+        val equal: bool = n.op == T.LE || n.op == T.GE;
+        var a:     u32  = 1;
+        if (eq && sense == (n.op == T.NE)) { a = 1; }
+        or (eq)                            { a = 0; }
+        or (sense)                         { a = 0; }
+        var l: u32 = expr(e, n.a);
+        var r: u32 = expr(e, n.b);
+        if (!eq && !less) {
+            val swap: u32 = l;
+            l = r;
+            r = swap;
+        }
+        if (eq)    { ins(e, C.JEQI, a, l, r); }
+        or (equal) { ins(e, C.JLEI, a, l, r); }
+        or         { ins(e, C.JLTI, a, l, r); }
+        jump(e, C.JMP, 0, list);
     }
     or (n.kind == N.BINARY && (n.op == T.EQ || n.op == T.NE)) {
         # the jump word is skipped when the test matches a, so a is what must not jump
@@ -774,24 +956,34 @@ fun test(e: *Emitter, n: *Node, sense: bool, list: *u32) {
         if (sense) { jump(e, C.JT, r, list); }
         or         { jump(e, C.JF, r, list); }
     }
-    e.top = top;
+    drop(e, was);
 }
 
 # an array or a channel written out: made empty, then given its items one by one
 fun array(e: *Emitter, n: *Node, to: u32) {
-    var make: u8 = C.NEWARR;
-    var add:  u8 = C.PUSH;
-    if (N.has(n, N.CHANNEL)) {
+    val int:  bool = raw(n.type.elem);
+    val chan: bool = N.has(n, N.CHANNEL);
+    var make: u8   = C.NEWARR;
+    var add:  u8   = C.PUSH;
+    if (chan) {
         make = C.NEWCHAN;
         add  = C.SEND;
     }
+    or (int) { add = C.PUSHI; }
     ins_bx(e, n, make, to, n.type.elem.id);
     var item: *Node = n.list;
     for (item != nil) {
-        val top: u32 = e.top;
-        ins(e, add, to, expr(e, item), 0);
-        e.top = top;
-        item  = item.next;
+        val was: Tops = tops(e);
+        var v:   u32  = expr(e, item);
+        # a channel's items are values that say what they are, ints too
+        if (chan && int) {
+            val t: u32 = alloc(e, item);
+            ins(e, C.TAGI, t, v, 0);
+            v = t;
+        }
+        ins(e, add, to, v, 0);
+        drop(e, was);
+        item = item.next;
     }
 }
 
@@ -801,17 +993,17 @@ fun record(e: *Emitter, n: *Node, to: u32) {
     if (n.a == nil) {
         ins(e, C.NEWREC, to, N.count(n.list) & 0xff, 0);
         for (pair != nil) {
-            val top: u32 = e.top;
-            val v:   u32 = expr(e, pair.a);
-            val at:  u32 = key(e, pair.name);
+            val was: Tops = tops(e);
+            val v:   u32  = expr(e, pair.a);
+            val at:  u32  = key(e, pair.name);
             if (at != NONE) { ins(e, C.SETK, to, at, v); }
             or {
                 val t: u32 = alloc(e, pair);
                 ins_bx(e, pair, C.LOADS, t, text(e, pair.name));
                 ins(e, C.SETV, to, t, v);
             }
-            e.top = top;
-            pair  = pair.next;
+            drop(e, was);
+            pair = pair.next;
         }
         ret;
     }
@@ -825,9 +1017,10 @@ fun record(e: *Emitter, n: *Node, to: u32) {
 
 # set field slot of the strict record in register o to a value
 fun field(e: *Emitter, n: *Node, o: u32, slot: u32, value: *Node) {
-    val top: u32 = e.top;
-    ins(e, C.SETF, o, slot, expr(e, value));
-    e.top = top;
+    val was: Tops = tops(e);
+    if (raw(value.type)) { ins(e, C.SETFI, o, slot, expr(e, value)); }
+    or                   { ins(e, C.SETF, o, slot, expr(e, value)); }
+    drop(e, was);
 }
 
 # a function written as a value, closed over the variables it reaches
@@ -846,26 +1039,35 @@ fun closure(e: *Emitter, n: *Node, to: u32) {
     }
 }
 
-# a call, or with run set the start of a task. the function and what it is
-# given sit in a row of registers that starts where the result goes
+# a call, or with run set the start of a task. the function and the values it
+# is given sit in a row of registers that starts at base, and the ints it is
+# given in a row of int registers that starts at ibase. a value it gives back
+# goes to base, and an int to ibase
 fun call(e: *Emitter, n: *Node, to: u32, run: bool) {
     mark(e, n);
     if (n.op != N.B_NONE) {
         builtin(e, n, to);
         ret;
     }
-    val top:  u32 = e.top;
-    var base: u32 = to;
-    # the row starts where the value goes only when that is a register no name owns
-    if (to + 1 != e.top || to < e.free) { base = alloc(e, n); }
+    val was:   Tops = tops(e);
+    val int:   bool = raw(n.type) && !run;
+    var base:  u32  = to;
+    var ibase: u32  = e.itop;
+    # a row starts where the value goes only when that is a register no name owns
+    if (int || to + 1 != e.top || to < e.free)    { base = alloc(e, n); }
+    if (int && to + 1 == e.itop && to >= e.ifree) { ibase = to; }
+    # the int row starts at ibase, so the ints the call gives are put from there
+    e.itop = ibase;
     val callee: *Node = n.a;
     val d:      *Node = n.decl;
     var count:  u32   = 0;
+    var given:  u32   = 0;
     var invoke: bool  = 0;
     if (d != nil) {
         if (N.has(d, N.METHOD)) {
             settle(e, callee.a);
             count = 1;
+            given = 1;
         }
     }
     or (callee.kind == N.MEMBER && callee.a.type.kind == N.T_ANY) {
@@ -879,25 +1081,33 @@ fun call(e: *Emitter, n: *Node, to: u32, run: bool) {
     var arg: *Node = n.list;
     for (arg != nil) {
         settle(e, arg);
-        count = count + 1;
+        if (!raw(arg.type)) { count = count + 1; }
+        given = given + 1;
         arg   = arg.next;
     }
     if (d != nil) {
-        # a parameter the call leaves out is passed as nil, and takes its default inside
-        val want: u32 = N.count(d.list);
-        for (count < want) {
-            ins(e, C.LOADNIL, alloc(e, n), 0, 0);
-            count = count + 1;
+        # a parameter the call leaves out is passed as nil, and takes its default
+        # inside. an int cannot be nil, so the call gives its default itself
+        var q: *Node = d.list;
+        var i: u32   = 0;
+        for (q != nil) {
+            if (i >= given && raw(q.type)) { settle(e, q.b); }
+            or (i >= given) {
+                ins(e, C.LOADNIL, alloc(e, n), 0, 0);
+                count = count + 1;
+            }
+            i = i + 1;
+            q = q.next;
         }
+        named(e, d);
         if (run) {
-            named(e, d);
             ins_bx(e, n, C.LOADFN, base, d.slot);
-            ins(e, C.RUN, base, count, 0);
+            ins(e, C.RUN, base, count, ibase);
         }
+        or (N.has(d, N.NATIVE) && direct_native(d)) { ins_bx(e, n, C.CALLN, base, e.native_of[d.slot]); }
         or {
-            named(e, d);
-            if (N.has(d, N.NATIVE) && !defaults(d)) { ins_bx(e, n, C.CALLN, base, e.native_of[d.slot]); }
-            or                                      { ins_bx(e, n, C.CALLF, base, d.slot); }
+            ins_bx(e, n, C.CALLF, base, d.slot);
+            word(e, C.make_ax(C.ARG, ibase));
         }
     }
     or (invoke) { ins_arg(e, C.INVOKE, base, count, text(e, callee.name)); }
@@ -907,55 +1117,81 @@ fun call(e: *Emitter, n: *Node, to: u32, run: bool) {
         if (run && known) { op = C.RUN; }
         or (run)          { op = C.RUNX; }
         or (known)        { op = C.CALL; }
-        ins(e, op, base, count, 0);
+        ins(e, op, base, count, ibase);
     }
-    move(e, to, base);
-    e.top = top;
+    drop(e, was);
+    if (int) { movei(e, to, ibase); }
+    or       { move(e, to, base); }
 }
 
-# whether any parameter of a function has a default
-fun defaults(d: *Node) bool {
+# whether a native can be called with no function of the program between: it
+# has no defaults to fill in and no ints to make values of
+fun direct_native(d: *Node) bool {
+    if (raw(d.type.elem)) { ret 0; }
     var q: *Node = d.list;
     for (q != nil) {
-        if (q.b != nil) { ret 1; }
+        if (q.b != nil || raw(q.type)) { ret 0; }
         q = q.next;
     }
-    ret 0;
+    ret 1;
 }
 
 # a member that comes with the language, which is one instruction
 fun builtin(e: *Emitter, n: *Node, to: u32) {
-    val top: u32 = e.top;
-    val o:   u32 = expr(e, n.a.a);
+    val was: Tops = tops(e);
+    val o:   u32  = expr(e, n.a.a);
     # through an []any or an @any the item type is only known when the program runs
-    val loose: bool = n.a.a.type.elem != nil && n.a.a.type.elem.kind == N.T_ANY;
+    val elem:  *Type = n.a.a.type.elem;
+    val loose: bool  = elem != nil && elem.kind == N.T_ANY;
+    val int:   bool  = raw(elem);
     if (n.op == N.B_PUSH && loose) { ins(e, C.PUSHC, o, expr(e, n.list), 0); }
+    or (n.op == N.B_PUSH && int)   { ins(e, C.PUSHI, o, expr(e, n.list), 0); }
     or (n.op == N.B_PUSH)          { ins(e, C.PUSH, o, expr(e, n.list), 0); }
     or (n.op == N.B_SEND && loose) { ins(e, C.SENDC, o, expr(e, n.list), 0); }
-    or (n.op == N.B_SEND)          { ins(e, C.SEND, o, expr(e, n.list), 0); }
-    or (n.op == N.B_POP)           { ins(e, C.POP, to, o, 0); }
-    or (n.op == N.B_TAKE)          { ins(e, C.TAKE, to, o, 0); }
-    or (n.op == N.B_WAIT)          { ins(e, C.WAIT, to, o, 0); }
-    or (n.op == N.B_DONE)          { ins(e, C.DONE, o, 0, 0); }
-    or (n.op == N.B_STOP)          { ins(e, C.STOP, o, 0, 0); }
-    e.top = top;
+    or (n.op == N.B_SEND && int) {
+        # a channel holds values that say what they are, so an int is made one
+        val t: u32 = alloc(e, n);
+        ins(e, C.TAGI, t, expr(e, n.list), 0);
+        ins(e, C.SEND, o, t, 0);
+    }
+    or (n.op == N.B_SEND)         { ins(e, C.SEND, o, expr(e, n.list), 0); }
+    or (n.op == N.B_POP && loose) { ins(e, C.POPC, to, o, 0); }
+    or (n.op == N.B_POP && int)   { ins(e, C.POPI, to, o, 0); }
+    or (n.op == N.B_POP)          { ins(e, C.POP, to, o, 0); }
+    or (n.op == N.B_TAKE && int) {
+        val t: u32 = alloc(e, n);
+        ins(e, C.TAKE, t, o, 0);
+        ins(e, C.UNTAGI, to, t, 0);
+    }
+    or (n.op == N.B_TAKE) { ins(e, C.TAKE, to, o, 0); }
+    or (n.op == N.B_WAIT) { ins(e, C.WAIT, to, o, 0); }
+    or (n.op == N.B_DONE) { ins(e, C.DONE, o, 0, 0); }
+    or (n.op == N.B_STOP) { ins(e, C.STOP, o, 0, 0); }
+    drop(e, was);
 }
 
 # the statements of a block. what they declare is gone at its end
 fun block(e: *Emitter, b: *Node) {
-    val top: u32   = e.top;
+    val was: Tops  = tops(e);
     var s:   *Node = b.list;
     for (s != nil) {
         statement(e, s);
         s = s.next;
     }
-    e.top = top;
+    drop(e, was);
 }
 
-# give a declared name its register, in a cell when an inner function reaches it
+# give a declared name the register its value is in, or a cell made from it
+# when an inner function reaches it. a cell is a value, an int's too, so the
+# cell of an int takes a register of its own
 fun declare(e: *Emitter, d: *Node, at: u32) {
     d.slot = at;
-    if (N.has(d, N.CAPTURED)) { ins(e, C.CELL, at, at, 0); }
+    if (!N.has(d, N.CAPTURED)) { ret; }
+    if (raw(d.type)) {
+        d.slot = alloc(e, d);
+        ins(e, C.CELLI, d.slot, at, 0);
+    }
+    or { ins(e, C.CELL, at, at, 0); }
 }
 
 # leave the try and lock blocks opened since a point, before jumping out of them
@@ -965,10 +1201,13 @@ fun leave(e: *Emitter, since: u32) {
 
 # one statement. while it is emitted the registers no name holds yet are free
 fun statement(e: *Emitter, n: *Node) {
-    val free: u32 = e.free;
-    e.free = e.top;
+    val free:  u32 = e.free;
+    val ifree: u32 = e.ifree;
+    e.free  = e.top;
+    e.ifree = e.itop;
     simple(e, n);
-    e.free = free;
+    e.free  = free;
+    e.ifree = ifree;
 }
 
 # the code of one statement, whatever its kind
@@ -978,20 +1217,24 @@ fun simple(e: *Emitter, n: *Node) {
     if (k == N.VAR) {
         # the checker gave one with no value the default of its type, so there is always a value
         if (n.home == N.HOME_GLOBAL) {
-            val top: u32 = e.top;
-            ins_bx(e, n, C.SETG, expr(e, n.b), n.slot);
-            e.top = top;
+            val was: Tops = tops(e);
+            if (raw(n.type)) { ins_bx(e, n, C.SETGI, expr(e, n.b), n.slot); }
+            or               { ins_bx(e, n, C.SETG, expr(e, n.b), n.slot); }
+            drop(e, was);
             ret;
         }
-        val at: u32 = alloc(e, n);
+        val was: Tops = tops(e);
+        val at:  u32  = slot(e, n);
         expr_to(e, n.b, at);
-        e.top = at + 1;
+        drop(e, was);
+        if (raw(n.type)) { e.itop = at + 1; }
+        or               { e.top = at + 1; }
         declare(e, n, at);
         ret;
     }
-    val top: u32 = e.top;
+    val was: Tops = tops(e);
     if (k == N.ASSIGN) { assign(e, n); }
-    or (k == N.EXPR)   { expr_to(e, n.a, alloc(e, n)); }
+    or (k == N.EXPR)   { expr_to(e, n.a, slot(e, n.a)); }
     or (k == N.BLOCK)  { block(e, n); }
     or (k == N.IF) {
         var no:   u32 = NONE;
@@ -1016,7 +1259,8 @@ fun simple(e: *Emitter, n: *Node) {
         or {
             val r: u32 = expr(e, n.a);
             leave(e, 0);
-            ins(e, C.RET, r, 0, 0);
+            if (raw(n.a.type)) { ins(e, C.RETI, r, 0, 0); }
+            or                 { ins(e, C.RET, r, 0, 0); }
         }
     }
     or (k == N.BRK) {
@@ -1036,7 +1280,7 @@ fun simple(e: *Emitter, n: *Node) {
         e.handlers = e.handlers - 1;
         ins(e, C.LEAVE, 1, 0, 0);
     }
-    e.top = top;
+    drop(e, was);
 }
 
 # an assignment to a name, to a field, or to an item at an index
@@ -1044,11 +1288,15 @@ fun assign(e: *Emitter, n: *Node) {
     val place: *Node = n.a;
     val d:     *Node = place.decl;
     if (place.kind == N.NAME || (place.kind == N.MEMBER && place.a.type.kind == N.T_MODULE)) {
-        if (d.home == N.HOME_GLOBAL)    { ins_bx(e, n, C.SETG, expr(e, n.b), d.slot); }
-        or (place.home == N.HOME_UPPER) { ins(e, C.UPSET, cell_of(e, d), expr(e, n.b), 0); }
-        or (N.has(d, N.CAPTURED))       { ins(e, C.CELLSET, d.slot, expr(e, n.b), 0); }
-        or (direct(n.b))                { expr_to(e, n.b, d.slot); }
-        or                              { move(e, d.slot, expr(e, n.b)); }
+        val int: bool = raw(d.type);
+        if (d.home == N.HOME_GLOBAL && int)    { ins_bx(e, n, C.SETGI, expr(e, n.b), d.slot); }
+        or (d.home == N.HOME_GLOBAL)           { ins_bx(e, n, C.SETG, expr(e, n.b), d.slot); }
+        or (place.home == N.HOME_UPPER && int) { ins(e, C.UPSETI, cell_of(e, d), expr(e, n.b), 0); }
+        or (place.home == N.HOME_UPPER)        { ins(e, C.UPSET, cell_of(e, d), expr(e, n.b), 0); }
+        or (N.has(d, N.CAPTURED) && int)       { ins(e, C.CELLSETI, d.slot, expr(e, n.b), 0); }
+        or (N.has(d, N.CAPTURED))              { ins(e, C.CELLSET, d.slot, expr(e, n.b), 0); }
+        or (direct(n.b))                       { expr_to(e, n.b, d.slot); }
+        or                                     { move_in(e, int, d.slot, expr(e, n.b)); }
         ret;
     }
     val o: u32 = expr(e, place.a);
@@ -1073,11 +1321,8 @@ fun assign(e: *Emitter, n: *Node) {
     val v:  u32 = expr(e, n.b);
     val ok: u8  = place.a.type.kind;
     var op: u8  = C.SETX;
-    if (ok == N.T_ARRAY) {
-        op = C.SETI;
-        if (place.a.type.elem.kind == N.T_ANY) { op = C.SETIC; }
-    }
-    or (ok == N.T_REC) { op = C.SETV; }
+    if (ok == N.T_ARRAY) { op = item_op(place.a.type, C.SETI, C.SETII, C.SETIC); }
+    or (ok == N.T_REC)   { op = C.SETV; }
     ins(e, op, o, i, v);
 }
 
@@ -1093,13 +1338,13 @@ fun loop(e: *Emitter, n: *Node) {
         jump_back(e, again);
     }
     or (n.a.kind == N.RANGE) {
-        # a count lives in three registers: where it stands, its end, and the visible name
-        val at: u32 = alloc(e, n);
-        alloc(e, n);
-        alloc(e, n);
+        # a count lives in three int registers: where it stands, its end, and the visible name
+        val at: u32 = ialloc(e, n);
+        ialloc(e, n);
+        ialloc(e, n);
         expr_to(e, n.a.a, at);
         expr_to(e, n.a.b, at + 1);
-        e.top = at + 3;
+        e.itop = at + 3;
         var none: u32 = NONE;
         jump(e, C.FORPREP, at, ?none);
         val body: u32 = e.code.len::u32;
@@ -1110,21 +1355,51 @@ fun loop(e: *Emitter, n: *Node) {
         bind(e, ?none);
     }
     or (n.a.type.kind == N.T_CHAN) {
-        val ch:    u32 = expr(e, n.a);
-        val at:    u32 = alloc(e, n);
+        val ch:   u32 = expr(e, n.a);
+        val at:   u32 = alloc(e, n);
+        var item: u32 = at;
+        if (raw(n.list.type)) { item = ialloc(e, n); }
         val again: u32 = e.code.len::u32;
         var body:  u32 = NONE;
         ins(e, C.TAKE, at, ch, 0);
         jump(e, C.JNN, at, ?body);
         jump(e, C.JMP, 0, ?l.brk);
         bind(e, ?body);
-        loop_name(e, n.list, at);
+        if (item != at) { ins(e, C.UNTAGI, item, at, 0); }
+        loop_name(e, n.list, item);
         block(e, n.b);
         bind_to(e, ?l.cnt, again);
         jump_back(e, again);
     }
+    or (n.a.type.kind == N.T_ARRAY) {
+        # a walk of an array lives in two registers, the array and its item, and
+        # two int registers, the place in it and the item's position
+        val int:  bool = raw(n.a.type.elem);
+        val at:   u32  = alloc(e, n);
+        var item: u32  = 0;
+        if (int) { item = ialloc(e, n); }
+        or       { item = alloc(e, n); }
+        expr_to(e, n.a, at);
+        val place: u32 = ialloc(e, n);
+        ialloc(e, n);
+        word(e, C.make_sbx(C.LOADII, place, 0));
+        var step: u32 = NONE;
+        jump(e, C.JMP, 0, ?step);
+        val body: u32 = e.code.len::u32;
+        if (n.list.next != nil) {
+            loop_name(e, n.list, place + 1);
+            loop_name(e, n.list.next, item);
+        }
+        or { loop_name(e, n.list, item); }
+        block(e, n.b);
+        bind(e, ?l.cnt);
+        bind(e, ?step);
+        if (int) { ins(e, C.ITERAI, at, place, item); }
+        or       { ins(e, C.ITERA, at, place, item); }
+        jump_back(e, body);
+    }
     or {
-        # a walk lives in four registers: what is walked, the place in it, the key and the value
+        # any other walk lives in four registers: what is walked, the place in it, the key and the value
         val at: u32 = alloc(e, n);
         alloc(e, n);
         alloc(e, n);
@@ -1136,16 +1411,20 @@ fun loop(e: *Emitter, n: *Node) {
         jump(e, C.JMP, 0, ?step);
         val body: u32 = e.code.len::u32;
         if (n.list.next != nil) {
-            loop_name(e, n.list, at + 2);
+            # the position a walk of text gives is an int
+            var key: u32 = at + 2;
+            if (raw(n.list.type)) {
+                key = ialloc(e, n);
+                ins(e, C.UNTAGI, key, at + 2, 0);
+            }
+            loop_name(e, n.list, key);
             loop_name(e, n.list.next, at + 3);
         }
         or { loop_name(e, n.list, at + 3); }
         block(e, n.b);
         bind(e, ?l.cnt);
         bind(e, ?step);
-        var op: u8 = C.ITER;
-        if (n.a.type.kind == N.T_ARRAY) { op = C.ITERA; }
-        aim(e, word(e, C.make_sbx(op, at, 0)), body);
+        aim(e, word(e, C.make_sbx(C.ITER, at, 0)), body);
     }
     bind(e, ?l.brk);
     e.loop = l.outer;
@@ -1155,10 +1434,10 @@ fun loop(e: *Emitter, n: *Node) {
 # reaches it, each turn gets a cell of its own
 fun loop_name(e: *Emitter, d: *Node, at: u32) {
     d.slot = at;
-    if (N.has(d, N.CAPTURED)) {
-        d.slot = alloc(e, d);
-        ins(e, C.CELL, d.slot, at, 0);
-    }
+    if (!N.has(d, N.CAPTURED)) { ret; }
+    d.slot = alloc(e, d);
+    if (raw(d.type)) { ins(e, C.CELLI, d.slot, at, 0); }
+    or               { ins(e, C.CELL, d.slot, at, 0); }
 }
 
 # one function: a FUN, or a FILE for its top-level code
@@ -1168,19 +1447,28 @@ fun function(e: *Emitter, n: *Node) {
     e.fn       = n;
     e.top      = 0;
     e.max      = 0;
+    e.itop     = 0;
+    e.imax     = 0;
     e.handlers = 0;
     e.loop     = nil;
     e.line     = 0;
     e.inline   = 0;
     e.full     = 0;
-    var nparams: u32   = 0;
-    var ncells:  u32   = 0;
-    var q:       *Node = nil;
+    # the parameters that are ints fill the int registers from the first, and the rest the others
+    var nparams:  u32   = 0;
+    var niparams: u32   = 0;
+    var ncells:   u32   = 0;
+    var idefault: bool  = 0;
+    var q:        *Node = nil;
     if (n.kind == N.FUN) { q = n.list; }
     for (q != nil) {
-        q.slot  = alloc(e, q);
-        nparams = nparams + 1;
-        q       = q.next;
+        q.slot = slot(e, q);
+        if (raw(q.type)) {
+            niparams = niparams + 1;
+            idefault = idefault || q.b != nil;
+        }
+        or { nparams = nparams + 1; }
+        q = q.next;
     }
     var k: *Node = n.c;
     for (k != nil) {
@@ -1188,19 +1476,26 @@ fun function(e: *Emitter, n: *Node) {
         k      = k.peer;
     }
     if (ncells > 255) { error(e, n, "this function reaches too many outer variables"); }
-    e.free = nparams;
+    e.free  = nparams;
+    e.ifree = niparams;
     mark(e, n);
     if (n.kind == N.FUN) {
         q = n.list;
         for (q != nil) {
-            if (q.b != nil) {
+            # an int's default the caller gives, since an int cannot be passed as nil
+            if (q.b != nil && !raw(q.type)) {
                 var given: u32 = NONE;
                 jump(e, C.JNN, q.slot, ?given);
                 expr_to(e, q.b, q.slot);
-                e.top = nparams;
+                e.top  = nparams;
+                e.itop = niparams;
                 bind(e, ?given);
             }
-            if (N.has(q, N.CAPTURED)) { ins(e, C.CELL, q.slot, q.slot, 0); }
+            q = q.next;
+        }
+        q = n.list;
+        for (q != nil) {
+            declare(e, q, q.slot);
             q = q.next;
         }
     }
@@ -1212,15 +1507,22 @@ fun function(e: *Emitter, n: *Node) {
         }
     }
     or (N.has(n, N.NATIVE)) {
-        # the host's function is given this one's parameters, moved up a row
+        # the host's function is given this one's parameters, moved up a row,
+        # with each int made a value that says what it is
         val base: u32 = alloc(e, n);
-        var i:    u32 = 0;
-        for (i < nparams) {
-            ins(e, C.MOVE, alloc(e, n), i, 0);
-            i = i + 1;
+        q = n.list;
+        for (q != nil) {
+            if (raw(q.type)) { ins(e, C.TAGI, alloc(e, n), q.slot, 0); }
+            or               { ins(e, C.MOVE, alloc(e, n), q.slot, 0); }
+            q = q.next;
         }
         ins_bx(e, n, C.CALLN, base, e.native_of[n.slot]);
-        ins(e, C.RET, base, 0, 0);
+        if (raw(n.type.elem)) {
+            val r: u32 = ialloc(e, n);
+            ins(e, C.UNTAGI, r, base, 0);
+            ins(e, C.RETI, r, 0, 0);
+        }
+        or { ins(e, C.RET, base, 0, 0); }
     }
     or { block(e, n.b); }
     ins(e, C.RET0, 0, 0, 0);
@@ -1245,9 +1547,22 @@ fun function(e: *Emitter, n: *Node) {
     r.module = n.owner;
     r.type   = F.NONE;
     if (n.kind == N.FUN && n.type != nil) { r.type = n.type.id; }
-    r.nregs   = e.max::u16;
-    r.nparams = nparams::u8;
-    r.ncells  = ncells::u8;
+    r.nregs     = e.max::u16;
+    r.nparams   = nparams::u8;
+    r.ncells    = ncells::u8;
+    r.niregs    = e.imax::u16;
+    r.niparams  = niparams::u8;
+    r.idefaults = F.NONE;
+    if (idefault) {
+        # a caller that cannot see the function, as through an any, has its ints' defaults from here
+        r.idefaults = e.links.len::u32;
+        q           = n.list;
+        for (q != nil) {
+            if (raw(q.type) && q.b != nil) { link(e, default_of(e, q.b)); }
+            or (raw(q.type))               { link(e, F.D_NIL); }
+            q = q.next;
+        }
+    }
 }
 
 # note that the program's code names a function. a native it names is one the host must supply
@@ -1351,6 +1666,7 @@ fun kind_of(t: *Type) u8 {
     if (k == N.T_CHAN)   { ret F.T_CHAN; }
     if (k == N.T_FUN)    { ret F.T_FUN; }
     if (k == N.T_STRICT) { ret F.T_STRICT; }
+    if (k == N.T_INT)    { ret F.T_INT; }
     ret F.T_NEVER;
 }
 
@@ -1371,12 +1687,15 @@ fun gathered(e: *Emitter, words: *List[u32]) {
 
 # a default as an image tells it: a kind and above it what the kind names
 fun default_of(e: *Emitter, n: *Node) u32 {
-    if (n.kind == N.NIL)                        { ret F.D_NIL; }
-    if (n.kind == N.NUM)                        { ret F.D_NUM | (number(e, n.num) << F.D_BITS); }
-    if (n.kind == N.UNARY)                      { ret F.D_NUM | (number(e, -n.a.num) << F.D_BITS); }
-    if (n.kind == N.STR)                        { ret F.D_STR | (text(e, n.name) << F.D_BITS); }
-    if (n.kind == N.BOOL)                       { ret F.D_BOOL | (n.num::u32 << F.D_BITS); }
-    if (n.kind == N.NAME || n.kind == N.MEMBER) { ret F.D_GLOBAL | (n.decl.slot << F.D_BITS); }
+    if (n.kind == N.NIL)                                         { ret F.D_NIL; }
+    if (n.kind == N.NUM && raw(n.type))                          { ret F.D_INT | (integer(e, n.int) << F.D_BITS); }
+    if (n.kind == N.UNARY && raw(n.type))                        { ret F.D_INT | (integer(e, (0 - n.a.int::u64)::i64) << F.D_BITS); }
+    if ((n.kind == N.NAME || n.kind == N.MEMBER) && raw(n.type)) { ret F.D_IGLOBAL | (n.decl.slot << F.D_BITS); }
+    if (n.kind == N.NUM)                                         { ret F.D_NUM | (number(e, n.num) << F.D_BITS); }
+    if (n.kind == N.UNARY)                                       { ret F.D_NUM | (number(e, -n.a.num) << F.D_BITS); }
+    if (n.kind == N.STR)                                         { ret F.D_STR | (text(e, n.name) << F.D_BITS); }
+    if (n.kind == N.BOOL)                                        { ret F.D_BOOL | (n.num::u32 << F.D_BITS); }
+    if (n.kind == N.NAME || n.kind == N.MEMBER)                  { ret F.D_GLOBAL | (n.decl.slot << F.D_BITS); }
     # what is inside is gathered first, since any of it may add a list of its own
     var words: List[u32] = list.init[u32](e.a);
     var item:  *Node     = n.list;
@@ -1421,17 +1740,33 @@ fun types(e: *Emitter) *F.TypeRec {
             }
         }
         or (t.kind == N.T_STRICT) {
+            # the fields are listed in the order they lie in: the values, then the ints
             r.name  = text(e, t.name);
             r.count = N.count(t.def.list);
-            var f: *Node = t.def.list;
+            var ints: u32   = 0;
+            var f:    *Node = t.def.list;
             for (f != nil) {
-                link(e, text(e, f.name));
+                if (raw(f.type)) { ints = ints + 1; }
                 f = f.next;
             }
-            f = t.def.list;
-            for (f != nil) {
-                link(e, f.type.id);
-                f = f.next;
+            r.ints = ints::u16;
+            var pass: u32 = 0;
+            for (pass < 2) {
+                f = t.def.list;
+                for (f != nil) {
+                    if (raw(f.type) == (pass == 1)) { link(e, text(e, f.name)); }
+                    f = f.next;
+                }
+                pass = pass + 1;
+            }
+            pass = 0;
+            for (pass < 2) {
+                f = t.def.list;
+                for (f != nil) {
+                    if (raw(f.type) == (pass == 1)) { link(e, f.type.id); }
+                    f = f.next;
+                }
+                pass = pass + 1;
             }
             var m: *Node = t.def.b;
             for (m != nil) {
@@ -1440,16 +1775,37 @@ fun types(e: *Emitter) *F.TypeRec {
                 r.members = r.members + 1;
                 m         = m.peer;
             }
+            # where each field lies, in the order it was declared
+            var values: u32 = 0;
+            var held:   u32 = 0;
+            f = t.def.list;
+            for (f != nil) {
+                if (raw(f.type)) {
+                    link(e, r.count - ints + held);
+                    held = held + 1;
+                }
+                or {
+                    link(e, values);
+                    values = values + 1;
+                }
+                f = f.next;
+            }
             f = t.def.list;
             # a type whose fields all start as nil needs no list
             var words: List[u32] = list.init[u32](e.a);
             var some:  u32       = F.D_NIL;
-            f = t.def.list;
-            for (f != nil) {
-                val word: u32 = default_of(e, f.b);
-                kept(e, list.push[u32](?words, word));
-                some = some | word;
-                f    = f.next;
+            pass = 0;
+            for (pass < 2) {
+                f = t.def.list;
+                for (f != nil) {
+                    if (raw(f.type) == (pass == 1)) {
+                        val word: u32 = default_of(e, f.b);
+                        kept(e, list.push[u32](?words, word));
+                        some = some | word;
+                    }
+                    f = f.next;
+                }
+                pass = pass + 1;
             }
             if (some != F.D_NIL) { r.defaults = e.links.len::u32; }
             or                   { words.len = 0; }
@@ -1511,9 +1867,10 @@ fun finish(e: *Emitter) View {
     }
     if (e.failed) { ret View{}; }
     var b: Buf      = buf.init(e.a);
-    var h: F.Header = F.Header{magic: F.MAGIC, version: F.VERSION, globals: e.p.globals, err: e.p.t_err.id, num: e.p.t_num.id, str: e.p.t_str.id, any: e.p.t_any.id};
+    var h: F.Header = F.Header{magic: F.MAGIC, version: F.VERSION, globals: e.p.globals, iglobals: e.p.iglobals, err: e.p.t_err.id, num: e.p.t_num.id, str: e.p.t_str.id, any: e.p.t_any.id, int: e.p.t_int.id};
     buf.zeros(?b, $size_of(F.Header));
     h.nums = put[f64](?b, e.nums.items, e.nums.len);
+    h.ints = put[i64](?b, e.ints.items, e.ints.len);
     # every text is a finished object the vm uses where it lies
     val offsets: *u32 = mem.make[u32](e.a, e.texts.len + 1);
     if (offsets == nil) {
@@ -1583,6 +1940,7 @@ pub fun emit(p: *Program, passes: *CodePass, npasses: u64) View {
     e.lines     = list.init[F.LineRec](p.a);
     e.inlines   = list.init[F.InlineRec](p.a);
     e.nums      = list.init[f64](p.a);
+    e.ints      = list.init[i64](p.a);
     e.texts     = list.init[View](p.a);
     e.links     = list.init[u32](p.a);
     e.natives   = list.init[F.NativeRec](p.a);

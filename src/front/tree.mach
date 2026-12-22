@@ -24,6 +24,7 @@ use std.types.view.View;
 # name:  its name, a USE's whole dotted path, or the bytes of a STR
 # name2: a second name: an alias, a member's type, a module qualifier
 # num:   a NUM's value, or 1 for a BOOL that is true
+# int:   a NUM's exact value as an int, when op is WHOLE
 # a:     the first child, whose meaning depends on kind
 # b:     the second child, whose meaning depends on kind
 # c:     the third child, whose meaning depends on kind
@@ -45,6 +46,7 @@ pub rec Node {
     name:  View;
     name2: View;
     num:   f64;
+    int:   i64;
     a:     *Node;
     b:     *Node;
     c:     *Node;
@@ -54,6 +56,8 @@ pub rec Node {
     type:  *Type;
     decl:  *Node;
 }
+
+pub val WHOLE: u8 = 1;  # the op of a NUM written as a whole number an int can hold exactly
 
 pub val FILE:    u8 = 1;
 pub val USE:     u8 = 2;
@@ -102,11 +106,18 @@ pub val CHECK:  u8 = 51;  # a value the checker moved into a typed place through
 # and a is the expression
 pub val INLINE: u8 = 52;
 pub val FORMAT: u8 = 53;  # a piece of a text laid out by a format: a is the value, name the format's own bytes
+# a number the checker turned into another form: op is one of the C_ below, a the value
+pub val CONVERT: u8 = 54;
 
 pub val TNAME:  u8 = 60;
 pub val TARRAY: u8 = 61;
 pub val TCHAN:  u8 = 62;
 pub val TFUN:   u8 = 63;
+
+pub val C_TAG:   u8 = 1;  # an int as a value that says what it is, for an any
+pub val C_WIDEN: u8 = 2;  # an int as a num
+pub val C_TRUNC: u8 = 3;  # a num as an int, its fraction cut off, as as int does
+pub val C_PLACE: u8 = 4;  # a num as an int that must be whole, as a position is
 
 pub val B_NONE: u8 = 0;
 pub val B_LEN:  u8 = 1;
@@ -120,7 +131,7 @@ pub val B_STOP: u8 = 8;
 
 pub val OF_NOTHING: u8 = 0;
 pub val OF_ITEM:    u8 = 1;
-pub val OF_NUM:     u8 = 2;
+pub val OF_INT:     u8 = 2;
 pub val OF_ANY:     u8 = 3;
 
 # a member that comes with the language, such as an array's len or push
@@ -142,8 +153,8 @@ pub rec Builtin {
 
 # every built-in member
 pub val BUILTINS: [9]Builtin = [9]Builtin{
-    Builtin{name: "len", on: T_ARRAY, op: B_LEN, gives: OF_NUM},
-    Builtin{name: "len", on: T_STR, op: B_LEN, gives: OF_NUM},
+    Builtin{name: "len", on: T_ARRAY, op: B_LEN, gives: OF_INT},
+    Builtin{name: "len", on: T_STR, op: B_LEN, gives: OF_INT},
     Builtin{name: "push", on: T_ARRAY, op: B_PUSH, called: 1, takes: OF_ITEM},
     Builtin{name: "pop", on: T_ARRAY, op: B_POP, called: 1, gives: OF_ITEM},
     Builtin{name: "send", on: T_CHAN, op: B_SEND, called: 1, takes: OF_ITEM},
@@ -225,6 +236,7 @@ pub val T_FUN:    u8 = 10;
 pub val T_STRICT: u8 = 11;
 pub val T_NONE:   u8 = 12;  # what a call of a function with no result has
 pub val T_MODULE: u8 = 13;  # what a name that refers to a module has
+pub val T_INT:    u8 = 14;
 
 # a new node of a kind, with everything but its kind and place zero
 # ---

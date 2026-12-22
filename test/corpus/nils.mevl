@@ -4,6 +4,7 @@ use std.console
 var n:  num          = nil
 var s:  str          = nil
 var xs: []num        = nil
+var ys: []int        = nil
 var r:  rec          = nil
 var f:  fun(num) num = nil
 var t:  task         = nil
@@ -104,10 +105,10 @@ console.print(message(try do
     for i in 1..n do
     end
 end))
-#> a range needs a number at both ends, and one is nil
-console.print(message(try do xs = 1..n end))
-#> a range needs a number at both ends, and one is nil
-console.print(message(try do xs = 1..200000000 end))
+#> an int is needed here, and this is nil
+console.print(message(try do ys = 1..n end))
+#> an int is needed here, and this is nil
+console.print(message(try do ys = 1..200000000 end))
 #> this range is too long to make into an array
 
 def point as {

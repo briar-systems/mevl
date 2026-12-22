@@ -117,16 +117,17 @@ pub fun scan(vm: *Vm, l: *Local, t: *Task) {
 fun trace(vm: *Vm, o: *F.Head) {
     var s: Shade = Shade{h: ?vm.heap};
     val k: u8    = o.kind;
-    if (k == F.K_FN)     { values(?s, O.cells(o::*F.Fn), (o::*F.Fn).ncells); }
-    or (k == F.K_CELL)   { value(?s, (o::*O.Cell).value); }
-    or (k == F.K_STRICT) { values(?s, O.fields(o::*O.Strict), o.spare::u64); }
+    if (k == F.K_FN)                { values(?s, O.cells(o::*F.Fn), (o::*F.Fn).ncells); }
+    or (k == F.K_CELL && !O.raw(o)) { value(?s, (o::*O.Cell).value); }
+    or (k == F.K_STRICT)            { values(?s, O.fields(o::*O.Strict), o.spare::u64); }
     or (k == F.K_ARRAY) {
         val a:  *O.Array = o::*O.Array;
         val it: *O.Items = a.items;
         var n:  u64      = a.len;
         if (n > it.cap) { n = it.cap; }
         shade(?s, ?it.head);
-        values(?s, O.values(it), n);
+        # the ints of an array of ints are no values, and never read
+        if (!O.raw(o)) { values(?s, O.values(it), n); }
     }
     or (k == F.K_REC) {
         val t: *O.Table = (o::*O.Rec).table;
@@ -182,6 +183,8 @@ fun clean(s: *Shade, v: *Value, count: u64, cards: *u8, ncards: u64, tracing: bo
 # no card was dirtied for
 fun cards(vm: *Vm, o: *F.Head, tracing: bool) bool {
     var s: Shade = Shade{h: ?vm.heap};
+    # an array of ints takes no card, and is only remembered for its run
+    if (o.kind == F.K_ARRAY && O.raw(o)) { ret 0; }
     if (o.kind == F.K_ARRAY) {
         val a:  *O.Array = o::*O.Array;
         val it: *O.Items = a.items;

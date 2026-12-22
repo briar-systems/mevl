@@ -81,14 +81,16 @@ pub val TRUE:  u8 = 66;
 pub val TRY:   u8 = 67;
 pub val USE:   u8 = 68;
 pub val VAR:   u8 = 69;
+pub val INT:   u8 = 70;
 
-pub val WORD_COUNT: u64 = 30;
+pub val WORD_COUNT: u64 = 31;
 
-# the keywords as written, in the order of their kinds from AND to VAR
-pub val WORDS: [30]str = [30]str{
+# the keywords as written, in the order of their kinds from AND to INT
+pub val WORDS: [31]str = [31]str{
     "and", "any", "as", "bool", "brk", "cnt", "def", "do", "end", "fail",
     "false", "for", "fun", "if", "in", "is", "lock", "nil", "not", "num",
-    "or", "rec", "ret", "run", "str", "this", "true", "try", "use", "var"
+    "or", "rec", "ret", "run", "str", "this", "true", "try", "use", "var",
+    "int"
 };
 
 # the keyword a word spells, or NAME
@@ -107,7 +109,7 @@ pub fun word(v: View) u8 {
 # whether a token kind is a keyword
 # ---
 # kind: the token kind
-# ret:  1 for a kind from AND to VAR
+# ret:  1 for a kind from AND to INT
 pub fun is_word(kind: u8) u1 {
-    ret kind >= AND && kind <= VAR;
+    ret kind >= AND && kind <= INT;
 }

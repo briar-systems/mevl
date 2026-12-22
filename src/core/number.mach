@@ -17,6 +17,55 @@ fun hex(c: u8) u8 {
     ret 16;
 }
 
+# the int some bytes spell exactly. a hex one is its 64 bits as they stand,
+# so 0xFFFF_FFFF_FFFF_FFFF is -1
+# ---
+# text:  the bytes, all of which must belong to the number. each _ is skipped
+# minus: whether a minus sign stood before them, which lets a decimal reach -2^63
+# out:   where the int goes, with the sign applied. left alone when there is none
+# ret:   1 when the bytes spell an int, 0 for a fraction, an exponent, no digits
+#        or a decimal past what an int holds
+pub fun whole(text: View, minus: bool, out: *i64) bool {
+    var bits:   u64 = 0;
+    var digits: u64 = 0;
+    var i:      u64 = 0;
+    if (text.len > 2 && text.data[0] == '0' && (text.data[1] == 'x' || text.data[1] == 'X')) {
+        i = 2;
+        for (i < text.len) {
+            val c: u8 = text.data[i];
+            if (c != '_') {
+                val d: u8 = hex(c);
+                if (d == 16 || digits == 16) { ret 0; }
+                bits   = (bits << 4) | d::u64;
+                digits = digits + 1;
+            }
+            i = i + 1;
+        }
+        if (digits == 0) { ret 0; }
+        if (minus)       { bits = 0 - bits; }
+        @out = bits::i64;
+        ret 1;
+    }
+    # the most a decimal reaches, past i64 max by one when it is negative
+    var most: u64 = 0x7FFF_FFFF_FFFF_FFFF;
+    if (minus) { most = most + 1; }
+    for (i < text.len) {
+        val c: u8 = text.data[i];
+        if (c != '_') {
+            if (!digit(c)) { ret 0; }
+            val d: u64 = (c - '0')::u64;
+            if (bits > (most - d) / 10) { ret 0; }
+            bits   = bits * 10 + d;
+            digits = digits + 1;
+        }
+        i = i + 1;
+    }
+    if (digits == 0) { ret 0; }
+    if (minus)       { bits = 0 - bits; }
+    @out = bits::i64;
+    ret 1;
+}
+
 # the number some bytes spell. gives 0 when they do not spell one
 # ---
 # text: the bytes, all of which must belong to the number. each _ is skipped

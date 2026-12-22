@@ -53,7 +53,7 @@ pub fun raise_value(t: *Task, v: Value) u8 {
 # ---
 # w:   the worker whose scratch space the message is built in
 # t:   the task that fails
-# va:  the parts of the message in order, each a str, a View, a u64 or an f64
+# va:  the parts of the message in order, each a str, a View, a u64, an i64 or an f64
 # ret: FAILED
 pub fun raise_text(w: *Worker, t: *Task, va: ...) u8 {
     val b: *Buf = ops.scratch(w);
@@ -61,8 +61,9 @@ pub fun raise_text(w: *Worker, t: *Task, va: ...) u8 {
         $if ($type_of(part) == str)  { buf.text(b, part); }
         $or ($type_of(part) == View) { buf.add(b, part); }
         $or ($type_of(part) == u64)  { buf.uint(b, part); }
+        $or ($type_of(part) == i64)  { buf.int(b, part); }
         $or ($type_of(part) == f64)  { buf.number(b, part); }
-        $or                          { $error("raise_text takes text, views, u64 counts and f64 numbers"); }
+        $or                          { $error("raise_text takes text, views, u64 counts, i64 ints and f64 numbers"); }
     }
     ret raise_built(w, t);
 }
@@ -161,7 +162,7 @@ fun error_of(w: *Worker, t: *Task) Value {
     var message: Value = t.thrown;
     if (t.why != nil)            { message = O.boxed(O.str_of(?w.local, view.of(t.why))::ptr); }
     or (!V.is(message, F.K_STR)) { message = ops.join(w, ?message, 1); }
-    val trace: *O.Array = O.array_new(?w.local, vm.image.head.err, t.depth::u64 + 1);
+    val trace: *O.Array = O.array_new(?w.local, vm.image.head.err, t.depth::u64 + 1, 0);
     if (trace == nil) { ret V.NIL; }
     var at: u32 = t.depth;
     for (trace.len < DEEPEST) {
@@ -173,7 +174,7 @@ fun error_of(w: *Worker, t: *Task) Value {
     val e: *O.Strict = ops.strict(vm, ?w.local, vm.image.head.err);
     if (e == nil || heap.refused(?w.local)) { ret V.NIL; }
     val x:   *Value = O.fields(e);
-    val top: *Value = O.fields(V.head(O.array_at(trace, 0))::*O.Strict);
+    val top: *Value = O.fields(V.head(O.array_at(?w.local, trace, 0))::*O.Strict);
     x[MESSAGE] = message;
     x[FILE]    = top[FILE];
     x[LINE]    = top[LINE];
@@ -242,7 +243,7 @@ pub fun describe(vm: *Vm, b: *Buf, e: Value) {
     val trace: *O.Array = V.head(x[TRACE])::*O.Array;
     var i:     u64      = 0;
     for (i < trace.len) {
-        val at: *Value = O.fields(V.head(O.array_at(trace, i))::*O.Strict);
+        val at: *Value = O.fields(V.head(O.values(trace.items)[i])::*O.Strict);
         buf.text(b, "    in ");
         ops.show(vm, b, at[NAME], 0);
         buf.text(b, " at ");

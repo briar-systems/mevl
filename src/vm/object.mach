@@ -28,7 +28,8 @@ pub rec Items {
     cap:  u64;
 }
 
-# an array: how many items it holds, and the run of values they are in
+# an array: how many items it holds, and the run of values they are in. an
+# array of ints holds them as they stand, and is flagged RAW
 # ---
 # head:  the object's first word. its aux is the item type
 # len:   how many items it holds
@@ -39,7 +40,8 @@ pub rec Array {
     items: *Items;
 }
 
-# what a variable shared with an inner function lives in
+# what a variable shared with an inner function lives in. an int's cell holds
+# the int as it stands, and is flagged RAW
 # ---
 # head:  the object's first word
 # value: the variable's value
@@ -48,9 +50,11 @@ pub rec Cell {
     value: Value;
 }
 
-# a strict record: one of a type that fixes its fields. the fields follow it
+# a strict record: one of a type that fixes its fields. the fields follow it,
+# those that hold values first, then the ints as they stand
 # ---
-# head: the object's first word. its aux is the type and its spare the number of fields
+# head: the object's first word. its aux is the type and its spare the number
+#       of fields that hold values
 pub rec Strict {
     head: F.Head;
 }
@@ -100,6 +104,24 @@ pub rec Rec {
 #[inline("always")]
 pub fun values(it: *Items) *Value {
     ret (it::u64 + $size_of(Items))::*Value;
+}
+
+# the ints of a run of an array of ints
+# ---
+# it:  the run
+# ret: the first of its ints
+#[inline("always")]
+pub fun ints(it: *Items) *i64 {
+    ret (it::u64 + $size_of(Items))::*i64;
+}
+
+# whether an object holds ints as they stand
+# ---
+# o:   the array or cell
+# ret: 1 when it does
+#[inline("always")]
+pub fun raw(o: *F.Head) bool {
+    ret (o.flags & F.RAW) != 0;
 }
 
 # the fields of a strict record
@@ -239,6 +261,19 @@ pub fun text(s: *F.Str) View {
     ret View{data: bytes(s), len: s.len};
 }
 
+# an int as a value: in the value itself when it fits, else in an object
+# ---
+# l:   the calling thread's own free cells
+# n:   the int
+# ret: the value. nil when the heap refused the object
+pub fun int(l: *Local, n: i64) Value {
+    if (V.fits(n)) { ret V.small(n); }
+    val o: *V.Boxed = heap.alloc(l, F.K_INT, $size_of(V.Boxed))::*V.Boxed;
+    if (o == nil) { ret V.NIL; }
+    o.n = n;
+    ret V.obj(o::ptr);
+}
+
 # an object as a value, or nil for one the heap refused, so that nothing is
 # ever made of an object that is not there
 # ---
@@ -317,6 +352,19 @@ pub fun str_order(a: *F.Str, b: *F.Str) i64 {
     ret a.len::i64 - b.len::i64;
 }
 
+# a new cell holding an int as it stands
+# ---
+# l:   the calling thread's own free cells
+# n:   the int it starts with
+# ret: the cell. nil when the heap refused it
+pub fun cell_int(l: *Local, n: i64) *Cell {
+    val c: *Cell = heap.alloc(l, F.K_CELL, $size_of(Cell))::*Cell;
+    if (c == nil) { ret nil; }
+    c.head.flags = c.head.flags | F.RAW;
+    c.value      = n::u64;
+    ret c;
+}
+
 # a new cell holding a value
 # ---
 # l:   the calling thread's own free cells
@@ -343,22 +391,24 @@ pub fun fn_new(l: *Local, index: u32, ncells: u64) *F.Fn {
     ret f;
 }
 
-# a new strict record with every field nil
+# a new strict record with every field that holds a value nil, and every int 0
 # ---
-# l:     the calling thread's own free cells
-# type:  its type, as the image numbers them
-# count: how many fields the type has
-# ret:   the record. nil when the heap refused it
-pub fun strict_new(l: *Local, type: u32, count: u32) *Strict {
+# l:      the calling thread's own free cells
+# type:   its type, as the image numbers them
+# values: how many of its fields hold values
+# count:  how many fields the type has, the ints included
+# ret:    the record. nil when the heap refused it
+pub fun strict_new(l: *Local, type: u32, values: u32, count: u32) *Strict {
     val s: *Strict = heap.alloc(l, F.K_STRICT, $size_of(Strict) + count::u64 * 8)::*Strict;
     if (s == nil) { ret nil; }
     s.head.aux   = type;
-    s.head.spare = count::u16;
+    s.head.spare = values::u16;
     val f: *Value = fields(s);
     var i: u32    = 0;
     for (i < count) {
         f[i] = V.NIL;
-        i    = i + 1;
+        if (i >= values) { f[i] = 0; }
+        i = i + 1;
     }
     ret s;
 }
@@ -386,12 +436,14 @@ var none: Items = Items{head: F.Head{kind: F.K_ITEMS, flags: F.STATIC}};
 # type: its item type, as the image numbers them
 # cap:  how many items to make room for. 0 makes room on the first push, and
 #       below 4 it makes room for 4
+# raw:  1 when the item type is int, so that it holds ints as they stand
 # ret:  the array. nil when the heap refused it or its room
-pub fun array_new(l: *Local, type: u32, cap: u64) *Array {
+pub fun array_new(l: *Local, type: u32, cap: u64, raw: bool) *Array {
     val a: *Array = heap.alloc(l, F.K_ARRAY, $size_of(Array))::*Array;
     if (a == nil) { ret nil; }
     a.head.aux = type;
-    a.items    = ?none;
+    if (raw) { a.head.flags = a.head.flags | F.RAW; }
+    a.items = ?none;
     if (cap > 0) {
         var room: u64 = cap;
         if (room < 4) { room = 4; }
@@ -409,31 +461,69 @@ pub fun array_new(l: *Local, type: u32, cap: u64) *Array {
 # ret: 1 when it was added. 0 when the heap refused a bigger run, and the
 #      array is as it was
 pub fun array_push(l: *Local, a: *Array, v: Value) bool {
-    var it: *Items = a.items;
-    val n:  u64    = a.len;
-    if (n >= it.cap) {
-        val more: *Items = items_new(l, n * 2 + 4);
-        if (more == nil) { ret 0; }
-        memory.raw_copy(values(more)::ptr, values(it)::ptr, it.cap * 8);
-        heap.write_ptr(l, ?a.head, more::ptr);
-        a.items = more;
-        it      = more;
-    }
+    if (raw(?a.head)) { ret array_push_int(l, a, V.as_int(v)); }
+    val it: *Items = room(l, a);
+    if (it == nil) { ret 0; }
+    val n: u64 = a.len;
     heap.write_card(l, ?a.head, v, item_card(it, ?values(it)[n]));
     values(it)[n] = v;
     a.len         = n + 1;
     ret 1;
 }
 
-# item i of an array, counted from 0, or nil when there is none
+# add an int at the end of an array of ints. a full array moves to a bigger run first
 # ---
+# l:   the calling thread's own free cells
+# a:   the array, which holds ints
+# n:   the int
+# ret: 1 when it was added. 0 when the heap refused a bigger run, and the
+#      array is as it was
+pub fun array_push_int(l: *Local, a: *Array, n: i64) bool {
+    val it: *Items = room(l, a);
+    if (it == nil) { ret 0; }
+    ints(it)[a.len] = n;
+    a.len           = a.len + 1;
+    ret 1;
+}
+
+# the run of an array with room for one more item, which is a bigger one when
+# it was full. nil when the heap refused that
+fun room(l: *Local, a: *Array) *Items {
+    val it: *Items = a.items;
+    val n:  u64    = a.len;
+    if (n < it.cap) { ret it; }
+    val more: *Items = items_new(l, n * 2 + 4);
+    if (more == nil) { ret nil; }
+    memory.raw_copy(values(more)::ptr, values(it)::ptr, it.cap * 8);
+    heap.write_ptr(l, ?a.head, more::ptr);
+    a.items = more;
+    ret more;
+}
+
+# item i of an array, counted from 0, or nil when there is none. an int of an
+# array of ints is made a value
+# ---
+# l:   the calling thread's own free cells, for an int too wide for a value
 # a:   the array
 # i:   which item, counted from 0
-# ret: the item, nil when the array holds no such item
-pub fun array_at(a: *Array, i: u64) Value {
+# ret: the item, nil when the array holds no such item or the heap refused it
+pub fun array_at(l: *Local, a: *Array, i: u64) Value {
     val it: *Items = a.items;
     if (i >= a.len || i >= it.cap) { ret V.NIL; }
+    if (raw(?a.head))              { ret int(l, ints(it)[i]); }
     ret values(it)[i];
+}
+
+# set item i of an array, counted from 0, which it holds
+# ---
+# l:  the storing thread's own part of the heap
+# a:  the array
+# it: the run the item is in, as read from the array once
+# i:  which item, counted from 0, below the run's room
+# v:  the value. in an array of ints it is an int
+pub fun array_put(l: *Local, a: *Array, it: *Items, i: u64, v: Value) {
+    if (raw(?a.head)) { ints(it)[i] = V.as_int(v); }
+    or                { item_store(l, a, it, ?values(it)[i], v); }
 }
 
 # a new empty table with room for cap entries. nil when the heap refused it
@@ -467,12 +557,14 @@ fun mix(bits: u64) u32 {
     ret (((bits ^ (bits >> 32)) * 0x9E3779B97F4A7C15) >> 32)::u32;
 }
 
-# the hash of a key. two values that are the same key have the same hash
+# the hash of a key. two values that are the same key have the same hash, so
+# a number that is whole hashes as the int it equals
 #[inline("always")]
 fun hash(k: Value) u32 {
     if (V.is(k, F.K_STR)) { ret str_hash(V.head(k)::*F.Str); }
-    # the two zeros are one key
-    if (V.is_num(k) && V.as_num(k) == 0.0) { ret 0; }
+    if (V.is_int(k))      { ret mix(V.as_int(k)::u64); }
+    var n: i64 = 0;
+    if (V.is_num(k) && V.whole(V.as_num(k), ?n)) { ret mix(n::u64); }
     ret mix(k);
 }
 
@@ -480,13 +572,13 @@ fun hash(k: Value) u32 {
 # ---
 # a:   one value
 # b:   the other
-# ret: 1 when they are: two numbers that are equal, two texts that hold the
-#      same bytes, or one and the same value
+# ret: 1 when they are: two numbers or ints that are equal, two texts that
+#      hold the same bytes, or one and the same value
 pub fun same(a: Value, b: Value) bool {
     if (V.is_num(a) && V.is_num(b))           { ret V.as_num(a) == V.as_num(b); }
     if (a == b)                               { ret 1; }
     if (V.is(a, F.K_STR) && V.is(b, F.K_STR)) { ret str_eq(V.head(a)::*F.Str, V.head(b)::*F.Str); }
-    ret 0;
+    ret V.same_number(a, b);
 }
 
 # the entry for a key, or nil

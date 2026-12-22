@@ -57,9 +57,22 @@ A value is 8 bytes. A number is its own float bits. Everything else lives in the
 | below `0xFFFC_0000_0000_0000` | a number |
 | `0xFFFC_0000_0000_0000` | `nil` |
 | `0xFFFC_0000_0000_0001`, `..._0002` | `false`, `true` |
-| `0xFFFD` in the top 16 bits | a pointer to a heap object in the low 48 |
+| `0xFFFD` or `0xFFFE` in the top 16 bits | an `int` from -2^48 to 2^48 - 1, as `INT + (n + 2^48)` |
+| `0xFFFF` in the top 16 bits | a pointer to a heap object in the low 48 |
 
 `nil` is a NaN, so arithmetic on typed numbers runs unchecked and only a NaN result takes the slow path, which tells `nil` apart from a real NaN. Numbers that enter from the host are made canonical first.
+
+An `int` too wide for a value is boxed in a `K_INT` object. That only happens where an `int` becomes a value: inside an `any`, a `[]any`, a channel or a `rec`. `==` and record keys compare an `int` and a `num` by the number they are, so a whole float hashes as the `int` it equals.
+
+## Two banks of registers
+
+A typed `int` never is a value. Each frame has a bank of value registers, which the collector scans, and a bank of raw `i64` registers, which it never looks at. The emitter picks the bank by the type, so `int` arithmetic is one machine instruction with no tag and no test.
+
+- A call's ints sit in the caller's int bank from `ibase`, as its values do from `base`. `callf` carries `ibase` in its `arg` word, and `call` in `c`. An `int` result comes back in the first int register of the row.
+- A call made through an `any`, a host or `run` passes every argument as a value in declaration order. `wide.settle` sorts them into the two banks, takes the int default for a `nil`, and fails on a value an `int` place cannot take.
+- A strict record lays out its value fields first and its int fields after, raw. The type record says how many are ints, and lists each field's place by the order it was declared in, which is the order it is shown and walked in.
+- A `[]int` holds raw `i64`s and carries `RAW`, so the collector skips its items. A captured `int` is a `RAW` cell.
+- A native with an `int` parameter or result is reached through a small function of the program that tags and untags around `calln`. Natives only see values.
 
 ## Types make the fast path
 
