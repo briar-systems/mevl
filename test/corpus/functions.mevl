@@ -129,3 +129,15 @@ fun limited(n: num) bool do
     ret n <= LIMIT
 end
 console.print(limited(3))  #> true
+
+# a call assigned back to the newest variable reads it before the call takes its place
+fun twice(n: num) num do
+    ret n * 2
+end
+fun again() num do
+    var f:     fun(num) num = twice
+    var total: num          = 1
+    total = f(total)
+    ret total
+end
+console.print(again())  #> 2

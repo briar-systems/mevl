@@ -856,7 +856,8 @@ fun call(e: *Emitter, n: *Node, to: u32, run: bool) {
     }
     val top:  u32 = e.top;
     var base: u32 = to;
-    if (to + 1 != e.top) { base = alloc(e, n); }
+    # the row starts where the value goes only when that is a register no name owns
+    if (to + 1 != e.top || to < e.free) { base = alloc(e, n); }
     val callee: *Node = n.a;
     val d:      *Node = n.decl;
     var count:  u32   = 0;
