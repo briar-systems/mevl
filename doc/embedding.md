@@ -220,7 +220,8 @@ vm.native(?script, "game.spawn", spawn);
 |---|---|
 | `arg(c, i)` | value `i` the call was given, counted from 0 |
 | `arg_num(c, i)`, `arg_bool(c, i)`, `arg_text(c, i)` | value `i` as a number, a `u1` or the bytes of a text. Fails the call when it is `nil` or something else |
-| `arg_whole(c, i, most)` | value `i` as a whole number from 0 to `most`, and fails the call when it is not one |
+| `arg_int(c, i)` | value `i` as an `i64`. Fails the call when it is not an `int` |
+| `arg_whole(c, i, most)` | value `i` as a whole number from 0 to `most`, an `int` or a whole `num`, and fails the call when it is not one |
 | `arg_num_or(c, i, none)`, `arg_bool_or`, `arg_text_or`, `arg_whole_or(c, i, most, none)` | the same, but `none` when value `i` is `nil` or was left out |
 | `arg_some(c, i)` | value `i`, and fails the call when it is `nil` |
 | `host(c)` | the `ctx` of the vm's options |
@@ -254,8 +255,8 @@ What a native can rely on:
 
 Some conventions keep natives alike:
 
-- An id of 64 bits does not fit a number, which is whole only to 2^53. Give the program a small number that the host maps to the id, or a record whose fields the host reads back, and never the id itself.
-- A position in a text counts bytes from 1, as indexing a `str` does in a program.
+- An id of 64 bits is an `int`, which holds every one exactly. A `num` is whole only to 2^53, so an id never goes through one.
+- A position in a text counts bytes from 1, as indexing a `str` does in a program, and is an `int`.
 - A native whose value may be left out says so with a default in its declaration, or reads it with an `_or` helper. Either way `nil` never quietly stands for 0.
 
 A native that will block, on a file or a socket or a sleep, calls `leave` first and `enter` after, and touches no value between the two. The vm's other tasks carry on meanwhile. With more than one thread a native can run on any of them.
@@ -268,15 +269,18 @@ A `vm.Value` is a value of the program as the host holds it. It is a type of its
 |---|---|
 | `NIL` | `is_nil(v)` |
 | `num(n)` | `is_num(v)`, `as_num(v)` |
+| `int(vm, n)` | `is_int(v)`, `as_int(v)` |
 | `bool(b)` | `is_bool(v)`, `as_bool(v)` |
 | `str(vm, view)` | `is_str(v)`, `as_str(v)` |
 | `record(vm)` | `is_record(v)`, `at(vm, v, key)`, `put(vm, v, key, value)`, `next(vm, v, place, key, value)` |
-| `array(vm)` | `is_array(v)`, `len(v)`, `item(v, i)`, `push(vm, v, value)` |
+| `array(vm)` | `is_array(v)`, `len(v)`, `item(vm, v, i)`, `push(vm, v, value)` |
 | `array_of(vm, type(vm, file, name))` | an array of the items a type of the program names |
 | `make(vm, file, name)` | a strict record of a type the program declares, as `name{}` makes it |
 | | `is_fun(v)`, `equal(a, b)` |
 
-- `as_num` of a value that is not a number is 0, and `as_str` of one that is not text is empty. Ask first when it matters.
+- `as_num` of a value that is not a `num` is 0, and `as_str` of one that is not text is empty. Ask first when it matters.
+- `is_num` is false for an `int`, as `is num` is in a program. `as_int` of a value that is not an `int` is 0.
+- `int` gives `nil` when the vm has run out of memory, which only an int wider than 2^48 needs.
 - `as_str` gives the vm's own bytes. A 0 follows them, so `as_str(v).data` is a `str` as well.
 - `item` counts from 0, as the host does. A program counts the same array from 1.
 - `put` and `push` hold a value to the type of the field or the array, and give 0 when it does not fit. `failure` says why.
@@ -323,7 +327,7 @@ vm.into[Config](?script, vm.get(?script, "game", "SETTINGS"), ?settings);
 val made: vm.Value = vm.from[Config](?script, ?settings);
 ```
 
-A field is a number of any kind, a `u1`, a `View`, a `vm.Value` or another record. `from` also takes a `str` field. `into` gives 0 when a key is absent or of another kind, and leaves that field as it was. A `View` field is given the vm's own bytes, which last as long as the value does.
+A field is a number of any kind, a `u1`, a `View`, a `vm.Value` or another record. An integer field is an `int` in the program, and `into` takes an `int` or a whole `num` for one. `from` also takes a `str` field. `into` gives 0 when a key is absent or of another kind, and leaves that field as it was. A `View` field is given the vm's own bytes, which last as long as the value does.
 
 ## Reaching into a program
 
@@ -336,7 +340,7 @@ A field is a number of any kind, a `u1`, a `View`, a `vm.Value` or another recor
 
 `file` is the path a `use` would name the file by: `"game"` for the program's first file `game.mevl`, `"lib.shapes"` for `lib/shapes.mevl`.
 
-`call` takes its values as they come: a `vm.Value`, an `f64`, an `f32`, an `i64`, a `u64`, an `i32`, a `u32`, a `u1`, a `str` or a `View`. Anything else does not compile. The result goes to `out` unless that is `nil`. A value the call leaves out arrives as `nil`, and takes its default if it has one.
+`call` takes its values as they come: a `vm.Value`, an `f64`, an `f32`, an `i64`, a `u64`, an `i32`, a `u32`, a `u1`, a `str` or a `View`. Anything else does not compile. An integer is an `int`, which a `num` parameter takes as the same number, and a `u64` keeps its 64 bits. The result goes to `out` unless that is `nil`. A value the call leaves out arrives as `nil`, and takes its default if it has one.
 
 `call` gives 0 when the program failed. `failure` is then the message with its trace, and `thrown` the `err` itself. `set` refuses a name in capitals, since a program can never assign one again either.
 

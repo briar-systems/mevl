@@ -239,10 +239,10 @@ pub fun call(vm: *Vm, f: Value, out: *Value, va: ...) u1 {
         $if ($type_of(a) == Value)      { args[n] = a.bits; }
         $or ($type_of(a) == f64)        { args[n] = V.clean(a); }
         $or ($type_of(a) == f32)        { args[n] = V.clean(a::f64); }
-        $or ($type_of(a) == i64)        { args[n] = V.num(a::f64); }
-        $or ($type_of(a) == u64)        { args[n] = V.num(a::f64); }
-        $or ($type_of(a) == i32)        { args[n] = V.num(a::f64); }
-        $or ($type_of(a) == u32)        { args[n] = V.num(a::f64); }
+        $or ($type_of(a) == i64)        { args[n] = int(vm, a).bits; }
+        $or ($type_of(a) == u64)        { args[n] = int(vm, a::i64).bits; }
+        $or ($type_of(a) == i32)        { args[n] = int(vm, a::i64).bits; }
+        $or ($type_of(a) == u32)        { args[n] = int(vm, a::i64).bits; }
         $or ($type_of(a) == u1)         { args[n] = V.truth(a); }
         $or ($type_of(a) == string.str) { args[n] = str(vm, view.of(a)).bits; }
         $or ($type_of(a) == View)       { args[n] = str(vm, a).bits; }
