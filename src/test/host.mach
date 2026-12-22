@@ -302,6 +302,9 @@ test host__kinds {
     vector.dnit[u8](?bytes);
     if (!vm.call(?script, vm.get(?script, "kinds", "double"), ?out, 5.0)) { ret 10; }
     if (vm.as_num(out) != 10.0)                                           { ret 11; }
+    # an integer is an int, which a num parameter takes too
+    if (!vm.call(?script, vm.get(?script, "kinds", "twice"), ?out, 9223372036854775807::i64) || vm.as_int(out) != -2) { ret 30; }
+    if (!vm.call(?script, vm.get(?script, "kinds", "double"), ?out, 3::u32) || vm.as_num(out) != 6.0)                 { ret 31; }
     vm.dnit(?script);
 
     # an image is refused as source

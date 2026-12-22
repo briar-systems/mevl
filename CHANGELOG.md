@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `vm.call` passes an integer as an `int`, so a host can call a function that takes one. Before, it passed a `num`, which an `int` parameter refuses (#92).
 - A failure names a type that starts with a vowel with `an`, as in "an int is needed here, and this is a num", and a check names `nil` with no article (#48).
 - `x = f(x)`, where `x` is the variable a function declared last, no longer overwrites `x` with `f` before the call reads it (#89).
 

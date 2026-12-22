@@ -1,3 +1,7 @@
 fun double(n: num) num do
     ret n * 2
 end
+
+fun twice(n: int) int do
+    ret n * 2
+end
