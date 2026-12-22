@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `v as T` claims that `v` is a `T` and fails when it is not, as moving an `any` into a typed place does. Before, it gave `nil`. A test that may fail is written with `is`. `as` between types no value can share, such as `5 as str`, is refused before the program runs (#87).
 - An image is version 5. An image built by an earlier mevl is refused, and must be built again (#87).
 
+### Fixed
+
+- `x = f(x)`, where `x` is the variable a function declared last, no longer overwrites `x` with `f` before the call reads it (#89).
+
 ## [0.8.0] - 2026-12-20
 
 ### Added
