@@ -742,11 +742,15 @@ pub fun step(w: *Worker, t: *Task) u8 {
     or (op == C.ADDI)     { ir[a] = (ir[b]::u64 + ir[c]::u64)::i64; }
     or (op == C.SUBI)     { ir[a] = (ir[b]::u64 - ir[c]::u64)::i64; }
     or (op == C.MULI)     { ir[a] = (ir[b]::u64 * ir[c]::u64)::i64; }
+    or (op == C.ADDIK)    { ir[a] = (ir[b]::u64 + vm.image.ints[c]::u64)::i64; }
+    or (op == C.SUBIK)    { ir[a] = (ir[b]::u64 - vm.image.ints[c]::u64)::i64; }
+    or (op == C.MULIK)    { ir[a] = (ir[b]::u64 * vm.image.ints[c]::u64)::i64; }
     or (op == C.NEGI)     { ir[a] = (0 - ir[b]::u64)::i64; }
-    or (op == C.IDIVI || op == C.MODI) {
+    or (op == C.IDIVI || op == C.MODI || op == C.IDIVIK || op == C.MODIK) {
         val x: i64 = ir[b];
-        val y: i64 = ir[c];
-        if (y == 0) { ret fail.raise(t, "an int cannot be divided by 0"); }
+        var y: i64 = ir[c];
+        if (op == C.IDIVIK || op == C.MODIK) { y = vm.image.ints[c]; }
+        if (y == 0)                          { ret fail.raise(t, "an int cannot be divided by 0"); }
         var q: i64 = 0;
         var m: i64 = 0;
         if (y != -1) {
@@ -757,9 +761,9 @@ pub fun step(w: *Worker, t: *Task) u8 {
                 m = m + y;
             }
         }
-        or                 { q = (0 - x::u64)::i64; }
-        if (op == C.IDIVI) { ir[a] = q; }
-        or                 { ir[a] = m; }
+        or                                   { q = (0 - x::u64)::i64; }
+        if (op == C.IDIVI || op == C.IDIVIK) { ir[a] = q; }
+        or                                   { ir[a] = m; }
     }
     or (op == C.EQI) { r[a] = V.truth(ir[b] == ir[c]); }
     or (op == C.NEI) { r[a] = V.truth(ir[b] != ir[c]); }
@@ -769,6 +773,15 @@ pub fun step(w: *Worker, t: *Task) u8 {
         var yes: bool = ir[b] == ir[c];
         if (op == C.JLTI)  { yes = ir[b] < ir[c]; }
         or (op == C.JLEI)  { yes = ir[b] <= ir[c]; }
+        if (yes::u32 == a) { fr.pc = skip(fr.pc, 1); }
+    }
+    or (op == C.JLTIK || op == C.JLEIK || op == C.JGTIK || op == C.JGEIK || op == C.JEQIK) {
+        val k:   i64  = vm.image.ints[c];
+        var yes: bool = ir[b] == k;
+        if (op == C.JLTIK) { yes = ir[b] < k; }
+        or (op == C.JLEIK) { yes = ir[b] <= k; }
+        or (op == C.JGTIK) { yes = ir[b] > k; }
+        or (op == C.JGEIK) { yes = ir[b] >= k; }
         if (yes::u32 == a) { fr.pc = skip(fr.pc, 1); }
     }
     or (op == C.GETFI) {

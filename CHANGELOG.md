@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- `int` arithmetic and tests against a constant take it as an operand, as those on `num` do, instead of loading it first. Typed `int` code runs no more bytecode than the same code on `num`. A loop of int arithmetic runs about 30% fewer cycles than before, and fewer than the same loop on `num` (#96).
+- An image is version 7. An image built by an earlier mevl is refused, and must be built again (#96).
+
 ## [0.9.0] - 2026-12-21
 
 ### Added

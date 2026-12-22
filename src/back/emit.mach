@@ -751,6 +751,22 @@ fun small(e: *Emitter, n: *Node) u32 {
     ret at;
 }
 
+# the index of an int literal when it fits the operand of an instruction, else NONE
+fun small_int(e: *Emitter, n: *Node) u32 {
+    if (n.kind != N.NUM || !raw(n.type)) { ret NONE; }
+    val at: u32 = integer(e, n.int);
+    if (at > 255) { ret NONE; }
+    ret at;
+}
+
+# the test of an int register against an int of the image
+fun order_ik(less: bool, equal: bool) u8 {
+    if (less && equal) { ret C.JLEIK; }
+    if (less)          { ret C.JLTIK; }
+    if (equal)         { ret C.JGEIK; }
+    ret C.JGTIK;
+}
+
 # whether a value is a test, which gives true or false and nothing else
 fun decides(n: *Node) bool {
     if (n.kind == N.UNARY) { ret n.op == T.NOT; }
@@ -813,13 +829,38 @@ fun binary(e: *Emitter, n: *Node, to: u32) {
         ret;
     }
     if (s == SIDE_INT) {
-        val l:    u32 = first(e, n.a, to);
-        val r:    u32 = expr(e, n.b);
-        var code: u8  = C.MODI;
-        if (op == T.PLUS)   { code = C.ADDI; }
-        or (op == T.MINUS)  { code = C.SUBI; }
-        or (op == T.STAR)   { code = C.MULI; }
-        or (op == T.SLASH2) { code = C.IDIVI; }
+        var code:   u8 = C.MODI;
+        var with_k: u8 = C.MODIK;
+        if (op == T.PLUS) {
+            code   = C.ADDI;
+            with_k = C.ADDIK;
+        }
+        or (op == T.MINUS) {
+            code   = C.SUBI;
+            with_k = C.SUBIK;
+        }
+        or (op == T.STAR) {
+            code   = C.MULI;
+            with_k = C.MULIK;
+        }
+        or (op == T.SLASH2) {
+            code   = C.IDIVI;
+            with_k = C.IDIVIK;
+        }
+        # a division by a constant 0 keeps the form that fails when it runs
+        val divides: bool = op == T.SLASH2 || op == T.PERCENT;
+        val swaps:   bool = op == T.PLUS || op == T.STAR;
+        val kb:      u32  = small_int(e, n.b);
+        if (kb != NONE && !(divides && n.b.int == 0)) {
+            ins(e, with_k, to, first(e, n.a, to), kb);
+            ret;
+        }
+        if (swaps && small_int(e, n.a) != NONE) {
+            ins(e, with_k, to, first(e, n.b, to), small_int(e, n.a));
+            ret;
+        }
+        val l: u32 = first(e, n.a, to);
+        val r: u32 = expr(e, n.b);
         ins(e, code, to, l, r);
         ret;
     }
@@ -900,19 +941,25 @@ fun test(e: *Emitter, n: *Node, sense: bool, list: *u32) {
         val less:  bool = n.op == T.LT || n.op == T.LE;
         val equal: bool = n.op == T.LE || n.op == T.GE;
         var a:     u32  = 1;
-        if (eq && sense == (n.op == T.NE)) { a = 1; }
-        or (eq)                            { a = 0; }
-        or (sense)                         { a = 0; }
-        var l: u32 = expr(e, n.a);
-        var r: u32 = expr(e, n.b);
-        if (!eq && !less) {
-            val swap: u32 = l;
-            l = r;
-            r = swap;
+        if (eq && sense == (n.op == T.NE))    { a = 1; }
+        or (eq)                               { a = 0; }
+        or (sense)                            { a = 0; }
+        if (eq && small_int(e, n.b) != NONE)  { ins(e, C.JEQIK, a, expr(e, n.a), small_int(e, n.b)); }
+        or (eq && small_int(e, n.a) != NONE)  { ins(e, C.JEQIK, a, expr(e, n.b), small_int(e, n.a)); }
+        or (!eq && small_int(e, n.b) != NONE) { ins(e, order_ik(less, equal), a, expr(e, n.a), small_int(e, n.b)); }
+        or (!eq && small_int(e, n.a) != NONE) { ins(e, order_ik(!less, equal), a, expr(e, n.b), small_int(e, n.a)); }
+        or {
+            var l: u32 = expr(e, n.a);
+            var r: u32 = expr(e, n.b);
+            if (!eq && !less) {
+                val swap: u32 = l;
+                l = r;
+                r = swap;
+            }
+            if (eq)    { ins(e, C.JEQI, a, l, r); }
+            or (equal) { ins(e, C.JLEI, a, l, r); }
+            or         { ins(e, C.JLTI, a, l, r); }
         }
-        if (eq)    { ins(e, C.JEQI, a, l, r); }
-        or (equal) { ins(e, C.JLEI, a, l, r); }
-        or         { ins(e, C.JLTI, a, l, r); }
         jump(e, C.JMP, 0, list);
     }
     or (n.kind == N.BINARY && (n.op == T.EQ || n.op == T.NE)) {

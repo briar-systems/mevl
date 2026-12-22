@@ -7,7 +7,7 @@
 use std.types.bool.bool;
 
 pub val MAGIC:   u32 = 0x4c56454d;  # "MEVL" read as a little-endian number
-pub val VERSION: u32 = 6;           # the version of this layout, which an image must carry to be opened
+pub val VERSION: u32 = 7;           # the version of this layout, which an image must carry to be opened
 
 pub val NONE: u32 = 0xffffffff;  # no type, where a type index is expected
 
