@@ -162,3 +162,15 @@ var t: task = run square(12)
 console.print(t.wait())  #> 144
 
 console.print("{a:03} {most:x} {-255:x} {a:.2} {a:+}")  #> 007 7fffffffffffffff -ff 7.00 +7
+
+# a constant on either side of an int operation or test gives the same answer
+var k: int = -7
+console.print("{k // 2} {k % 3} {k % -3} {2 * k} {1 + k} {k - 1} {k // -1}")    #> -4 2 -1 -14 -6 -8 7
+console.print(least // -1)                                                      #> -9223372036854775808
+console.print(least % -1)                                                       #> 0
+console.print(k < 0 and 0 > k and k <= -7 and -7 >= k and k == -7 and -7 == k)  #> true
+console.print(k > 0 or 0 < k or k != -7)                                        #> false
+e = try do
+    console.print(k % 0)
+end
+console.print(e.message)  #> an int cannot be divided by 0

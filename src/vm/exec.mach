@@ -728,6 +728,46 @@ fun quickly(vm: *Vm, l: *Local, t: *Task, left: i32) i32 {
             if ((ir[C.b(i)] == ir[C.c(i)])::u32 == C.a(i)) { pc = ?pc[1]; }
             cnt;
         }
+        or (op == C.ADDIK) {
+            ir[C.a(i)] = (ir[C.b(i)]::u64 + ki[C.c(i)]::u64)::i64;
+            cnt;
+        }
+        or (op == C.SUBIK) {
+            ir[C.a(i)] = (ir[C.b(i)]::u64 - ki[C.c(i)]::u64)::i64;
+            cnt;
+        }
+        or (op == C.MULIK) {
+            ir[C.a(i)] = (ir[C.b(i)]::u64 * ki[C.c(i)]::u64)::i64;
+            cnt;
+        }
+        or (op == C.IDIVIK) {
+            ir[C.a(i)] = idiv(ir[C.b(i)], ki[C.c(i)]);
+            cnt;
+        }
+        or (op == C.MODIK) {
+            ir[C.a(i)] = imod(ir[C.b(i)], ki[C.c(i)]);
+            cnt;
+        }
+        or (op == C.JLTIK) {
+            if ((ir[C.b(i)] < ki[C.c(i)])::u32 == C.a(i)) { pc = ?pc[1]; }
+            cnt;
+        }
+        or (op == C.JLEIK) {
+            if ((ir[C.b(i)] <= ki[C.c(i)])::u32 == C.a(i)) { pc = ?pc[1]; }
+            cnt;
+        }
+        or (op == C.JGTIK) {
+            if ((ir[C.b(i)] > ki[C.c(i)])::u32 == C.a(i)) { pc = ?pc[1]; }
+            cnt;
+        }
+        or (op == C.JGEIK) {
+            if ((ir[C.b(i)] >= ki[C.c(i)])::u32 == C.a(i)) { pc = ?pc[1]; }
+            cnt;
+        }
+        or (op == C.JEQIK) {
+            if ((ir[C.b(i)] == ki[C.c(i)])::u32 == C.a(i)) { pc = ?pc[1]; }
+            cnt;
+        }
         or (op == C.GETFI) {
             if (V.is_obj(r[C.b(i)])) {
                 ir[C.a(i)] = O.fields(V.head(r[C.b(i)])::*O.Strict)[C.c(i)]::i64;
