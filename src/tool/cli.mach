@@ -23,6 +23,7 @@ use mevl.vm;
 use std.allocator.heap;
 use fs: std.filesystem;
 use std.io.error.Error;
+use std.io.stream;
 use std.io.writer;
 use std.memory;
 use std.types.bool.bool;
@@ -83,19 +84,19 @@ val COMMANDS: [7]Command = [7]Command{
     Command{name: "version", takes: "", does: "print the version", run: version}
 };
 
-fun put(f: fs.File, v: View) {
-    var w:     writer.Writer          = fs.writer(f);
+fun put(f: stream.File, v: View) {
+    var w:     writer.Writer          = stream.writer(f);
     val wrote: err[writer.WriteError] = writer.write_all(?w, v.data, v.len);
 }
 
 # say what went wrong on stderr, after "mevl: ". gives 1, the exit code of a failure
 fun complain(va: ...) i64 {
-    put(fs.STDERR, view.of("mevl: "));
+    put(stream.STDERR, view.of("mevl: "));
     $each part in va {
-        $if ($type_of(part) == View) { put(fs.STDERR, part); }
-        $or                          { put(fs.STDERR, view.of(part)); }
+        $if ($type_of(part) == View) { put(stream.STDERR, part); }
+        $or                          { put(stream.STDERR, view.of(part)); }
     }
-    put(fs.STDERR, view.of("\n"));
+    put(stream.STDERR, view.of("\n"));
     ret 1;
 }
 
@@ -107,20 +108,20 @@ fun starved() i64 {
 
 # print every command and what it takes on stderr. gives 64, the exit code of a misuse
 fun usage() i64 {
-    put(fs.STDERR, view.of("usage: mevl <command> ...\n\n"));
+    put(stream.STDERR, view.of("usage: mevl <command> ...\n\n"));
     var i: u64 = 0;
     for (i < $length_of(COMMANDS)) {
-        put(fs.STDERR, view.of("  mevl "));
-        put(fs.STDERR, view.of(COMMANDS[i].name));
-        if (COMMANDS[i].takes[0] != 0) { put(fs.STDERR, view.of(" ")); }
-        put(fs.STDERR, view.of(COMMANDS[i].takes));
-        put(fs.STDERR, view.of("\n      "));
-        put(fs.STDERR, view.of(COMMANDS[i].does));
-        put(fs.STDERR, view.of("\n"));
+        put(stream.STDERR, view.of("  mevl "));
+        put(stream.STDERR, view.of(COMMANDS[i].name));
+        if (COMMANDS[i].takes[0] != 0) { put(stream.STDERR, view.of(" ")); }
+        put(stream.STDERR, view.of(COMMANDS[i].takes));
+        put(stream.STDERR, view.of("\n      "));
+        put(stream.STDERR, view.of(COMMANDS[i].does));
+        put(stream.STDERR, view.of("\n"));
         i = i + 1;
     }
-    put(fs.STDERR, view.of("\n  a <file> of - is the program on stdin\n"));
-    put(fs.STDERR, view.of("  --use <dir>, with any command, names a folder use paths are also looked up in\n"));
+    put(stream.STDERR, view.of("\n  a <file> of - is the program on stdin\n"));
+    put(stream.STDERR, view.of("  --use <dir>, with any command, names a folder use paths are also looked up in\n"));
     ret 64;
 }
 
@@ -181,7 +182,7 @@ fun source(asked: *Asked, out: *Source) bool {
         var all: Buf = buf.init(asked.a);
         for {
             var chunk: [65536]u8;
-            val got:   res[usize, Error] = fs.read(fs.STDIN, ?chunk[0], 65536);
+            val got:   res[usize, Error] = stream.read(stream.STDIN, ?chunk[0], 65536);
             if (sel got.err) { brk; }
             if (got.ok == 0) { brk; }
             buf.add(?all, View{data: ?chunk[0], len: got.ok});
@@ -225,7 +226,7 @@ fun image(asked: *Asked, out: *View) bool {
     }
     var files: build.Files = build.Files{a: asked.a, shared: asked.shared};
     if (build.source(?files, from, asked.level, out, ?said) == build.BUILT) { ret 1; }
-    put(fs.STDERR, said);
+    put(stream.STDERR, said);
     ret 0;
 }
 
@@ -240,8 +241,8 @@ fun run(asked: *Asked) i64 {
     or {
         # why a program did not load ends its line only when it is a list of problems
         val why: View = vm.failure(?script);
-        put(fs.STDERR, why);
-        if (why.len > 0 && why.data[why.len - 1] != '\n') { put(fs.STDERR, view.of("\n")); }
+        put(stream.STDERR, why);
+        if (why.len > 0 && why.data[why.len - 1] != '\n') { put(stream.STDERR, view.of("\n")); }
         failed = 1;
     }
     vm.dnit(?script);
@@ -287,7 +288,7 @@ fun check(asked: *Asked) i64 {
     }
     val said: View = buf.view_of(?out);
     if (out.failed) { ret starved(); }
-    put(fs.STDERR, said);
+    put(stream.STDERR, said);
     if (diags.items.len > 0) { ret 1; }
     ret 0;
 }
@@ -304,7 +305,7 @@ fun fmt(asked: *Asked) i64 {
         ret complain(from.file, " is not in the one layout");
     }
     if (!asked.write) {
-        put(fs.STDOUT, laid);
+        put(stream.STDOUT, laid);
         ret 0;
     }
     val wrote: err[fs.FsError] = fs.write_bytes(asked.file, laid.data, laid.len, 0o644);
@@ -322,7 +323,7 @@ fun show(asked: *Asked) i64 {
     dump.dump(?b, ?img);
     val shown: View = buf.view_of(?b);
     if (b.failed) { ret starved(); }
-    put(fs.STDOUT, shown);
+    put(stream.STDOUT, shown);
     ret 0;
 }
 
@@ -332,9 +333,9 @@ fun serve(asked: *Asked) i64 {
 }
 
 fun version(asked: *Asked) i64 {
-    put(fs.STDOUT, view.of("mevl "));
-    put(fs.STDOUT, view.of(VERSION));
-    put(fs.STDOUT, view.of("\n"));
+    put(stream.STDOUT, view.of("mevl "));
+    put(stream.STDOUT, view.of(VERSION));
+    put(stream.STDOUT, view.of("\n"));
     ret 0;
 }
 

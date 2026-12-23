@@ -25,10 +25,10 @@ use values:     mevl.vm.handle;
 use mevl.vm.machine;
 use natives: mevl.vm.native;
 use mevl.vm.ops;
-use S:  mevl.vm.state;
-use V:  mevl.vm.value;
-use A:  std.allocator;
-use fs: std.filesystem;
+use S: mevl.vm.state;
+use V: mevl.vm.value;
+use A: std.allocator;
+use std.io.stream;
 use std.io.writer;
 use std.types.error.err;
 use std.types.string;
@@ -70,19 +70,19 @@ pub rec Options {
 }
 
 # write text to a file of the process. a write that fails is let be
-fun emit(f: fs.File, text: View) {
-    var w:     writer.Writer          = fs.writer(f);
+fun emit(f: stream.File, text: View) {
+    var w:     writer.Writer          = stream.writer(f);
     val wrote: err[writer.WriteError] = writer.write_all(?w, text.data, text.len);
 }
 
 # the out of a vm whose options name none
 fun to_stdout(ctx: ptr, text: View) {
-    emit(fs.STDOUT, text);
+    emit(stream.STDOUT, text);
 }
 
 # the err of a vm whose options name none
 fun to_stderr(ctx: ptr, text: View) {
-    emit(fs.STDERR, text);
+    emit(stream.STDERR, text);
 }
 
 # make a vm, with every std native in place

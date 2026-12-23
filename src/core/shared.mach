@@ -4,6 +4,7 @@ use A: std.allocator;
 use std.sync.atomic;
 use std.sync.mutex;
 use std.types.bool.bool;
+use std.types.error.err;
 use std.types.option.opt;
 use std.types.size.usize;
 
@@ -28,6 +29,7 @@ pub fun init(s: *Shared, inner: *A.Allocator) {
     s.inner = inner;
     s.lock  = mutex.make();
     s.a     = A.Allocator{ctx: s::ptr, fn_allocate: allocate, fn_reallocate: reallocate, fn_deallocate: deallocate, retains: inner.retains};
+    if (inner.fn_zallocate != nil) { s.a.fn_zallocate = zallocate; }
 }
 
 # whether the other allocator has refused a request. any thread may ask
@@ -47,6 +49,15 @@ fun allocate(ctx: ptr, size: usize, align: usize) opt[ptr] {
     ret got;
 }
 
+fun zallocate(ctx: ptr, size: usize, align: usize) opt[ptr] {
+    val s: *Shared = ctx::*Shared;
+    mutex.lock(?s.lock);
+    val got: opt[ptr] = s.inner.fn_zallocate(s.inner.ctx, size, align);
+    mutex.unlock(?s.lock);
+    if (!sel got.some) { atomic.store(?s.refused, 1); }
+    ret got;
+}
+
 fun reallocate(ctx: ptr, p: ptr, old: usize, new: usize, align: usize) opt[ptr] {
     val s: *Shared = ctx::*Shared;
     mutex.lock(?s.lock);
@@ -56,10 +67,10 @@ fun reallocate(ctx: ptr, p: ptr, old: usize, new: usize, align: usize) opt[ptr] 
     ret got;
 }
 
-fun deallocate(ctx: ptr, p: ptr, size: usize, align: usize) i64 {
+fun deallocate(ctx: ptr, p: ptr, size: usize, align: usize) err[A.Error] {
     val s: *Shared = ctx::*Shared;
     mutex.lock(?s.lock);
-    val code: i64 = s.inner.fn_deallocate(s.inner.ctx, p, size, align);
+    val got: err[A.Error] = s.inner.fn_deallocate(s.inner.ctx, p, size, align);
     mutex.unlock(?s.lock);
-    ret code;
+    ret got;
 }

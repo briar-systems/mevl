@@ -1,7 +1,7 @@
 [project]
 id = "pauses"
 version = "0.1.0"
-mach = "^8"
+mach = "^8.24.0"
 src = "src"
 work = "out/{target.name}/{profile.name}"
 
@@ -57,8 +57,8 @@ simd = "scalarize"
 
 [dep.std]
 git = "https://github.com/briar-systems/mach-std"
-version = "^10.15.1"
-pin = "13b11f4cc8433071f3b7123761e3178fe5376b8f"
+version = "^11.0.0"
+pin = "e0f0c11ebc45d0d873631be79ccfefc2a09d21bf"
 
 [dep.mevl]
 path = "../.."

@@ -16,6 +16,7 @@ use mevl.vm;
 use std.allocator.heap;
 use std.collections.vector.Vector;
 use fs: std.filesystem;
+use std.io.stream;
 use std.io.writer;
 use std.memory;
 use std.types.bool.bool;
@@ -40,7 +41,7 @@ val IMAGE: u8 = 2;
 # write a text to stderr
 #[testing]
 fun say(v: View) {
-    var w:     writer.Writer          = fs.writer(fs.STDERR);
+    var w:     writer.Writer          = stream.writer(stream.STDERR);
     val wrote: err[writer.WriteError] = writer.write_all(?w, v.data, v.len);
 }
 
