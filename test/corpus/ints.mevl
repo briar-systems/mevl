@@ -181,3 +181,20 @@ e = try do
     console.print(k % 0)
 end
 console.print(e.message)  #> an int cannot be divided by 0
+
+# an int in an any is compared with a constant in a test as it is in a value
+fun zero() any do
+    var v: int = 0
+    ret v
+end
+if zero() == 0 do
+    console.print("equal")  #> equal
+end
+if 0 != zero() or zero() == 1 do
+    console.print("wrong")
+end
+for v in [nil, "0", false] as []any do
+    if v == 0 do
+        console.print("wrong")
+    end
+end
