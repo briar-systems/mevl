@@ -1091,7 +1091,7 @@ fun record(c: *Checker, n: *Node) {
     if (n.a == nil) {
         var pair: *Node = n.list;
         for (pair != nil) {
-            value(c, pair.a, nil);
+            coerce(c, ?pair.a, c.p.t_any);
             pair = pair.next;
         }
         n.type = c.p.t_rec;
