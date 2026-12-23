@@ -401,9 +401,12 @@ fun quickly(vm: *Vm, l: *Local, t: *Task, left: i32) i32 {
             }
         }
         or (op == C.JEQK) {
-            # a value that is not a number reads as a nan, which equals nothing
-            if ((num(r, C.b(i)) == k[C.c(i)])::u32 == C.a(i)) { pc = ?pc[1]; }
-            cnt;
+            # an int in a value reads as a nan here, and the slow path compares it
+            val x: f64 = num(r, C.b(i));
+            if (x <= x) {
+                if ((x == k[C.c(i)])::u32 == C.a(i)) { pc = ?pc[1]; }
+                cnt;
+            }
         }
         or (op == C.FORPREP) {
             if (ir[C.a(i)] <= ir[C.a(i) + 1]) { ir[C.a(i) + 2] = ir[C.a(i)]; }
