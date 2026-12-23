@@ -151,6 +151,13 @@ console.print(p)  #> point{x: -9223372036854775807, y: 3, tag: "p"}
 var anyp: any = p
 console.print(anyp.y)  #> 3
 
+# a plain record literal holds an int as itself, whatever else is alive beside it
+fun kept(other: any, given: int) any do
+    var own: int = given + 1
+    ret { other: other, given: given, own: own, deep: { own: own, sum: add(own, 1) } }
+end
+console.print(kept("other", 6))  #> {other: "other", given: 6, own: 7, deep: {own: 7, sum: 8}}
+
 # an int goes through a channel and a task
 var ch: @int = []
 ch.send(most)
