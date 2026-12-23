@@ -20,7 +20,7 @@ use mevl.tool.format;
 use std.allocator.arena;
 use std.allocator.heap;
 use std.allocator.testing;
-use fs: std.filesystem;
+use std.io.stream;
 use std.io.writer;
 use std.memory;
 use std.types.bool.bool;
@@ -87,7 +87,7 @@ fun same(a: *A.Allocator, one: View, two: View) bool {
 # write a text to stderr
 #[testing]
 fun say(v: View) {
-    var w:     writer.Writer          = fs.writer(fs.STDERR);
+    var w:     writer.Writer          = stream.writer(stream.STDERR);
     val wrote: err[writer.WriteError] = writer.write_all(?w, v.data, v.len);
 }
 

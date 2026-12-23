@@ -127,9 +127,6 @@ pub fun read(a: *A.Allocator, file: View, out: *Source) u8 {
     val got: res[Vector[u8], fs.FsError] = fs.read_bytes(a, name.items);
     if (sel got.err) {
         if (sel got.err.alloc) { ret P.REFUSED; }
-        if (sel got.err.read) {
-            if (sel got.err.read.alloc) { ret P.REFUSED; }
-        }
         ret P.MISSING;
     }
     out.file = file;

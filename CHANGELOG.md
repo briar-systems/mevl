@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- mevl builds on mach 8.24.0 and mach-std 11. A host must build with std 11 as well, since the vm and the compiler take std's `Allocator`, whose `fn_deallocate` now returns `err[Error]` and which has a new `fn_zallocate`. mach 8.24.0 fixes wrong code in optimized builds, so rebuild anything built with an earlier mevl.
+
 ## [0.10.0] - 2026-12-22
 
 ### Changed

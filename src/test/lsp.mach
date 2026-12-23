@@ -13,7 +13,7 @@ use mevl.lsp.json;
 use mevl.lsp.server;
 use std.allocator.arena;
 use std.allocator.heap;
-use fs: std.filesystem;
+use std.io.stream;
 use std.io.writer;
 use std.memory;
 use std.types.bool.bool;
@@ -149,7 +149,7 @@ fun point(x: *Session, method: str, file: str, text: View, part: str, into: u64,
 fun says(x: *Session, part: str) bool {
     val got: bool = index(buf.view_of(?x.said), part) < x.said.len;
     if (!got) {
-        var w:     writer.Writer          = fs.writer(fs.STDERR);
+        var w:     writer.Writer          = stream.writer(stream.STDERR);
         val wrote: err[writer.WriteError] = writer.write_all(?w, x.said.items, x.said.len);
     }
     ret got;

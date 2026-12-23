@@ -13,8 +13,8 @@ use mevl.vm.sched;
 use mevl.vm.state.Call;
 use mevl.vm.state.Vm;
 use V:        mevl.vm.value;
-use fs:       std.filesystem;
 use io_error: std.io.error;
+use std.io.stream;
 use std.sync.mutex;
 use std.types.bool.bool;
 use std.types.result.res;
@@ -55,7 +55,7 @@ fun line(vm: *Vm, into: *Buf) bool {
             any = 1;
         }
         var chunk: [4096]u8;
-        val got:   res[u64, io_error.Error] = fs.read(fs.STDIN, ?chunk[0], 4096);
+        val got:   res[u64, io_error.Error] = stream.read(stream.STDIN, ?chunk[0], 4096);
         if (sel got.err) { ret any; }
         if (got.ok == 0) { ret any; }
         vm.input.len = 0;
