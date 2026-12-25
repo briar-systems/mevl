@@ -14,6 +14,7 @@ use mevl.core.mem;
 use mevl.core.view;
 use mevl.vm;
 use std.allocator.heap;
+use std.allocator.testing;
 use std.collections.vector.Vector;
 use fs: std.filesystem;
 use std.io.stream;
@@ -37,6 +38,10 @@ val CAREFUL: u8 = 1;
 # a way to run a program: from an image compiled with no optimizer
 #[testing]
 val IMAGE: u8 = 2;
+# a way to run a program: as CAREFUL, with the vm's memory from an allocator that has an
+# unreadable page after each block, so an instruction that reads past its registers faults
+#[testing]
+val GUARDED: u8 = 3;
 
 # write a text to stderr
 #[testing]
@@ -130,11 +135,18 @@ fun run(a: *A.Allocator, name: View, how: u8) bool {
     marked(text, '!', ?fails);
     var script: vm.Vm;
     var o:      vm.Options = vm.Options{out: capture, err: capture, ctx: (?got)::ptr};
-    if (how == CAREFUL) {
+    if (how == CAREFUL || how == GUARDED) {
         o.careful = 1;
         o.threads = 1;
     }
-    vm.init(?script, a, o);
+    var guarded: testing.Testing;
+    var from:    *A.Allocator = a;
+    if (how == GUARDED) {
+        val begun: err[A.Error] = testing.init(?guarded);
+        if (sel begun.err) { ret 0; }
+        from = testing.allocator_of(?guarded);
+    }
+    vm.init(?script, from, o);
     # an image is compiled with no optimizer, so both ways meet the same corpus
     var level: u8 = compile.FULL;
     if (how == IMAGE) { level = compile.NONE; }
@@ -174,6 +186,7 @@ fun run(a: *A.Allocator, name: View, how: u8) bool {
         }
     }
     vm.dnit(?script);
+    if (how == GUARDED) { testing.dnit(?guarded); }
     compile.dnit(?made);
     ret good;
 }
@@ -217,4 +230,8 @@ test corpus__careful {
 
 test corpus__image {
     ret all(IMAGE);
+}
+
+test corpus__guarded {
+    ret all(GUARDED);
 }

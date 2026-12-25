@@ -1,6 +1,6 @@
 [project]
 id = "mevl"
-version = "0.11.0"
+version = "0.11.1"
 mach = "^8.24.0"
 src = "src"
 work = "out/{target.name}/{profile.name}"
