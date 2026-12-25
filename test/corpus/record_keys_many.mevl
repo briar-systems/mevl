@@ -65,9 +65,9 @@ var r: rec = {
 }
 var n: num = 0
 for _, v in r do n = n + v end
-console.print(n)    #> 1830
-console.print(r.key01)    #> 1
-console.print(r.key60)    #> 60
+console.print(n)        #> 1830
+console.print(r.key01)  #> 1
+console.print(r.key60)  #> 60
 r.key60 = nil
 r.other = 7
-console.print(r.other)    #> 7
+console.print(r.other)  #> 7
