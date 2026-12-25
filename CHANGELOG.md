@@ -7,10 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-25
+
 ### Fixed
 
 - An `int` variable written as a field of a plain record literal, as `{ id: id }`, is stored as itself. It stored whatever value shared its register (#104). An image built by an earlier mevl keeps the wrong code, so build it again.
 - A condition such as `if x == 0` holds when `x` is an `any` with that `int` in it. It was always false there, and `!=` always true, though the same comparison as a value was right (#106).
+- Storing in a record under a key written in the program, when the record has to grow, no longer reads memory past the task's registers. In a program with many texts it could end the host with a segfault (#108).
 
 ## [0.11.0] - 2026-12-23
 

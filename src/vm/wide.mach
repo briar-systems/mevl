@@ -748,8 +748,9 @@ pub fun step(w: *Worker, t: *Task) u8 {
     or (op == C.NEGI)     { ir[a] = (0 - ir[b]::u64)::i64; }
     or (op == C.IDIVI || op == C.MODI || op == C.IDIVIK || op == C.MODIK) {
         val x: i64 = ir[b];
-        var y: i64 = ir[c];
+        var y: i64 = 0;
         if (op == C.IDIVIK || op == C.MODIK) { y = vm.image.ints[c]; }
+        or                                   { y = ir[c]; }
         if (y == 0)                          { ret fail.raise(t, "an int cannot be divided by 0"); }
         var q: i64 = 0;
         var m: i64 = 0;
@@ -913,14 +914,18 @@ pub fun step(w: *Worker, t: *Task) u8 {
     or (op == C.NEWCHAN) { r[a] = O.boxed(sync.chan_new(l, C.bx(i))::ptr); }
     or (op == C.GETK || op == C.GETV) {
         if (!V.is_obj(r[b])) { ret fail.raise(t, "nil has no keys to read"); }
-        var key: Value = r[c];
+        # an operand that names a constant may be past the registers there are, so it is
+        # never read as one
+        var key: Value = V.NIL;
         if (op == C.GETK) { key = vm.texts[c]; }
+        or                { key = r[c]; }
         r[a] = O.rec_get(V.head(r[b])::*O.Rec, key);
     }
     or (op == C.SETK || op == C.SETV) {
         if (!V.is_obj(r[a])) { ret fail.raise(t, "nil has no keys to set"); }
-        var key: Value = r[b];
+        var key: Value = V.NIL;
         if (op == C.SETK)                                   { key = vm.texts[b]; }
+        or                                                  { key = r[b]; }
         if (key == V.NIL)                                   { ret fail.raise(t, "nil cannot be a key"); }
         if (!O.rec_set(l, V.head(r[a])::*O.Rec, key, r[c])) { ret sync.starve(vm); }
     }
