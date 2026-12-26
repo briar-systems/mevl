@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-26
+
+### Added
+
+- A host can run a call a turn at a time (#111). `vm.pause` sets how long a `load`, `call` or `drain` may run before it gives back with its tasks where they are. `vm.paused` says whether it did, `vm.resume` goes on with it, `vm.stop` ends it, and `vm.asleep` says how long until there is something to go on with.
+
 ## [0.11.1] - 2026-12-25
 
 ### Fixed

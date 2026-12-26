@@ -35,16 +35,17 @@ pub fun worker(vm: *Vm) *Worker {
 }
 
 # wait for something to change, at most until the soonest sleeper is due or the
-# host call's time is up. the caller holds the vm's lock, and host says whether
+# host call's time or its turn is up. the caller holds the vm's lock, and host says whether
 # this is the host's thread
 fun idle(vm: *Vm, host: bool) {
     var on: *Condition = ?vm.work;
     if (host) { on = ?vm.home; }
     var at: i64 = 0;
-    if (vm.cut == 0 && vm.limit != 0) {
+    if (vm.cut == 0 && (vm.limit != 0 || vm.turn != 0)) {
         # the call's time may be up, which the loop that called this sees to
         if (sync.due(vm)) { ret; }
         at = vm.deadline;
+        if (vm.until != 0 && (at == 0 || vm.until < at)) { at = vm.until; }
     }
     if (vm.sleepers != nil && (at == 0 || vm.sleepers.wake < at)) { at = vm.sleepers.wake; }
     if (at == 0) {
@@ -55,7 +56,8 @@ fun idle(vm: *Vm, host: bool) {
 }
 
 # take ready tasks and run them. the host's thread comes back when the main
-# task has ended or nothing can run. any other thread comes back when the vm ends
+# task has ended, nothing can run or its turn is over. any other thread comes back
+# when the vm ends
 fun work(w: *Worker, host: bool) {
     val vm:    *Vm  = w.vm;
     var swept: bool = 0;
@@ -78,7 +80,9 @@ fun work(w: *Worker, host: bool) {
             }
             cnt;
         }
-        if (!host && vm.active == 0) {
+        # the turn is over, and every task stays as it is for the next
+        if (host && vm.over != 0 && vm.cut == 0) { brk; }
+        if (!host && (vm.active == 0 || vm.over != 0 && vm.cut == 0)) {
             condition.wait(?vm.work, ?vm.lock);
             cnt;
         }
@@ -93,7 +97,14 @@ fun work(w: *Worker, host: bool) {
         sync.wake_due(vm);
         val t: *Task = vm.first;
         if (t == nil) {
-            if (host && vm.running == 0 && vm.away == 0 && vm.sleepers == nil) { brk; }
+            if (host && vm.running == 0 && vm.away == 0) {
+                if (vm.sleepers == nil) { brk; }
+                # a host that gives turns has better to do than wait for a sleeper
+                if (vm.turn != 0) {
+                    vm.over = 1;
+                    cnt;
+                }
+            }
             idle(vm, host);
             cnt;
         }
@@ -149,29 +160,27 @@ pub fun entry() fun(*u8) {
 # comes back
 # ---
 # vm:   the vm to run, with the calling thread as its first worker
-# main: the task whose end is waited for, made ready here. nil to run what is
-#       ready until nothing can run
+# main: the task whose end is waited for. nil to run what is ready until nothing
+#       can run
+# made: 1 when main is new, and made ready here. 0 when it ran in a turn before
 # held: 1 when this is part of a host call that open began and close will end,
 #       so its limit runs on. 0 when this is a whole host call by itself
-# ret:  1 when main has ended or there was none. 0 when main can never end
-#       because every task waits
-pub fun drive(vm: *Vm, main: *Task, held: bool) bool {
+# ret:  1 when main has ended or there was none. 0 when the vm's over is set and
+#       main goes on in the next turn, or when main can never end because every
+#       task waits
+pub fun drive(vm: *Vm, main: *Task, made: bool, held: bool) bool {
     here = ?vm.workers[0];
     mutex.lock(?vm.lock);
     vm.main   = main;
     vm.active = 1;
-    if (!held) {
-        vm.busy     = 1;
-        vm.cut      = 0;
-        vm.deadline = 0;
-    }
+    if (!held) { begin(vm); }
     # the tasks already in line go first, on as many threads as will take them,
     # and main goes last, to this thread when no other has it first
     if (vm.first != nil) { sync.wake_all(?vm.work); }
     # a task left asleep needs a thread to watch the clock for it, and the threads
     # waiting for a call watch none, so one is handed the sleepers
     or (vm.sleepers != nil) { sync.wake_one(?vm.work); }
-    if (main != nil)        { sync.line(vm, main); }
+    if (made)               { sync.line(vm, main); }
     # a native waiting to step back in may now
     sync.wake_all(?vm.wake);
     mutex.unlock(?vm.lock);
@@ -186,15 +195,23 @@ pub fun drive(vm: *Vm, main: *Task, held: bool) bool {
     ret main == nil || main.state >= S.ENDED;
 }
 
+# start the time of a host call. the caller holds the vm's lock
+fun begin(vm: *Vm) {
+    vm.busy     = 1;
+    vm.cut      = 0;
+    vm.deadline = 0;
+    vm.until    = 0;
+    vm.over     = 0;
+    vm.halted   = 0;
+}
+
 # begin a host call that takes more than one drive, as a load of several files
 # does: one limit runs over all of them, and an interrupt reaches it between them
 # ---
 # vm: the vm the host comes into
 pub fun open(vm: *Vm) {
     mutex.lock(?vm.lock);
-    vm.busy     = 1;
-    vm.cut      = 0;
-    vm.deadline = 0;
+    begin(vm);
     mutex.unlock(?vm.lock);
 }
 

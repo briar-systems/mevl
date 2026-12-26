@@ -50,6 +50,11 @@ version = "^0.11.0"
 | `thrown(vm)` | the `err` record a failed call threw, or `nil` |
 | `limit(vm, seconds)` | sets how long a `load`, `call` or `drain` may run from now on |
 | `interrupt(vm)` | cuts off the one under way, from any thread |
+| `pause(vm, seconds)` | sets how long a `load`, `call` or `drain` may run before it gives back to go on later |
+| `paused(vm)` | whether the last one did |
+| `resume(vm, out)` | goes on with it for one more turn |
+| `stop(vm)` | ends it instead |
+| `asleep(vm)` | how many seconds until there is something to go on with. 0 when there is now, -1 when there is nothing |
 | `collect(vm)` | frees what nothing reaches, for a host between calls |
 
 `Options` has seven fields, and all of them can be left out.
@@ -122,7 +127,7 @@ A `call` of a function that does nothing takes about 80 ns, with one thread or w
 
 A vm that is running cannot be entered again. A native, or the `out` or `err` of the options, that calls `call` on its own vm gets 0 with a failure that says so, and `drain` there does nothing. A native that is handed a function to call keeps it with `hold`, and the host calls it once its own call has returned.
 
-A task that sleeps holds up whoever waits for it. `call` on a function that calls `time.sleep` takes as long as the sleep, and `drain` gives back only when no task is asleep, so it never does while one sleeps in a loop. A host that cannot wait sets a limit, takes `std.time.sleep` away with `forbid`, or supplies its own native under that name.
+A task that sleeps holds up whoever waits for it. `call` on a function that calls `time.sleep` takes as long as the sleep, and `drain` gives back only when no task is asleep, so it never does while one sleeps in a loop. A host that cannot wait sets a limit, takes `std.time.sleep` away with `forbid`, or supplies its own native under that name. One that gives turns, as below, is never held up.
 
 ## Compiling
 
@@ -174,6 +179,26 @@ A `load`, `call` or `drain` that runs past the limit is cut off. `limit(vm, seco
 Either way `call` gives 0 and `failure` says the call was cut off and why. The cut ends every task that is running, ready to run or asleep, not only the one the host called. Their `lock` blocks are let go, and no `try` takes the cut in. A task that waits on a channel, a lock or another task stays as it is. The program's values stay too, and the vm takes calls as before.
 
 A running task looks at the clock every few thousand loop turns and calls, and the limit runs from the first look. A call too short to get that far never reads the clock, so a limit costs it nothing, and a long one is cut off a little after the limit and not on it. A `load` has one limit for all of its files. A native that waits on the outside world is not looked in on, so a call is cut off only once such a native has given back. A function that had already run to its end when the cut came gives its answer as usual.
+
+## A program that takes its time
+
+A host with a screen to draw may want a long call to go on without waiting for it. `pause` sets how long a turn is, and a `load`, `call` or `drain` not done by then gives back with every task where it is.
+
+```mach
+vm.pause(?script, 0.004);
+var done: u1 = vm.call(?script, job, ?out);
+for (!done && vm.paused(?script)) {
+    draw();
+    done = vm.resume(?script, ?out);
+}
+if (!done) { complain(vm.failure(?script)); }
+```
+
+It gives 0 then, as a call that failed does, and `paused` tells the two apart. `resume` runs one more turn, and gives 1 and the result once the call has ended. `stop` ends it for good, as `interrupt` ends one under way.
+
+Between turns nothing in the vm is moving, so the host reads and changes values, holds them and collects as between any two calls. The program goes on where it was and is told nothing, so what the host changes is changed under it. A vm with a `load` or `call` paused takes no other `call`, `load` or `drain` until that one has ended. A paused `drain` gives way to a `call`, since the tasks it ran are only left behind again.
+
+A turn is measured as a limit is, so it runs a little over, and a native is not looked in on. A turn in which every task sleeps ends at once, and `asleep` says when to come back. A `limit` counts each turn alone, so one longer than a turn never cuts anything off.
 
 ## Sandboxing
 

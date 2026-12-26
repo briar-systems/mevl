@@ -13,7 +13,7 @@
 #     vm.dnit(?script);
 #
 # a vm stays where it is in memory once made, and one host thread uses it at a
-# time. its tasks run only inside load, call and drain. doc/embedding.md has the rest
+# time. its tasks run only inside load, call, drain and resume. doc/embedding.md has the rest
 use mevl.core.buf;
 use mevl.core.buf.Buf;
 use mevl.core.view;
@@ -275,6 +275,62 @@ pub fun drain(vm: *Vm) {
 pub fun limit(vm: *Vm, seconds: f64) {
     vm.limit = 0;
     if (seconds > 0.0) { vm.limit = (seconds * 1000000000.0)::i64; }
+}
+
+# set how long a load, call or drain may run from now on before it gives back
+# with its tasks where they are, for a host that has other things to do between.
+# it then gives 0, paused says so, and resume goes on with it. one whose tasks
+# all sleep gives back at once. a limit is on each turn alone
+# ---
+# vm:      the vm to set it for
+# seconds: the longest a turn is. 0 or less runs each to its end
+pub fun pause(vm: *Vm, seconds: f64) {
+    vm.turn = 0;
+    if (seconds > 0.0) { vm.turn = (seconds * 1000000000.0)::i64; }
+}
+
+# whether the last load, call, drain or resume gave back because its turn was
+# over. until resume has run it to its end or stop has ended it, a vm with a
+# load or call paused takes no other
+# ---
+# vm:  the vm to ask
+# ret: 1 when resume goes on with it
+pub fun paused(vm: *Vm) u1 {
+    ret machine.paused(vm);
+}
+
+# go on with what is paused, for one more turn
+# ---
+# vm:  the vm it is of
+# out: where what a call gives back goes, unless nil. it is given nil until the
+#      call has ended
+# ret: 1 when it ran to its end. 0 when it is paused again, which paused says,
+#      or did not go through, and failure says why
+pub fun resume(vm: *Vm, out: *Value) u1 {
+    var got: V.Value = V.NIL;
+    val ok:  u1      = machine.resume(vm, ?got);
+    if (out != nil) { @out = V.handle(got); }
+    ret ok;
+}
+
+# end what is paused, as interrupt ends what is under way: every task that is
+# ready or sleeps is ended with it, its locks are let go, and no try takes it in.
+# does nothing when nothing is paused
+# ---
+# vm: the vm it is of
+pub fun stop(vm: *Vm) {
+    machine.stop(vm);
+}
+
+# how long until what a vm has left to do can go on, for a host that waits
+# ---
+# vm:  the vm to ask, between its calls into it
+# ret: 0.0 when a task is ready now, the seconds until the soonest wakes when
+#      those that can go on all sleep, or -1.0 when there are none
+pub fun asleep(vm: *Vm) f64 {
+    val at: i64 = machine.asleep(vm);
+    if (at < 0) { ret -1.0; }
+    ret at::f64 / 1000000000.0;
 }
 
 # cut off the load, call or drain that is under way, as running past the limit
