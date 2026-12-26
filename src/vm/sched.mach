@@ -19,7 +19,8 @@ use std.sync.condition.Condition;
 use std.sync.mutex;
 use std.types.bool.bool;
 
-# the worker this thread is, so that the host's calls can find its memory
+# the worker this thread is while it runs one, so that the host's calls can find its memory.
+# nil on a host's thread between its calls, as a vm may be freed there
 #[thread]
 var here: *Worker;
 
@@ -169,6 +170,8 @@ pub fun entry() fun(*u8) {
 #       main goes on in the next turn, or when main can never end because every
 #       task waits
 pub fun drive(vm: *Vm, main: *Task, made: bool, held: bool) bool {
+    # a native may drive a vm of its own, on a thread that is a worker of another
+    val outer: *Worker = here;
     here = ?vm.workers[0];
     mutex.lock(?vm.lock);
     vm.main   = main;
@@ -192,6 +195,7 @@ pub fun drive(vm: *Vm, main: *Task, made: bool, held: bool) bool {
     vm.main = nil;
     if (!held) { vm.busy = 0; }
     mutex.unlock(?vm.lock);
+    here = outer;
     ret main == nil || main.state >= S.ENDED;
 }
 
