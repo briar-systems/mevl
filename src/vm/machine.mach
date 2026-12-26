@@ -189,6 +189,10 @@ pub fun drop(vm: *Vm, v: Value) {
     held.drop(?vm.held, v);
 }
 
+# what a vm says when a turn of a load, call or drain is over before it is
+val PAUSED: str = "this is paused, as its turn is over, and goes on where it was";
+# what a vm says to a host that calls in while another call is paused
+val LEFT: str = "a call into this vm is paused, and it takes no other until that one has ended";
 val BUSY: str = "this vm is running, and cannot be called from inside one of its natives or outputs";
 
 # why the host call that just ended was cut off, for the host to read
@@ -283,7 +287,7 @@ fun join(vm: *Vm) bool {
     ret 1;
 }
 
-# run a function to its end on the host's thread. checked says the values are
+# run a function on the host's thread, to its end or to that of the turn. checked says the values are
 # already known to fit its parameters, and held that this is part of a host
 # call sched.open began
 fun run(vm: *Vm, made: *F.Fn, args: *Value, count: u32, checked: bool, held: bool, out: *Value) bool {
@@ -307,8 +311,25 @@ fun run(vm: *Vm, made: *F.Fn, args: *Value, count: u32, checked: bool, held: boo
         sync.retire(vm, w, t);
         ret 0;
     }
-    val ended: bool = sched.drive(vm, t, held);
-    var done:  bool = 0;
+    ret went(vm, t, sched.drive(vm, t, 1, held), out);
+}
+
+# take in how a turn of a main task went
+# ---
+# vm:    the vm it ran in
+# t:     the main task
+# ended: what drive said of it
+# out:   where what it gave back goes, unless nil
+# ret:   1 when it ran to its end. 0 when it goes on in the next turn, which the
+#        vm's left then says, or did not go through, and the vm keeps the reason
+fun went(vm: *Vm, t: *Task, ended: bool, out: *Value) bool {
+    vm.left = nil;
+    if (!ended && vm.over != 0 && vm.cut == 0) {
+        vm.left   = t;
+        vm.halted = 1;
+        ret refuse(vm, PAUSED);
+    }
+    var done: bool = 0;
     # a main task that ran to its end before the cut reached it gave its answer
     if (vm.cut != 0 && t.state == S.STOPPED) { refuse(vm, why_cut(vm)); }
     or (!ended)                              { refuse(vm, "every task is waiting, so this call can never end"); }
@@ -421,15 +442,26 @@ pub fun load(vm: *Vm, bytes: *u8, len: u64) bool {
         vm.globals[i] = V.NIL;
         i             = i + 1;
     }
+    vm.module  = 0;
+    vm.loading = 1;
     # one host call, however many files there are
-    var ok: bool = 1;
     sched.open(vm);
-    i = 0;
-    for (ok && i < vm.image.head.modules.count) {
-        ok = run(vm, vm.protos[vm.image.modules[i].init].fn, nil, 0, 1, 1, nil);
-        i  = i + 1;
-    }
+    val ok: bool = files(vm);
     sched.close(vm);
+    ret ok;
+}
+
+# run the top-level code of the files that have not run yet, inside a host call
+# that open began
+fun files(vm: *Vm) bool {
+    var ok: bool = 1;
+    for (ok && vm.module < vm.image.head.modules.count) {
+        val i: u32 = vm.module;
+        vm.module = i + 1;
+        ok        = run(vm, vm.protos[vm.image.modules[i].init].fn, nil, 0, 1, 1, nil);
+    }
+    # one that failed runs no more of them, and one whose turn is over goes on
+    vm.loading = vm.left != nil;
     ret ok;
 }
 
@@ -450,6 +482,7 @@ pub fun call(vm: *Vm, f: Value, args: *Value, count: u32, out: *Value) bool {
     if (vm.globals == nil) { ret refuse(vm, "this vm holds no program yet"); }
     if (!V.is(f, F.K_FN))  { ret refuse(vm, "only a function can be called"); }
     if (vm.busy)           { ret refuse(vm, BUSY); }
+    if (vm.left != nil)    { ret refuse(vm, LEFT); }
     ret run(vm, V.head(f)::*F.Fn, args, count, 0, 0, out);
 }
 
@@ -458,14 +491,83 @@ pub fun call(vm: *Vm, f: Value, args: *Value, count: u32, out: *Value) bool {
 # vm: the vm whose tasks run. one that holds no program, or is running
 #     already, is left alone
 pub fun drain(vm: *Vm) {
-    if (starved(vm)) { ret; }
-    or (vm.busy)     { refuse(vm, BUSY); }
+    if (starved(vm))    { ret; }
+    or (vm.busy)        { refuse(vm, BUSY); }
+    or (vm.left != nil) { refuse(vm, LEFT); }
     or (vm.globals != nil) {
         vm.failure = V.NIL;
         vm.message = View{};
-        sched.drive(vm, nil, 0);
+        sched.drive(vm, nil, 0, 0);
         if (vm.cut != 0) { refuse(vm, why_cut(vm)); }
+        or (vm.over != 0) {
+            vm.halted = 1;
+            refuse(vm, PAUSED);
+        }
     }
+}
+
+# whether the last load, call or drain gave back because its turn was over
+# ---
+# vm:  the vm to ask
+# ret: 1 when resume goes on with it
+pub fun paused(vm: *Vm) bool {
+    ret vm.halted;
+}
+
+# go on with the load, call or drain whose turn was over, for one more
+# ---
+# vm:  the vm it is of. one with none paused refuses
+# out: where what a call gives back goes, unless nil. left as it was until the call ends
+# ret: 1 when it ran to its end. 0 when it is paused again, or was refused or
+#      failed, and the vm keeps the reason
+pub fun resume(vm: *Vm, out: *Value) bool {
+    if (starved(vm)) { ret 0; }
+    if (vm.busy)     { ret refuse(vm, BUSY); }
+    if (!paused(vm)) { ret refuse(vm, "nothing in this vm is paused"); }
+    if (vm.left == nil) {
+        drain(vm);
+        ret !vm.halted && vm.cut == 0;
+    }
+    vm.failure = V.NIL;
+    vm.message = View{};
+    sched.open(vm);
+    var ok: bool = went(vm, vm.left, sched.drive(vm, vm.left, 0, 1), out);
+    if (vm.loading) {
+        if (ok) { ok = files(vm); }
+        or      { vm.loading = vm.left != nil; }
+    }
+    sched.close(vm);
+    ret ok;
+}
+
+# end the load, call or drain whose turn was over, and with it every task that
+# is ready or asleep, as a cut does. does nothing when none is paused
+# ---
+# vm: the vm it is of
+pub fun stop(vm: *Vm) {
+    if (!paused(vm)) { ret; }
+    val t: *Task = vm.left;
+    sched.open(vm);
+    vm.cut = S.CUT_HOST;
+    if (t != nil) { went(vm, t, sched.drive(vm, t, 0, 1), nil); }
+    # those in line behind it end too
+    sched.drive(vm, nil, 0, 1);
+    refuse(vm, why_cut(vm));
+    vm.loading = 0;
+    sched.close(vm);
+}
+
+# how long until a task of the vm has something to do
+# ---
+# vm:  the vm to ask, between host calls
+# ret: 0 when one is ready now, the nanoseconds until the soonest sleeper wakes
+#      when all that can go on sleep, or -1 when none can go on
+pub fun asleep(vm: *Vm) i64 {
+    if (vm.first != nil)    { ret 0; }
+    if (vm.sleepers == nil) { ret -1; }
+    val left: i64 = vm.sleepers.wake - monotonic.now();
+    if (left < 0) { ret 0; }
+    ret left;
 }
 
 # look a top-level name up by its file's path and its own name. gives the

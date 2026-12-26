@@ -58,3 +58,30 @@ fun dozes() do
         turns = turns + 1
     end
 end
+
+# counts to n, a turn being far shorter than that takes
+fun count(n: num) num do
+    var i: num = 0
+    lock guard do
+        for i < n do i = i + 1 end
+    end
+    ret i
+end
+
+fun fails(n: num) do
+    count(n)
+    turns = nil + 1
+end
+
+# a call that ends while what it started goes on
+fun behind(n: num) do
+    turns = 0
+    run fun() do turns = count(n) end ()
+end
+
+fun nap(seconds: num) num do
+    time.sleep(seconds)
+    ret 5
+end
+
+fun nothing() do end

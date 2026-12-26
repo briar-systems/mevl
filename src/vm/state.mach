@@ -271,6 +271,17 @@ pub val STARVED: str = "this vm ran out of memory: its allocator refused what th
 #              look at the clock, which starts the limit
 # cut:         why the one under way was cut off: CUT_LIMIT, CUT_HOST or CUT_MEMORY. 0 while it was
 #              not. every task that runs, is ready or sleeps ends while it is set
+# turn:        how many nanoseconds a load, call or drain may run before it gives back
+#              with its tasks where they are. 0 is until it ends
+# until:       when the turn under way is over, as clock counts. 0 until the first
+#              look at the clock, which starts it
+# over:        1 once the turn under way is over, or every task sleeps in one. no
+#              worker takes a task while it is set
+# left:        the main task of a load or call that gave back before it ended, nil
+#              when none did
+# halted:      1 once a load, call or drain gave back with more to do in another turn
+# loading:     1 while the program's files are still being run, a turn at a time or not
+# module:      the next of its files to run while loading
 # busy:        1 from the start of a host's load, call or drain until it gives back,
 #              the telling of failures included. a second one is refused meanwhile
 # quit:        1 once the vm is ending, which ends its threads
@@ -321,6 +332,13 @@ pub rec Vm {
     limit:       i64;
     deadline:    i64;
     cut:         i64;
+    turn:        i64;
+    until:       i64;
+    over:        i64;
+    left:        *Task;
+    halted:      bool;
+    loading:     bool;
+    module:      u32;
     busy:        bool;
     quit:        bool;
     main:        *Task;

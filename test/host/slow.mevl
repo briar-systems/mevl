@@ -1,0 +1,9 @@
+# top-level code of two files, each longer than a turn
+use slower
+
+var i: num = 0
+for i < 3000000 do i = i + 1 end
+
+fun both() num do
+    ret i + slower.n
+end

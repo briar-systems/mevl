@@ -253,6 +253,7 @@ fun roots(vm: *Vm) {
     line(?s, vm.sleepers);
     heap.mark(h, vm.main::ptr);
     heap.mark(h, vm.caller::ptr);
+    heap.mark(h, vm.left::ptr);
     i = 0;
     for (i < vm.locks.len) {
         value(?s, vm.locks.items[i].key);

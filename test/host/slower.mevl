@@ -1,0 +1,2 @@
+var n: num = 0
+for n < 3000000 do n = n + 1 end

@@ -137,6 +137,8 @@ The vm owns every frame, so a call in mevl is never a call in mach and a waiting
 
 The vm runs only inside a call from the host. When that call returns every worker is parked, so the host can read and change values with nothing moving under it. Stopping the workers for the host and for the collector is the same mechanism.
 
+A host may give a call a turn at a time. When the turn is over, each worker puts its task back in line at its next look and takes no other, as when a call ends, and the call's own task is kept as the vm's `left` until the next turn.
+
 ## Image
 
 An image is one block of bytes with a header and sections found by offset. It holds no pointers, so it loads with no parsing and no patching, straight from an embedded array.

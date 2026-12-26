@@ -468,6 +468,92 @@ test host__cut {
     }
 }
 
+# go on with what is paused until it is not, counting the turns
+#[testing]
+fun turns(script: *vm.Vm, out: *vm.Value) i64 {
+    var n: i64 = 0;
+    for (vm.paused(script)) {
+        vm.resume(script, out);
+        n = n + 1;
+    }
+    ret n;
+}
+
+test host__pause {
+    var m:       Memory;
+    val a:       *A.Allocator = memory(?m);
+    var script:  vm.Vm;
+    var out:     vm.Value     = vm.NIL;
+    var threads: u32          = 1;
+    for (threads <= 4) {
+        vm.init(?script, a, vm.Options{threads: threads, out: quiet, err: quiet});
+        vm.native(?script, "cut.doze", doze);
+        if (!from_file(?script, a, "test/host/cut.mevl")) { ret 1; }
+        vm.pause(?script, 0.002);
+        # a long call gives back again and again, and then what it was to give
+        val count: vm.Value = vm.get(?script, "cut", "count");
+        if (vm.call(?script, count, ?out, 5000000.0) || !vm.paused(?script)) { ret 2; }
+        if (!vm.is_nil(out))                                                 { ret 3; }
+        # between turns values are read and kept, a collection runs, and no other call is taken
+        vm.collect(?script);
+        if (vm.asleep(?script) != 0.0)                                                                         { ret 4; }
+        if (vm.call(?script, count, nil, 1.0) || !holds(vm.failure(?script), "a call into this vm is paused")) { ret 5; }
+        vm.drain(?script);
+        if (!vm.paused(?script))                                                                    { ret 6; }
+        if (turns(?script, ?out) < 2 || vm.as_num(out) != 5000000.0)                                { ret 7; }
+        if (vm.resume(?script, nil) || !holds(vm.failure(?script), "nothing in this vm is paused")) { ret 8; }
+        # a short one is not paused
+        if (!vm.call(?script, count, ?out, 3.0) || vm.paused(?script) || vm.as_num(out) != 3.0) { ret 9; }
+        # one that fails in a later turn says so as any call does
+        if (vm.call(?script, vm.get(?script, "cut", "fails"), nil, 5000000.0) || !vm.paused(?script)) { ret 10; }
+        turns(?script, nil);
+        if (vm.is_nil(vm.thrown(?script))) { ret 11; }
+        # one with no end is ended by stop, its lock let go, and the vm goes on
+        vm.call(?script, vm.get(?script, "cut", "spin"), nil);
+        if (!vm.paused(?script) || vm.resume(?script, nil) || !vm.paused(?script)) { ret 12; }
+        vm.stop(?script);
+        if (vm.paused(?script) || !holds(vm.failure(?script), "the host interrupted it"))     { ret 13; }
+        if (!vm.call(?script, vm.get(?script, "cut", "held"), ?out) || vm.as_num(out) != 7.0) { ret 14; }
+        # one that sleeps gives back at once, and says for how long
+        val before: i64 = monotonic.now();
+        if (vm.call(?script, vm.get(?script, "cut", "nap"), ?out, 0.3) || !vm.paused(?script)) { ret 15; }
+        if (monotonic.now() - before > 200000000)                                              { ret 16; }
+        if (vm.asleep(?script) <= 0.0 || vm.asleep(?script) > 0.3)                             { ret 17; }
+        os.sleep((vm.asleep(?script) * 1000000000.0)::i64 + 1000000);
+        turns(?script, ?out);
+        if (vm.as_num(out) != 5.0) { ret 18; }
+        # what a call left behind is drained in turns, and gives way to another call
+        if (!vm.call(?script, vm.get(?script, "cut", "behind"), nil, 5000000.0)) { ret 19; }
+        vm.drain(?script);
+        if (!vm.paused(?script))                                       { ret 20; }
+        if (!vm.call(?script, vm.get(?script, "cut", "nothing"), nil)) { ret 21; }
+        vm.drain(?script);
+        turns(?script, nil);
+        if (vm.as_num(vm.get(?script, "cut", "turns")) != 5000000.0 || vm.asleep(?script) != -1.0) { ret 22; }
+        # an end in the middle of a call gives everything back
+        vm.call(?script, count, nil, 50000000.0);
+        if (!vm.paused(?script)) { ret 23; }
+        vm.dnit(?script);
+
+        # files whose top-level code is long are loaded in turns
+        vm.init(?script, a, vm.Options{threads: threads, out: quiet, err: quiet});
+        vm.pause(?script, 0.002);
+        if (from_file(?script, a, "test/host/slow.mevl") || !vm.paused(?script)) { ret 24; }
+        turns(?script, nil);
+        vm.pause(?script, 0.0);
+        if (!vm.call(?script, vm.get(?script, "slow", "both"), ?out) || vm.as_num(out) != 6000000.0) { ret 25; }
+        vm.dnit(?script);
+        # and one with no end is stopped
+        vm.init(?script, a, vm.Options{threads: threads, out: quiet, err: quiet});
+        vm.pause(?script, 0.002);
+        if (from_file(?script, a, "test/host/stuck.mevl") || !vm.paused(?script)) { ret 26; }
+        vm.stop(?script);
+        if (vm.paused(?script) || !vm.call(?script, vm.get(?script, "stuck", "ask"), ?out)) { ret 27; }
+        vm.dnit(?script);
+        threads = threads + 3;
+    }
+}
+
 # the files a host keeps in memory: lib.help, lib.cut, and lib.broken with a mistake in it
 #[testing]
 fun find(ctx: ptr, path: View, text: *View) u1 {
