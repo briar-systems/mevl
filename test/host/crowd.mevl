@@ -1,0 +1,17 @@
+fun child() num
+
+fun inner(n: num) num do
+    ret n + 1
+end
+
+# many tasks, each opening a vm of its own from whatever thread it is on
+fun crowd(n: num) num do
+    var tasks: []task = []
+    for i in 0..n do
+        tasks.push(run child())
+    end
+    for t in tasks do
+        t.wait()
+    end
+    ret child()
+end

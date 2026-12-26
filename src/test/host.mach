@@ -7,9 +7,12 @@ use mevl.core.view;
 use mevl.image.Image;
 use mevl.vm;
 use mevl.vm.native;
+use mevl.vm.sched;
+use S: mevl.vm.state;
 use A: std.allocator;
 use std.allocator.fixed;
 use std.allocator.heap;
+use std.allocator.page;
 use std.allocator.testing;
 use std.collections.vector;
 use std.collections.vector.Vector;
@@ -376,6 +379,68 @@ test host__nested {
         vm.dnit(?script);
         threads = threads + 3;
     }
+}
+
+# where a vm's memory goes back to the system as it is freed, so nothing may still point at it
+#[testing]
+var pages: A.Allocator;
+#[testing]
+var moved: i64 = 0;
+
+# crowd.child(): opens a vm of its own on the thread it is called on, runs it and closes it,
+# and counts in moved when its own vm no longer knows which of its workers the thread is
+#[testing]
+fun child(c: *vm.Call) vm.Value {
+    val was:   *S.Worker = sched.worker(c.vm);
+    var other: vm.Vm;
+    var out:   vm.Value  = vm.NIL;
+    vm.init(?other, ?pages, vm.Options{threads: 1, out: quiet, err: quiet});
+    vm.native(?other, "crowd.child", child);
+    val ok: u1  = vm.load(?other, crowd_image.image) && vm.call(?other, vm.get(?other, "crowd", "inner"), ?out, 1.0);
+    val n:  f64 = vm.as_num(out);
+    # long enough for the other threads to take tasks of their own
+    os.sleep(1000000);
+    vm.dnit(?other);
+    if (!ok || sched.worker(c.vm) != was) { atomic.fetch_add(?moved, 1); }
+    ret vm.num(n);
+}
+
+#[testing]
+var crowd_image: compile.Result;
+
+test host__a_thread_is_its_own_vms_again_after_another_vm {
+    var m:    Memory;
+    val a:    *A.Allocator = memory(?m);
+    val made: err[A.Error] = page.make(?pages);
+    if (sel made.err)                                                                { ret 1; }
+    if (!compile.source(?crowd_image, a, compile.Options{}, "test/host/crowd.mevl")) { ret 2; }
+
+    # a value made in one vm after another was run and freed
+    var first:  vm.Vm;
+    var second: vm.Vm;
+    vm.init(?second, a, vm.Options{threads: 1, out: quiet, err: quiet});
+    vm.init(?first, ?pages, vm.Options{threads: 1, out: quiet, err: quiet});
+    vm.native(?first, "crowd.child", child);
+    if (!vm.load(?first, crowd_image.image)) { ret 3; }
+    vm.dnit(?first);
+    if (!view.eq(vm.as_str(vm.str(?second, view.of("a text made after"))), view.of("a text made after"))) { ret 4; }
+    vm.dnit(?second);
+
+    # and a vm run from a native of another, on each of its threads
+    var threads: u32 = 1;
+    for (threads <= 4) {
+        var script: vm.Vm;
+        var out:    vm.Value = vm.NIL;
+        moved = 0;
+        vm.init(?script, a, vm.Options{threads: threads, out: quiet, err: quiet});
+        vm.native(?script, "crowd.child", child);
+        if (!vm.load(?script, crowd_image.image))                             { ret 5; }
+        if (!vm.call(?script, vm.get(?script, "crowd", "crowd"), ?out, 24.0)) { ret 6; }
+        if (vm.as_num(out) != 2.0 || moved != 0)                              { ret 7; }
+        vm.dnit(?script);
+        threads = threads + 3;
+    }
+    compile.dnit(?crowd_image);
 }
 
 # what a second thread runs: wait 30 ms, then interrupt the vm it is given

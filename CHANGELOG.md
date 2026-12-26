@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-26
+
+### Fixed
+
+- A thread that has run a vm no longer keeps pointing at it (#110). A host with several vms could read freed memory after it closed one. A native that ran a vm of its own left its thread without its own worker, so with several threads two could allocate from one worker's memory.
+
 ## [0.12.0] - 2026-12-26
 
 ### Added
