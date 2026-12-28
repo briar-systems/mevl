@@ -24,13 +24,14 @@ rec Method {
     run:  fun(*Call);
 }
 
-val METHODS: [14]Method = [14]Method{
+val METHODS: [15]Method = [15]Method{
     Method{name: "initialize", run: initialize},
     Method{name: "shutdown", run: shutdown},
     Method{name: "exit", run: exit},
     Method{name: "textDocument/didOpen", run: opened},
     Method{name: "textDocument/didChange", run: changed},
     Method{name: "textDocument/didClose", run: closed},
+    Method{name: "workspace/didChangeWatchedFiles", run: watched},
     Method{name: "textDocument/formatting", run: answers.formatting},
     Method{name: "textDocument/hover", run: answers.hover},
     Method{name: "textDocument/definition", run: answers.definition},
@@ -153,6 +154,12 @@ fun closed(c: *Call) {
     val params: View = buf.view_of(?b);
     if (!b.failed) { session.notify(c.s, "textDocument/publishDiagnostics", params); }
     docs.close(?c.s.docs, uri);
+    session.refresh(c.s);
+}
+
+# files changed on disk. those that are not open are read anew at each check, so what the open
+# files use of them is right again once they are checked
+fun watched(c: *Call) {
     session.refresh(c.s);
 }
 
