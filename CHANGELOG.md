@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-27
+
+### Fixed
+
+- `mevl lsp` checks the open files again when the editor says that files changed on disk (#114). A script kept the problems it had when a module it uses changed without being open.
+
 ## [0.12.1] - 2026-12-26
 
 ### Fixed

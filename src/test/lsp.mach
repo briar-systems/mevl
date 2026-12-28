@@ -13,6 +13,7 @@ use mevl.lsp.json;
 use mevl.lsp.server;
 use std.allocator.arena;
 use std.allocator.heap;
+use fs: std.filesystem;
 use std.io.stream;
 use std.io.writer;
 use std.memory;
@@ -62,13 +63,13 @@ fun begin(x: *Session) {
     ask(x, "initialize", view.of("{\"rootUri\":\"file://test/lsp\",\"capabilities\":{}}"));
 }
 
-# send one message, and keep what comes back. a method that starts with
-# textDocument/did is a notice, and anything else a request
+# send one message, and keep what comes back. a method that starts with did,
+# after its group, is a notice, and anything else a request
 #[testing]
 fun ask(x: *Session, method: str, params: View) {
     var b: Buf = buf.init(?x.a);
     buf.text(?b, "{\"jsonrpc\":\"2.0\",");
-    if (!memory.raw_equal(method, "textDocument/did", 16)) {
+    if (index(view.of(method), "/did") == view.of(method).len) {
         buf.text(?b, "\"id\":");
         buf.uint(?b, x.next);
         buf.byte(?b, ',');
@@ -180,6 +181,27 @@ test lsp__problems {
     if (x.said.len != 0) { ret 9; }
     ask(?x, "shutdown", view.of("null"));
     if (!says(?x, "\"result\":null") || !x.s.closing) { ret 10; }
+    ret 0;
+}
+
+# leave a file with a text on disk, as something other than the editor does
+#[testing]
+fun leave(file: str, text: str) bool {
+    val now:   View            = view.of(text);
+    val wrote: err[fs.FsError] = fs.write_bytes(file, now.data, now.len, 0o644);
+    ret sel wrote.ok;
+}
+
+test lsp__files_changed_on_disk {
+    var x: Session;
+    begin(?x);
+    if (!leave("out/lsp_used.mevl", "fun one() int do\n    ret 1\nend\n")) { ret 1; }
+    show(?x, "textDocument/didOpen", "out/lsp_user.mevl", view.of("use lsp_used\nvar n: int = lsp_used.one()\n"));
+    if (!says(?x, "lsp_user.mevl\",\"diagnostics\":[]}")) { ret 2; }
+    # a file that is not open changed, and what uses it is told so
+    if (!leave("out/lsp_used.mevl", "fun gone() int do\n    ret 1\nend\n")) { ret 3; }
+    ask(?x, "workspace/didChangeWatchedFiles", view.of("{\"changes\":[]}"));
+    if (!says(?x, "'lsp_used' has nothing named 'one'")) { ret 4; }
     ret 0;
 }
 
