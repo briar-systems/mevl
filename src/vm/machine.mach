@@ -225,6 +225,9 @@ pub fun collect(vm: *Vm) {
     mutex.lock(?vm.lock);
     # busy while it runs, so that an err told of a lost failure cannot call in
     vm.busy = 1;
+    # finish the old snapshot first. it keeps everything made while it marked,
+    # so only a new collection sees what the host has let go of since
+    if (vm.heap.marking) { gc.collect(vm, 1, 1); }
     gc.collect(vm, 1, 1);
     # the host asked for the memory back now, so the sweep is not left for later,
     # and what it found past the room worth keeping goes back to the allocator

@@ -147,8 +147,8 @@ pub rec Stops {
 # budget:       nanoseconds a stop of a full collection marks for before it lets the tasks go on
 # used:         bytes handed out since the last collection
 # floor:        how many bytes handed out make a collection due
-# next:         how many bytes handed out make the next stop due: the floor, or
-#               a part of it while a full collection marks
+# next:         how many bytes handed out make the next stop due, counted from
+#               the start of this cycle even while a full collection marks
 # limit:        how many bytes promoted since the last full collection make the
 #               next collection a full one
 # promoted:     bytes of young objects minor collections made old since the last full one
@@ -564,7 +564,6 @@ pub fun begin_marking(h: *Heap) {
     h.marking = 1;
     h.epoch   = h.epoch + 1;
     h.born    = h.mark;
-    h.next    = h.floor / PARTS;
 }
 
 # end the marking of a full collection, before sweep
@@ -576,13 +575,15 @@ pub fun end_marking(h: *Heap) {
     h.next    = h.floor;
 }
 
-# let the tasks go on after a stop of a full collection's marking, with the next
-# stop due once a part of the floor is handed out
+# charge one stop against the bytes handed out, keeping any excess. let a task
+# run before asking for the next stop, even when it is already due
 # ---
 # h: the heap
 pub fun resume(h: *Heap) {
     mutex.lock(?h.lock);
-    h.used = 0;
+    var step: u64 = h.floor / PARTS;
+    if (step == 0) { step = 1; }
+    h.next = h.next + step;
     atomic.store(?h.due, 0);
     mutex.unlock(?h.lock);
 }
@@ -618,8 +619,11 @@ fun swept(h: *Heap) bool {
     ret h.left == 0 && h.busy == 0 && h.loose == nil;
 }
 
-# ask for a collection when one is due. the caller holds the heap's lock
-fun request(h: *Heap) {
+# ask for a stop when one is due. the caller holds the heap's lock or no
+# worker is running
+# ---
+# h: the heap
+pub fun request(h: *Heap) {
     if (!swept(h) || h.used <= h.next || pending(h)) { ret; }
     var stamp: i64 = clock.now();
     if (stamp == 0) { stamp = -1; }
