@@ -176,6 +176,7 @@ A pass is one row of `PASSES` in `src/opt/passes.mach`: a name, the level it tur
 | `refold` | tree | 2 | `fold` again, for what the literals a call was given make known |
 | `thread` | code | 1 | points a jump at where a chain of jumps ends |
 | `sweep` | code | 1 | removes instructions nothing reaches |
+| `positions` | code | 1 | reuses a checked position in the same block while its source and result registers are unchanged |
 
 A pass must not change what a program does or says. Three things keep that honest:
 
@@ -214,7 +215,7 @@ The front end is held to an editor's needs by `src/test/front.mach`, which cuts 
 | a function of `std` | its declaration in `src/std/<module>.mevl`, and for a native its function and its line of `install` in `src/std/<module>.mach` |
 | a module of `std` | the two files, a line in `src/std/sources.mach` and one in `src/std/install.mach` |
 | a built-in member, like `.len` or `.push()` | a row of `BUILTINS` in `src/front/tree.mach`, and its instruction |
-| an instruction | a row of `INFO` in `src/image/code.mach`, its case in `wide.step`, and the emitter. The fast loop only if a measurement asks for it |
+| an instruction | a row of `INFO` in `src/image/code.mach` including its register effect (left out, it ends a block), its case in `wide.step`, and the emitter. The fast loop only if a measurement asks for it |
 | an optimization | a row of `PASSES` in `src/opt/passes.mach` |
 | a command | a row of `COMMANDS` in `src/tool/cli.mach` |
 | something an editor asks | a row of `METHODS` in `src/lsp/server.mach`, and a function in `src/lsp/answers.mach` |

@@ -64,6 +64,24 @@ for x in growing do
 end
 console.print(growing)  #> [1, 2, 3, 4]
 
+# a repeated position, then one reached by a jump, changed and used after a call
+fun bump(counts: []num, slot: num) do
+    counts[slot] = counts[slot] + 1
+end
+
+fun positions(counts: []num, slot: num) num do
+    var sum: num = counts[2]
+    if slot > 1 do
+        sum = counts[slot]
+    end
+    sum  = sum + counts[slot]
+    slot = slot + 1
+    sum  = sum + counts[slot]
+    bump(counts, 1)
+    ret sum + counts[slot] + counts[1]
+end
+console.print(positions([10, 20], 1))  #> 81
+
 var e: err = try do
     console.print(xs[3])
 end
@@ -73,7 +91,7 @@ e = try do
 end
 console.print(e.message)  #> there is no item 0 in an array of 2
 e = try do
-    console.print(xs[1.5])
+    bump(xs, 1.5)
 end
 console.print(e.message)  #> a whole number is needed here, and this is 1.5
 e = try do

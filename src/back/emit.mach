@@ -49,13 +49,15 @@ rec Slots {
 # a function's code, handed to each code pass in turn. a pass rewrites words in
 # place and leaves a NOP where it takes one out
 # ---
-# a:     for what a pass needs while it works
-# code:  the function's instructions
-# count: how many instructions there are
+# a:       for what a pass needs while it works
+# code:    the function's instructions
+# count:   how many instructions there are
+# scratch: one word per instruction for a pass to use, not initialized
 pub rec Function {
-    a:     *A.Allocator;
-    code:  *u32;
-    count: u32;
+    a:       *A.Allocator;
+    code:    *u32;
+    count:   u32;
+    scratch: *u32;
 }
 
 pub def CodePass: fun(*Function) bool;  # a pass over one function's code, which it rewrites in place. 0 when the allocator refused it memory, and the code is no good
@@ -1574,7 +1576,8 @@ fun function(e: *Emitter, n: *Node) {
     or { block(e, n.b); }
     ins(e, C.RET0, 0, 0, 0);
     if (e.failed) { ret; }
-    var f: Function = Function{a: e.a, code: ?e.code.items[start], count: e.code.len::u32 - start};
+    # all jumps are bound, so the passes can use the space their chains took
+    var f: Function = Function{a: e.a, code: ?e.code.items[start], count: e.code.len::u32 - start, scratch: ?e.chain.items[start]};
     var i: u64      = 0;
     for (i < e.npasses) {
         if (!e.passes[i](?f)) {

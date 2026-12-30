@@ -6,6 +6,7 @@ use mevl.front.program.Program;
 use mevl.opt.fold;
 use mevl.opt.inline;
 use mevl.opt.jumps;
+use mevl.opt.positions;
 use std.types.string.str;
 
 pub def TreePass: fun(*Program);  # a pass over a whole checked program, which it changes in place, or fails when the allocator refuses it memory
@@ -27,13 +28,14 @@ pub rec Pass {
 pub val FULL: u8 = 2;  # the level that runs every pass. level 0 runs none
 
 # every pass. the tree passes run in the order of their rows, and so do the code passes
-pub val PASSES: [5]Pass = [5]Pass{
+pub val PASSES: [6]Pass = [6]Pass{
     Pass{name: "fold", level: 1, tree: fold.fold},
     Pass{name: "inline", level: 2, tree: inline.inline},
     # once more, for what the literals a call was given make known
     Pass{name: "refold", level: 2, tree: fold.fold},
     Pass{name: "thread", level: 1, code: jumps.thread},
-    Pass{name: "sweep", level: 1, code: jumps.sweep}
+    Pass{name: "sweep", level: 1, code: jumps.sweep},
+    Pass{name: "positions", level: 1, code: positions.reuse}
 };
 
 # run the tree passes of a level over a checked program

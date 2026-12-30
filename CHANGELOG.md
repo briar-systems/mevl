@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The optimizer converts a `num` position to an `int` once in `counts[slot] = counts[slot] + 1` and other repeated uses of an unchanged position (#101).
+
 ## [0.12.3] - 2026-12-30
 
 ### Fixed

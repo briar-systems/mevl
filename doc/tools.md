@@ -27,7 +27,7 @@ A `<file>` of `-` is the program on stdin, for every command that takes one. The
 | Level | Does |
 |---|---|
 | `-O0` | nothing |
-| `-O1` | works out what is known before the program runs, removes code that cannot run, shortens jumps |
+| `-O1` | works out what is known before the program runs, removes code that cannot run, shortens jumps and reuses checked positions |
 | `-O2` | also puts small functions in place of calls to them |
 
 No level changes what a program does or says, the place a failure names included. `mevl dump` at each level shows the difference.
