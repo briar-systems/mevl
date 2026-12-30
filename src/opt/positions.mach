@@ -1,0 +1,74 @@
+# a position already checked in this block needs no second conversion
+use mevl.back.emit.Function;
+use C: mevl.image.code;
+use mevl.opt.jumps;
+use std.types.bool.bool;
+
+# where a checked position was last put
+# ---
+# reg: the int register
+# at:  one past the instruction that put it there, or 0 for no position
+rec Position {
+    reg: u32;
+    at:  u32;
+}
+
+# a position must be whole, unlike an as int which cuts the fraction off
+# ---
+# w:   an instruction word
+# ret: 1 for a conversion that checks a position
+fun position(w: u32) bool {
+    ret C.op(w) == C.TOI && C.c(w) == 1;
+}
+
+# reuse a checked position while neither its source nor its result has changed
+# ---
+# f:   the function's code, rewritten in place
+# ret: 1, as the pass needs no allocation
+pub fun reuse(f: *Function) bool {
+    var count: u32 = 0;
+    var i:     u32 = 0;
+    for (i < f.count && count < 2) {
+        if (position(f.code[i])) { count = count + 1; }
+        i = i + 1;
+    }
+    if (count < 2) { ret 1; }
+    jumps.targets(f);
+
+    # each R remembers its position, each I one past its last write.
+    # moving the block start discards all earlier positions at once
+    var converted: [C.MAX_REG + 1]Position;
+    var written:   [C.MAX_REG + 1]u32;
+    var start:     u32 = 0;
+    i = 0;
+    for (i < f.count) {
+        if (f.scratch[i] != 0) { start = i; }
+        val w:      u32 = f.code[i];
+        val effect: u8  = C.INFO[C.op(w)].effect;
+        val a:      u32 = C.a(w);
+        val b:      u32 = C.b(w);
+
+        if (effect == C.BARRIER) { start = i + 1; }
+        or (effect == C.WRITE_R) { converted[a].at = 0; }
+        or (effect == C.WRITE_RS) {
+            var j: u32 = a;
+            for (j <= a + b && j <= C.MAX_REG) {
+                converted[j].at = 0;
+                j               = j + 1;
+            }
+        }
+        or (effect == C.WRITE_I) {
+            if (position(w)) {
+                val prev: Position = converted[b];
+                if (prev.at > start && written[prev.reg] == prev.at) {
+                    if (prev.reg == a) { f.code[i] = C.make(C.NOP, 0, 0, 0); }
+                    or                 { f.code[i] = C.make(C.MOVEI, a, prev.reg, 0); }
+                }
+                converted[b] = Position{reg: a, at: i + 1};
+            }
+            written[a] = i + 1;
+        }
+        i = i + 1;
+    }
+    ret 1;
+}

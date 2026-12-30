@@ -1,0 +1,26 @@
+# what the optimizer leaves in the code, apart from what the program does
+use mevl.back.emit.Function;
+use C: mevl.image.code;
+use mevl.opt.positions;
+
+# the first check stays, even after a truncating conversion. a copy is only
+# needed for a different destination, and a new write spoils the result
+test positions__reuse {
+    val check: u32    = C.make(C.TOI, 0, 1, 1);
+    var code:  [7]u32 = [7]u32{
+        C.make(C.TOI, 0, 1, 0),
+        check,
+        C.make(C.GETI, 0, 2, 0),
+        check,
+        C.make(C.LOADII, 0, 2, 0),
+        check,
+        C.make(C.TOI, 1, 1, 1)
+    };
+    var scratch: [$length_of(code)]u32;
+    var f:       Function = Function{code: ?code[0], count: $length_of(code)::u32, scratch: ?scratch[0]};
+    if (!positions.reuse(?f))                { ret 1; }
+    if (code[1] != check)                    { ret 2; }
+    if (C.op(code[3]) != C.NOP)              { ret 3; }
+    if (code[5] != check)                    { ret 4; }
+    if (code[6] != C.make(C.MOVEI, 1, 0, 0)) { ret 5; }
+}

@@ -3,11 +3,30 @@
 use mevl.back.emit.Function;
 use mevl.core.mem;
 use C: mevl.image.code;
+use std.memory;
 use std.types.bool.bool;
 
 # the index of the instruction that jump w, which sits at index i, goes to
 fun target(i: u32, w: u32) u32 {
     ret (i::i32 + 1 + C.jump_of(w))::u32;
+}
+
+# mark every place a jump or skip can land, including jumps back
+# ---
+# f: the function, with scratch set to 1 at each target and 0 elsewhere
+pub fun targets(f: *Function) {
+    memory.zero[u32](f.scratch, f.count::u64);
+    var i: u32 = 0;
+    for (i < f.count) {
+        val w:  u32 = f.code[i];
+        val op: u8  = C.op(w);
+        if (C.INFO[op].jump != 0) {
+            val to: u32 = target(i, w);
+            if (to < f.count) { f.scratch[to] = 1; }
+        }
+        if (C.INFO[op].skip != 0 && i + 2 < f.count) { f.scratch[i + 2] = 1; }
+        i = i + 1;
+    }
 }
 
 # where a jump to at really ends up. a jump back is left alone: it is where a
