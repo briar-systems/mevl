@@ -526,11 +526,15 @@ pub fun step(w: *Worker, t: *Task) u8 {
     val r:  *Value = ?t.stack[fr.base];
     val ir: *i64   = ?t.istack[fr.ibase];
     val i:  u32    = @fr.pc;
+    val op: u8     = C.op(i);
+
+    # yield at the next tick before a native can make another burst
+    if (op == C.CALLN && heap.pending(?vm.heap)) { ret 0; }
+
     fr.pc = ?fr.pc[1];
-    val op: u8  = C.op(i);
-    val a:  u32 = C.a(i);
-    val b:  u32 = C.b(i);
-    val c:  u32 = C.c(i);
+    val a: u32 = C.a(i);
+    val b: u32 = C.b(i);
+    val c: u32 = C.c(i);
     if (op == C.NOP || op == C.ARG || op == C.CAPTURE) {}
     or (op == C.MOVE)                                  { r[a] = r[b]; }
     or (op == C.LOADK)                                 { r[a] = V.num(vm.image.nums[C.bx(i)]); }

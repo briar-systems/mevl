@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-12-30
+
+### Fixed
+
+- A native that makes a large array in one call no longer leaves the collector further behind with each call (#116). When a full collection is under way, one `vm.collect` between calls now frees what the host has let go of since it began.
+
 ## [0.12.2] - 2026-12-27
 
 ### Fixed

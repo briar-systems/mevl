@@ -147,6 +147,45 @@ test heap__minor {
     vm.dnit(?script);
 }
 
+# check the collector as another native starts
+# ---
+# c:   the native call
+# ret: whether the last burst's full collection has ended
+#[testing]
+fun caught_up(c: *vm.Call) vm.Value {
+    ret vm.bool(!c.vm.heap.marking);
+}
+
+test heap__burst {
+    var m:      Memory;
+    val a:      *A.Allocator = memory(?m);
+    var script: vm.Vm;
+    vm.init(?script, a, vm.Options{threads: 1, out: quiet, err: quiet, floor: 16384});
+    vm.native(?script, "main.caught_up", caught_up);
+    if (!from_text(?script, a, "main", view.of("fun caught_up() bool\n"))) { ret 1; }
+
+    # one burst pays for many stops. a deadline already past makes each trace
+    # only its first batch, whatever the speed of the machine
+    val many: vm.Value = vm.array(?script);
+    vm.hold(?script, many);
+    for (vm.len(many) < 2048) {
+        if (!vm.push(?script, many, vm.record(?script))) { ret 2; }
+    }
+    script.heap.budget = -1;
+    gc.collect(?script, 1, 0);
+    if (!script.heap.marking) { ret 3; }
+    var out: vm.Value = vm.NIL;
+    if (!vm.call(?script, vm.get(?script, "main", "caught_up"), ?out) || !vm.as_bool(out)) { ret 4; }
+
+    # the host lets go of what the snapshot keeps. one collect must reclaim it
+    gc.collect(?script, 1, 0);
+    if (!script.heap.marking) { ret 5; }
+    vm.drop(?script, many);
+    vm.collect(?script);
+    if (script.heap.live >= script.heap.floor) { ret 6; }
+    vm.dnit(?script);
+}
+
 # what a test's vm printed
 #[testing]
 var printed: [4096]u8;

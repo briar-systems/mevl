@@ -109,6 +109,9 @@ fun work(w: *Worker, host: bool) {
             idle(vm, host);
             cnt;
         }
+        # a burst may owe more stops. ask as a task starts, so it runs to its
+        # next safepoint and checks the host's turn between stops
+        if (vm.running == 0 && vm.heap.marking) { heap.request(?vm.heap); }
         vm.first = t.next;
         if (vm.first == nil) { vm.last = nil; }
         vm.running = vm.running + 1;
