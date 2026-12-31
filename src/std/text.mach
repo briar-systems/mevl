@@ -14,16 +14,68 @@ use mevl.vm.state.Vm;
 use V: mevl.vm.value;
 use std.memory;
 use std.types.bool.bool;
+use std.types.option.opt;
+use std.types.view;
 use std.types.view.View;
 
+val NEAR:  u64 = 16;   # how many places seek looks at itself before it asks for a far one
+val DENSE: u64 = 256;  # the most it looks at itself, where asking finds nothing far
+
+# the next place from at on, and before end, where the bytes of part at pair - 1
+# and pair are in text, or end. with pair 0 it is the next place of its first byte
+fun far(text: View, part: View, pair: u64, at: u64, end: u64) u64 {
+    var hit: opt[u64];
+    var by:  u64;
+    if (pair == 0) { hit = view.span_index_char(text.data, at, end, part.data[0]); }
+    or {
+        by  = pair - 1;
+        hit = view.span_index_of(text.data, at + by, end + pair, ?part.data[by], 2);
+    }
+    if (sel hit.none) { ret end; }
+    ret hit.some - by;
+}
+
 # where part first is in text at or after byte from, counted from 0, or text.len
+#
+# what is looked for is often close, so the next few places are held against the
+# first and last byte of part one at a time. past those, two bytes of part that
+# stand together are looked for many places at a time. bytes that led to a wrong
+# place are common in this text, so another two are taken next. std is asked for
+# two at a time and not for the whole part, because it takes several times as long
+# as comparing at every byte where much of the text is nearly part
 fun seek(text: View, part: View, from: u64) u64 {
-    var at: u64 = from;
-    for (at + part.len <= text.len) {
+    if (part.len == 0)              { ret from; }
+    if (from + part.len > text.len) { ret text.len; }
+    val end:   u64 = text.len - part.len + 1;
+    val span:  u64 = part.len - 1;
+    val first: u8  = part.data[0];
+    val last:  u8  = part.data[span];
+    var at:    u64 = from;
+    var room:  u64 = NEAR;
+    var near:  u64 = least(at + room, end);
+    # a part most often differs from the text at its end, as in an indented word
+    var pair: u64 = span;
+    for {
+        for (at < near && (text.data[at] != first || text.data[at + span] != last)) { at = at + 1; }
+        if (at == near) {
+            if (at < end)  { at = far(text, part, pair, at, end); }
+            if (at == end) { ret text.len; }
+
+            # look at more places before asking again when asking gained little
+            if (at - near >= 2 * NEAR) { room = NEAR; }
+            or (room < DENSE)          { room = room * 2; }
+            near = least(at + room, end);
+            if (pair > 1) { pair = pair - 1; }
+            or            { pair = span; }
+        }
         if (memory.raw_equal(?text.data[at], part.data, part.len)) { ret at; }
         at = at + 1;
     }
-    ret text.len;
+}
+
+fun least(a: u64, b: u64) u64 {
+    if (a < b) { ret a; }
+    ret b;
 }
 
 # a text from byte from on, counted from 0
