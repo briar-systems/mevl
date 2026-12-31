@@ -7,9 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.4] - 2026-12-31
+
 ### Changed
 
 - The optimizer converts a `num` position to an `int` once in `counts[slot] = counts[slot] + 1` and other repeated uses of an unchanged position (#101).
+- `text.find`, `text.split` and `text.replace` look for a part many bytes at a time. Finding a rare word in 1 MB takes 0.03 ms instead of 2.4 ms (#119).
+- `text.replace` gives back the same text when there is nothing to replace, and `text.repeat` no longer copies everything again for each repetition (#119).
 
 ## [0.12.3] - 2026-12-30
 
