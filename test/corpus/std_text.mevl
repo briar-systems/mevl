@@ -10,34 +10,41 @@ console.print(text.find("hello", "z"))           #> 0
 console.print(text.find("hello", ""))            #> 1
 console.print(text.find("hello", "hello!"))      #> 0
 console.print(text.find("hello", "lo", 99))      #> 0
-console.print(text.upper("Hello, World 1"))      #> HELLO, WORLD 1
-console.print(text.lower("Hello, World 1"))      #> hello, world 1
-console.print("[{text.trim("  \t pad \n ")}]")   #> [pad]
-console.print("[{text.trim("   ")}]")            #> []
-console.print(text.split("a,b,,c", ","))         #> ["a", "b", "", "c"]
-console.print(text.split("abc", ""))             #> ["a", "b", "c"]
-console.print(text.split("", ","))               #> [""]
-console.print(text.split("a--b--c", "--"))       #> ["a", "b", "c"]
-console.print(text.split("abc", "abc"))          #> ["", ""]
-console.print(text.join(["a", "b", "c"], ", "))  #> a, b, c
-console.print(text.join([1, true, nil, "x"]))    #> 1truenilx
-console.print(text.join([], ","))                #>
-console.print(text.replace("a-b-c", "-", "+"))   #> a+b+c
-console.print(text.replace("aaa", "a", "bb"))    #> bbbbbb
-console.print(text.replace("abc", "", "x"))      #> abc
-console.print(text.replace("abc", "z", "x"))     #> abc
-console.print(text.byte("A"))                    #> 65
-console.print(text.byte("AB", 2))                #> 66
-console.print(text.char(65))                     #> A
-console.print(text.char(0).len)                  #> 1
-console.print(text.starts("hello", "he"))        #> true
-console.print(text.starts("hello", "lo"))        #> false
-console.print(text.starts("he", "hello"))        #> false
-console.print(text.ends("hello", "lo"))          #> true
-console.print(text.ends("hello", "he"))          #> false
-console.print(text.ends("lo", "hello"))          #> false
-console.print(text.repeat("ab", 3))              #> ababab
-console.print(text.repeat("ab", 0))              #>
+var dashes: str = text.repeat("-", 300)
+console.print(text.find(dashes + "x--", "-x--"))                     #> 300
+console.print(text.find(dashes + "x-", "-x--"))                      #> 0
+console.print(text.find(text.repeat("ab-", 100) + "aab", "aab"))     #> 301
+console.print(text.split("{dashes}, {dashes}, {dashes}", ", ").len)  #> 3
+console.print(text.upper("Hello, World 1"))                          #> HELLO, WORLD 1
+console.print(text.lower("Hello, World 1"))                          #> hello, world 1
+console.print("[{text.trim("  \t pad \n ")}]")                       #> [pad]
+console.print("[{text.trim("   ")}]")                                #> []
+console.print(text.split("a,b,,c", ","))                             #> ["a", "b", "", "c"]
+console.print(text.split("abc", ""))                                 #> ["a", "b", "c"]
+console.print(text.split("", ","))                                   #> [""]
+console.print(text.split("a--b--c", "--"))                           #> ["a", "b", "c"]
+console.print(text.split("abc", "abc"))                              #> ["", ""]
+console.print(text.join(["a", "b", "c"], ", "))                      #> a, b, c
+console.print(text.join([1, true, nil, "x"]))                        #> 1truenilx
+console.print(text.join([], ","))                                    #>
+console.print(text.replace("a-b-c", "-", "+"))                       #> a+b+c
+console.print(text.replace("aaa", "a", "bb"))                        #> bbbbbb
+console.print("[{text.replace("aaa", "a", "")}]")                    #> []
+console.print(text.replace("abc", "", "x"))                          #> abc
+console.print(text.replace("abc", "z", "x"))                         #> abc
+console.print(text.byte("A"))                                        #> 65
+console.print(text.byte("AB", 2))                                    #> 66
+console.print(text.char(65))                                         #> A
+console.print(text.char(0).len)                                      #> 1
+console.print(text.starts("hello", "he"))                            #> true
+console.print(text.starts("hello", "lo"))                            #> false
+console.print(text.starts("he", "hello"))                            #> false
+console.print(text.ends("hello", "lo"))                              #> true
+console.print(text.ends("hello", "he"))                              #> false
+console.print(text.ends("lo", "hello"))                              #> false
+console.print(text.repeat("ab", 3))                                  #> ababab
+console.print(text.repeat("ab", 6))                                  #> abababababab
+console.print(text.repeat("ab", 0))                                  #>
 
 var e: err = try do
     text.byte("abc", 9)

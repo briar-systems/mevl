@@ -167,13 +167,15 @@ fun replace(c: *Call) Value {
     val new:  View = native.arg_text(c, 2);
     if (c.failed)     { ret handle.NIL; }
     if (old.len == 0) { ret native.arg(c, 0); }
+    var at: u64 = seek(text, old, 0);
+    if (at == text.len) { ret native.arg(c, 0); }
     val b: *Buf = ops.scratch(c.worker);
     for {
-        val at: u64 = seek(text, old, 0);
         buf.add(b, View{data: text.data, len: at});
         if (at == text.len) { brk; }
         buf.add(b, new);
         text = rest(text, at + old.len);
+        at   = seek(text, old, 0);
     }
     ret handle.str(c.vm, buf.view_of(b));
 }

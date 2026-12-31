@@ -32,9 +32,17 @@ fun ends(text: str, part: str) bool do
 end
 
 fun repeat(text: str, times: int) str do
-    var out: str = ""
-    for i in 1..times do
-        out = out + text
+    var out:   str = ""
+    var left:  int = times
+    var piece: str = text
+    for left > 0 do
+        if left % 2 == 1 do
+            out = out + piece
+        end
+        left = left // 2
+        if left > 0 do
+            piece = piece + piece
+        end
     end
     ret out
 end
